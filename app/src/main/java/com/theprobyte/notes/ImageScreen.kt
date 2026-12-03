@@ -149,6 +149,9 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
         view.morph(morph, 12 * d * (1f - q))
         bg.alpha = (255 * q).toInt()
         dock.alpha = q
+        editDock.alpha = q
+        trimDock.alpha = q
+        cropper.alpha = q
         under?.let { Motion.frost(it, q) }
     }
 
@@ -395,6 +398,12 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
     fun demoEdit() {
         startEdit()
         postDelayed({ cropper.demo() }, 400)
+    }
+
+    override fun onLeaving() {
+        removeCallbacks(play)
+        clipJob?.stop()
+        clipJob = null
     }
 
     override fun onBack(): Boolean {
