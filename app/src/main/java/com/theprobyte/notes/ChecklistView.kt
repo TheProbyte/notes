@@ -157,6 +157,9 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
         Motion.show(done, showTicked, 6f)
     }
 
+    /** Every row shows its item as it is now (after the items changed underneath). */
+    fun syncAll() { for (r in rows.values) r.sync() }
+
     fun focusFirst() {
         if (block.items.isEmpty()) block.items.add(Item())
         build()

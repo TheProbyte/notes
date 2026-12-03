@@ -76,9 +76,17 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
             (v.layoutParams as LayoutParams).topMargin = if (i == 0) 0 else ((if (b.kind == Block.CANVAS || note.blocks[i - 1].kind == Block.CANVAS) 14 else 6) * d).toInt()
             (v as? ChecklistView)?.build()
             if (v is NoteEdit) {
-                val only = note.blocks.count { it.kind != Block.CANVAS } == 1
-                v.hint = if (only || (i == 0)) "Note" else ""
-                v.minHeight = if (only && b === note.blocks.lastOrNull { it.kind == Block.TEXT }) (160 * d).toInt() else 0
+                val only = note.blocks.count { it.kind == Block.TEXT || it.kind == Block.LIST } == 1
+                val afterList = i == note.blocks.size - 1 && i > 0 && note.blocks[i - 1].kind != Block.TEXT
+                v.hint = when {
+                    b.style == Block.H1 || b.style == Block.H2 -> "Heading"
+                    b.style == Block.QUOTE -> "Quote"
+                    only || i == 0 -> "Note"
+                    // Under a list (or a divider), a faint line says the words carry on here.
+                    afterList -> "Keep writing"
+                    else -> ""
+                }
+                v.minHeight = if (only && b === note.blocks.lastOrNull { it.kind == Block.TEXT }) (160 * d).toInt() else if (afterList) (48 * d).toInt() else 0
             }
         }
         requestLayout()
@@ -88,6 +96,7 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
     private fun make(b: Block): View = when (b.kind) {
         Block.TEXT -> words(b)
         Block.LIST -> ChecklistView(context, b, host, readOnly, { events.changed() }, this)
+        Block.RULE -> RuleView(context)
         else -> CanvasView(context, note, b, readOnly, this)
     }
 
@@ -103,6 +112,7 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         val e = NoteEdit(context)
         noteField(e, "", 17f, multiline = true)
         e.gravity = Gravity.TOP or Gravity.START
+        look(e, b)
         setText(e, b)
         if (readOnly) {
             e.isFocusable = false
@@ -115,15 +125,21 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         }
         e.setOnFocusChangeListener { _, has -> if (has) last = Focus(b.id, null, e.selectionStart) }
         e.addTextChangedListener(object : TextWatcher {
+            var at = 0
+            var n = 0
             override fun beforeTextChanged(s: CharSequence?, a: Int, c: Int, x: Int) {}
-            override fun onTextChanged(s: CharSequence?, a: Int, c: Int, x: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, c: Int, x: Int) { at = a; n = x }
             override fun afterTextChanged(s: Editable?) {
                 if (setting) return
                 b.text = s?.toString().orEmpty()
                 events.changed()
+                // Typed shortcuts, and Enter out of a heading or a quote: once the field has finished changing.
+                val t = b.text
+                if (n == 1 && b.style == Block.PLAIN) shortcutAt(t, at)?.let { (start, kind) -> post { shortcut(b, start, at + 1, kind) } }
+                if (n >= 1 && b.style != Block.PLAIN) { val nl = t.indexOf('\n', at); if (nl in at until at + n) post { enterIn(b, nl) } }
             }
         })
-        // Backspace at the very start, under a list: back into the list's last item.
+        // Backspace at the very start: a heading or quote turns back into words; under a list, back into its last item.
         e.setOnKeyListener { _, code, ev ->
             if (code == KeyEvent.KEYCODE_DEL && ev.action == KeyEvent.ACTION_DOWN && e.selectionStart == 0 && e.selectionEnd == 0) backFrom(b) else false
         }
@@ -135,6 +151,115 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
             else { last = Focus(b.id, null, e.selectionStart); events.received(uris); null }
         })
         return e
+    }
+
+    /** How a block of words looks: a heading big, a quote set in with a bar beside it. */
+    private fun look(e: NoteEdit, b: Block) {
+        val (sp, face, spacing) = when (b.style) {
+            Block.H1 -> Triple(25f, Fonts.display, 1.08f)
+            Block.H2 -> Triple(20f, Fonts.bodyBold, 1.12f)
+            else -> Triple(17f, Fonts.body, 1.22f)
+        }
+        e.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, sp)
+        e.typeface = face
+        e.setLineSpacing(0f, spacing)
+        e.bar = b.style == Block.QUOTE
+        e.setTextColor(if (b.style == Block.QUOTE) Retro.blend(Retro.INK, Retro.DIM, 0.35f) else Retro.INK)
+        e.setPadding(if (e.bar) (16 * d).toInt() else 0, if (b.style == Block.H1) (6 * d).toInt() else 0, 0, 0)
+    }
+
+    // ---- Typed shortcuts ----
+
+    /**
+     * What the line typed so far turns into, if it's a shortcut: "- " or "[] " a list, "# " and "## " headings,
+     * "> " a quote, "---" a divider. Only at the start of a line, with [at] the letter just typed.
+     */
+    private fun shortcutAt(t: String, at: Int): Pair<Int, Int>? {
+        if (at !in t.indices) return null
+        val ls = if (at == 0) 0 else t.lastIndexOf('\n', at - 1) + 1
+        return when (t.substring(ls, at + 1)) {
+            "- ", "* ", "[] ", "[ ] " -> ls to CUT_LIST
+            "# " -> ls to Block.H1
+            "## " -> ls to Block.H2
+            "> " -> ls to Block.QUOTE
+            "---" -> ls to CUT_RULE
+            else -> null
+        }
+    }
+
+    /** Turns the line starting at [ls] of [b] into a list, a heading, a quote or a divider (its shortcut, up to [end], taken off). */
+    private fun shortcut(b: Block, ls: Int, end: Int, kind: Int) {
+        if (b !in note.blocks) return
+        flush()
+        val t = b.text
+        if (end > t.length || ls > end) return
+        val le = t.indexOf('\n', end).let { if (it < 0) t.length else it }
+        val line = t.substring(end, le)
+        val out = ArrayList<Block>()
+        if (ls > 0) out.add(Block.text(t.substring(0, ls - 1), cut(b.spans, 0, ls - 1)))
+        val tail = if (le < t.length) Block.text(t.substring(le + 1), cut(b.spans, le + 1, t.length)) else null
+        val focus: Focus
+        when (kind) {
+            CUT_LIST -> {
+                val item = Item(text = line)
+                val l = Block.list(listOf(item))
+                out.add(l)
+                tail?.let { out.add(it) }
+                focus = Focus(l.id, item.id, 0)
+            }
+            CUT_RULE -> {
+                out.add(Block.rule())
+                // What was after the dashes carries on under the divider.
+                val after = Block.text(line + (tail?.let { "\n" + it.text } ?: ""))
+                out.add(after)
+                focus = Focus(after.id, null, 0)
+            }
+            else -> {
+                val h = Block.styled(kind, line).also { it.spans = cut(b.spans, end, le).toMutableList() }
+                out.add(h)
+                tail?.let { out.add(it) }
+                focus = Focus(h.id, null, 0)
+            }
+        }
+        val i = note.blocks.indexOf(b)
+        note.blocks.removeAt(i)
+        note.blocks.addAll(i, out)
+        Buzz.buzz(this, Buzz.Kind.SOFT)
+        settle(focus)
+        events.changed()
+    }
+
+    /**
+     * Enter in a heading: the words go on below it. In a quote, Enter starts a new line of the quote, and
+     * Enter on an empty line ends it.
+     */
+    private fun enterIn(b: Block, nl: Int) {
+        if (b !in note.blocks) return
+        flush()
+        val t = b.text
+        if (nl !in t.indices || t[nl] != '\n') return
+        val keep: String
+        val rest: String
+        if (b.style == Block.QUOTE) {
+            val emptyLine = nl == 0 || t[nl - 1] == '\n'
+            if (!emptyLine) return
+            keep = t.substring(0, (nl - 1).coerceAtLeast(0))
+            rest = t.substring(nl + 1)
+        } else {
+            keep = t.substring(0, nl)
+            rest = t.substring(nl + 1)
+        }
+        val words = Block.text(rest, cut(b.spans, nl + 1, t.length))
+        val i = note.blocks.indexOf(b)
+        b.spans = cut(b.spans, 0, keep.length).toMutableList()
+        b.text = keep
+        (views[b.id] as? NoteEdit)?.let { setText(it, b) }
+        // An empty quote simply goes; otherwise the words follow it.
+        val gone = keep.isEmpty() && b.style == Block.QUOTE
+        if (gone) note.blocks.removeAt(i)
+        note.blocks.add(if (gone) i else i + 1, words)
+        settle(Focus(words.id, null, 0))
+        events.changed()
     }
 
     private fun setText(e: NoteEdit, b: Block) {
@@ -174,7 +299,7 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
 
     /** Title, then Enter: to the start of the first words or list. */
     fun focusStart() {
-        val b = note.blocks.firstOrNull { it.kind != Block.CANVAS }
+        val b = note.blocks.firstOrNull { it.kind == Block.TEXT || it.kind == Block.LIST }
         if (b == null) { note.blocks.add(Block.text()); build(Focus(note.blocks.last().id)); return }
         if (b.kind == Block.LIST) (views[b.id] as? ChecklistView)?.focusFirst() else put(Focus(b.id, null, 0))
     }
@@ -306,7 +431,42 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
     /** Backspace at the start of some words: into the end of the list above, if there is one. */
     private fun backFrom(b: Block): Boolean {
         val i = note.blocks.indexOf(b)
+        if (i < 0) return false
+        // A heading or a quote: back to plain words (joining any words above).
+        if (b.style != Block.PLAIN) {
+            flush()
+            b.style = Block.PLAIN
+            (views[b.id] as? NoteEdit)?.let { look(it, b) }
+            Buzz.buzz(this, Buzz.Kind.SOFT)
+            settle(Focus(b.id, null, 0))
+            events.changed()
+            return true
+        }
         val above = note.blocks.getOrNull(i - 1) ?: return false
+        // Under a divider: the divider goes.
+        if (above.kind == Block.RULE) {
+            flush()
+            note.blocks.removeAt(i - 1)
+            Buzz.buzz(this, Buzz.Kind.SOFT)
+            settle(Focus(b.id, null, 0))
+            events.changed()
+            return true
+        }
+        // Under a heading or a quote: the first line joins it.
+        if (above.kind == Block.TEXT && above.style != Block.PLAIN) {
+            flush()
+            val t = b.text
+            val nl = t.indexOf('\n').let { if (it < 0) t.length else it }
+            val off = above.text.length
+            above.text = above.text + t.substring(0, nl)
+            above.spans.addAll(cut(b.spans, 0, nl).map { Span(it.start + off, it.end + off, it.kind) })
+            (views[above.id] as? NoteEdit)?.let { setText(it, above) }
+            if (nl >= t.length) note.blocks.removeAt(i)
+            else { b.text = t.substring(nl + 1); b.spans = cut(b.spans, nl + 1, t.length).toMutableList(); (views[b.id] as? NoteEdit)?.let { setText(it, b) } }
+            settle(Focus(above.id, null, off))
+            events.changed()
+            return true
+        }
         if (above.kind != Block.LIST) {
             // Empty words under a canvas go, so the canvas is the last thing again.
             if (above.kind == Block.CANVAS && b.text.isEmpty() && i == note.blocks.size - 1) { note.blocks.removeAt(i); build(); events.changed(); return true }
@@ -346,8 +506,8 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
                         note.blocks.add(i + 1, c)
                         if (i + 2 >= note.blocks.size) note.blocks.add(Block.text())
                     } else {
-                        val rest = Block.text(t.substring(le + 1), cut(b.spans, le + 1, t.length))
-                        val head = Block.text(t.substring(0, le), cut(b.spans, 0, le))
+                        val rest = Block.text(t.substring(le + 1), cut(b.spans, le + 1, t.length)).also { it.style = b.style }
+                        val head = Block.text(t.substring(0, le), cut(b.spans, 0, le)).also { it.style = b.style }
                         note.blocks[i] = head
                         note.blocks.add(i + 1, c)
                         note.blocks.add(i + 2, rest)
@@ -371,6 +531,44 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
 
     fun viewOf(b: Block): View? = views[b.id]
 
+    /** The list the cursor is in, if it's in one. */
+    fun listHere(): Block? = current()?.let { f -> note.blocks.firstOrNull { it.id == f.block && it.kind == Block.LIST } }
+
+    /** Done with the list: the cursor goes to the words under it (a fresh line if there are none). */
+    fun endList() {
+        val l = listHere() ?: return
+        flush()
+        val i = note.blocks.indexOf(l)
+        val next = note.blocks.getOrNull(i + 1)
+        if (next != null && next.kind == Block.TEXT && next.style == Block.PLAIN && next.text.isBlank()) { put(Focus(next.id, null, 0)); return }
+        val t = Block.text()
+        note.blocks.add(i + 1, t)
+        Buzz.buzz(this, Buzz.Kind.SOFT)
+        settle(Focus(t.id, null, 0))
+        events.changed()
+    }
+
+    /** Every item of the list the cursor is in (or [b]) unticked; false if none were ticked. */
+    fun untickAll(b: Block? = listHere()): Boolean {
+        val l = b ?: return false
+        if (l.items.none { it.checked }) return false
+        for (it in l.items) it.checked = false
+        (views[l.id] as? ChecklistView)?.let { v -> v.syncAll(); v.build() }
+        events.changed()
+        return true
+    }
+
+    /** A view's block, if [v] is (or is inside) one of them. */
+    fun blockOf(v: View?): Block? {
+        var x: View? = v
+        while (x != null && x !== this) {
+            val p = x.parent as? View
+            if (p === this) return note.blocks.firstOrNull { views[it.id] === x }
+            x = p
+        }
+        return null
+    }
+
     /** Takes [b] out (a canvas left empty after drawing). */
     fun remove(b: Block) {
         note.blocks.remove(b)
@@ -388,7 +586,8 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         while (i < note.blocks.size) {
             val a = note.blocks[i - 1]
             val b = note.blocks[i]
-            if (a.kind == Block.TEXT && b.kind == Block.TEXT) {
+            // Words join words, but a heading stays its own line (quotes join quotes).
+            if (a.kind == Block.TEXT && b.kind == Block.TEXT && a.style == b.style && a.style != Block.H1 && a.style != Block.H2) {
                 val off = a.text.length + 1
                 a.text = a.text + "\n" + b.text
                 a.spans.addAll(b.spans.map { Span(it.start + off, it.end + off, it.kind) })
@@ -401,6 +600,9 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
             i++
         }
         if (note.blocks.isEmpty()) note.blocks.add(Block.text())
+        // A list or a divider at the end always has a line under it to carry on writing in.
+        val end = note.blocks.last()
+        if (end.kind == Block.LIST || end.kind == Block.RULE || (end.kind == Block.TEXT && end.style != Block.PLAIN)) note.blocks.add(Block.text())
         build(f)
     }
 
@@ -423,4 +625,9 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
     fun unpick() { for (o in views.values) (o as? CanvasView)?.select(null) }
 
     fun release() { for (o in views.values) (o as? CanvasView)?.release() }
+
+    private companion object {
+        const val CUT_LIST = 100
+        const val CUT_RULE = 101
+    }
 }

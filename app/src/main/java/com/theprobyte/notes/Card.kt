@@ -114,7 +114,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
             val gap = if (rows.isEmpty()) 0f else 8 * d
             when (b.kind) {
                 Block.TEXT -> if (b.text.isNotBlank()) {
-                    val l = sl(Format.styled(b), bodyPaint, inner, lines, 1.18f)
+                    val l = sl(Format.styledBlock(b), bodyPaint, inner, lines, 1.18f)
                     rows.add(Row(l, null, 0, gap = gap))
                     lines -= l.lineCount
                 }

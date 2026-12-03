@@ -50,6 +50,14 @@ object Format {
         return s
     }
 
+    /** As [styled], with a heading block set large and a quote slanted, for the board's cards. */
+    fun styledBlock(n: Block): CharSequence {
+        val t = styled(n)
+        if (n.style == Block.PLAIN || t.isEmpty()) return t
+        val kind = when (n.style) { Block.H1 -> Span.H1; Block.H2 -> Span.H2; else -> Span.ITALIC }
+        return SpannableStringBuilder(t).also { it.setSpan(span(kind), 0, it.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+    }
+
     /** Puts [n]'s formatting on the editor's text. */
     fun apply(e: Editable, spans: List<Span>) {
         for (sp in spans) if (sp.end <= e.length && sp.start < sp.end) e.setSpan(span(sp.kind), sp.start, sp.end, Spanned.SPAN_EXCLUSIVE_INCLUSIVE)

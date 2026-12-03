@@ -31,6 +31,20 @@ import java.util.Locale
 class NoteEdit(ctx: Context) : EditText(ctx) {
     /** Set after it's made: EditText reports a selection while it's still being built. */
     var onSelection: ((Int, Int) -> Unit)? = null
+    /** A quote: a soft bar down its left side. */
+    var bar = false
+        set(v) { field = v; invalidate() }
+    private val barPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    private val barRect = android.graphics.RectF()
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        if (bar) {
+            val d = resources.displayMetrics.density
+            barPaint.color = Retro.withAlpha(Retro.MUSTARD, 0.75f)
+            barRect.set(scrollX + 2 * d, scrollY + 3 * d, scrollX + 5 * d, scrollY + height - 3 * d)
+            canvas.drawRoundRect(barRect, 2 * d, 2 * d, barPaint)
+        }
+        super.onDraw(canvas)
+    }
     override fun onSelectionChanged(selStart: Int, selEnd: Int) {
         super.onSelectionChanged(selStart, selEnd)
         onSelection?.invoke(selStart, selEnd)
@@ -87,6 +101,11 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     // Dock rows: formatting (while words are selected), and one of: the usual row, recording, a picked photo's tools, the pens.
     private val formatRow = Ui.hbox(context)
     private val formatButtons = LinkedHashMap<Int, TextView>()
+    // While you're in a list: end it (the words carry on below), or untick everything.
+    private val listRow = Ui.hbox(context)
+    private var untickPill: TextView? = null
+    private var listShown = false
+    private val focusWatch = android.view.ViewTreeObserver.OnGlobalFocusChangeListener { _, now -> listFocus(now) }
     private val recRow = Ui.hbox(context)
     private val recWave = Wave(context).apply { color = Retro.BRICK }
     private val recTime = Ui.text(context, "0:00", 14f, Fonts.mono, Retro.INK)
@@ -422,6 +441,11 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         formatRow.addView(formatPill("Clear") { clearFormat() }, LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()))
         formatRow.visibility = View.GONE
         dock.addView(formatRow, Ui.lp(bottom = (10 * d).toInt()))
+        listRow.addView(formatPill("End list") { editor.endList() }, LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()).apply { rightMargin = (6 * d).toInt() })
+        untickPill = formatPill("Untick all") { untickAll() }
+        listRow.addView(untickPill, LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()))
+        listRow.visibility = View.GONE
+        dock.addView(listRow, Ui.lp(bottom = (10 * d).toInt()))
 
         // Recording.
         val dot = View(context).apply {
@@ -1249,7 +1273,35 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         return false
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (!trash) viewTreeObserver.addOnGlobalFocusChangeListener(focusWatch)
+    }
+
+    /** The list row shows while the cursor is in a list (and words aren't selected). */
+    private fun listFocus(now: View?) {
+        val inList = now != null && editor.blockOf(now)?.kind == Block.LIST
+        if (inList) untickPill?.visibility = if (editor.listHere()?.items?.any { it.checked } == true) View.VISIBLE else View.GONE
+        if (inList == listShown) return
+        listShown = inList
+        Motion.show(listRow, inList, 12f)
+    }
+
+    private fun untickAll() {
+        val l = editor.listHere() ?: return
+        val was = l.items.map { it.checked }
+        if (!editor.untickAll(l)) return
+        untickPill?.visibility = View.GONE
+        Buzz.buzz(this, Buzz.Kind.SOFT)
+        host.undo.show("Everything unticked") {
+            for ((i, x) in l.items.withIndex()) x.checked = was.getOrElse(i) { x.checked }
+            (editor.viewOf(l) as? ChecklistView)?.let { v -> v.syncAll(); v.build() }
+            changed()
+        }
+    }
+
     override fun onDetachedFromWindow() {
+        viewTreeObserver.removeOnGlobalFocusChangeListener(focusWatch)
         removeCallbacks(saver)
         editor.release()
         super.onDetachedFromWindow()
