@@ -11,6 +11,7 @@ import android.text.Spanned
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
@@ -215,6 +216,14 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     }
 
     private fun refreshPhotos() {
+        photos.editable = !trash
+        photos.onChanged = { order ->
+            // The photos take their new order among the note's files (voice notes stay where they were).
+            val it = order.iterator()
+            for (i in note.attachments.indices) if (note.attachments[i].kind == Attachment.IMAGE && it.hasNext()) note.attachments[i] = it.next()
+            dirty = true
+            saveNow()
+        }
         photos.set(note.images)
         photos.visibility = if (note.images.isEmpty()) View.GONE else View.VISIBLE
     }
@@ -669,7 +678,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     override fun onShown() {
         if (sheet == null && menu == null) {
             // Back from a photo, say: the note may have changed there.
-            if (!loading && note.images.size != photos.count) refreshPhotos()
+            if (!loading) refreshPhotos()
         }
         if (opened) return
         opened = true
@@ -822,57 +831,257 @@ fun View.whenLaidOut(f: () -> Unit) {
     })
 }
 
-/** A note's photos: one fills the width; more sit two to a row (three, with five or more), each cropped to fit. */
+/**
+ * A note's photos. Each is wide (the whole width, at its own shape) or small (2 or 3 to a row); the only
+ * photo is wide unless you made it small. Hold one and drag it to move it; pinch one out to make it wide,
+ * or in to make it small. Everything else slides to make room, on the house springs.
+ */
+@SuppressLint("ViewConstructor")
 class PhotoGrid(ctx: Context, private val onTap: (Attachment) -> Unit) : ViewGroup(ctx) {
     private val d = resources.displayMetrics.density
-    private var list: List<Attachment> = emptyList()
+    private var list: MutableList<Attachment> = ArrayList()
     val count get() = list.size
+    /** Moving and resizing are off in the trash. */
+    var editable = true
+    /** The photos in their new order, or one has a new size. */
+    var onChanged: (List<Attachment>) -> Unit = {}
+
+    private val tiles = HashMap<String, PhotoTile>()
+    private val slots = ArrayList<android.graphics.Rect>()
+    private val was = HashMap<View, android.graphics.Rect>()
+    private val runs = HashMap<View, Motion.Runner>()
+    private val gap get() = (6 * d).toInt()
 
     fun set(l: List<Attachment>) {
-        if (l.map { it.file } == list.map { it.file }) return
-        list = l
-        removeAllViews()
-        for (a in l) {
-            val t = PhotoTile(context, a, 16 * d)
-            Ui.pressable(t, 0.97f)
-            t.setOnClickListener { onTap(a) }
-            addView(t)
+        if (l.map { it.file + it.size } == list.map { it.file + it.size } && childCount == l.size) return
+        list = l.toMutableList()
+        val keep = l.map { it.id }.toSet()
+        for (id in tiles.keys.toList()) if (id !in keep) tiles.remove(id)?.let { removeView(it); was.remove(it) }
+        for ((i, a) in l.withIndex()) {
+            val t = tiles.getOrPut(a.id) {
+                PhotoTile(context, a, 16 * d).also { t ->
+                    Ui.pressable(t, 0.97f)
+                    t.setOnClickListener { onTap(a) }
+                }
+            }
+            if (t.parent == null) addView(t, i) else if (indexOfChild(t) != i) { removeView(t); addView(t, i) }
         }
         requestLayout()
     }
 
-    private fun perRow() = when { list.size <= 1 -> 1; list.size <= 4 -> 2; else -> 3 }
-    private val gap get() = (6 * d).toInt()
+    private fun wide(a: Attachment) = a.size == Attachment.WIDE || (a.size == Attachment.AUTO && list.size == 1)
 
-    private fun rowHeight(w: Int, n: Int): Int {
-        if (list.size == 1) {
-            val a = list[0]
-            val ratio = if (a.w > 0 && a.h > 0) a.h.toFloat() / a.w else 0.75f
-            return (w * ratio.coerceIn(0.45f, 1.25f)).toInt()
+    /** Where every photo goes in a grid [w] wide; the height it all takes. */
+    private fun place(w: Int): Int {
+        slots.clear()
+        var y = 0
+        var i = 0
+        while (i < list.size) {
+            val a = list[i]
+            if (wide(a)) {
+                val ratio = if (a.w > 0 && a.h > 0) a.h.toFloat() / a.w else 0.75f
+                val h = (w * ratio.coerceIn(0.42f, 1.3f)).toInt()
+                if (slots.isNotEmpty()) y += gap
+                slots.add(android.graphics.Rect(0, y, w, y + h))
+                y += h
+                i++
+                continue
+            }
+            // A run of small ones: 2 to a row (3 when there are 5 or more), and a lone one takes half.
+            var j = i
+            while (j < list.size && !wide(list[j])) j++
+            val run = j - i
+            val n = if (run >= 5) 3 else 2
+            val cw = (w - gap * (n - 1)) / n
+            val ch = (cw * 0.82f).toInt()
+            for (k in 0 until run) {
+                if (k % n == 0 && (slots.isNotEmpty())) y += gap
+                val x = (k % n) * (cw + gap)
+                slots.add(android.graphics.Rect(x, y, x + cw, y + ch))
+                if (k % n == n - 1 || k == run - 1) y += ch
+            }
+            i = j
         }
-        val cw = (w - gap * (n - 1)) / n
-        return (cw * 0.82f).toInt()
+        return y
     }
 
     override fun onMeasure(wSpec: Int, hSpec: Int) {
         val w = MeasureSpec.getSize(wSpec)
-        val n = perRow()
-        val rows = (list.size + n - 1) / n
-        val rh = rowHeight(w, n)
-        val cw = (w - gap * (n - 1)) / n
-        for (i in 0 until childCount) getChildAt(i).measure(MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(rh, MeasureSpec.EXACTLY))
-        setMeasuredDimension(w, if (rows == 0) 0 else rows * rh + (rows - 1) * gap)
+        val h = place(w)
+        for (k in 0 until childCount) {
+            val r = slots.getOrNull(k) ?: continue
+            getChildAt(k).measure(MeasureSpec.makeMeasureSpec(r.width(), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(r.height(), MeasureSpec.EXACTLY))
+        }
+        setMeasuredDimension(w, h)
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-        val n = perRow()
-        val w = r - l
-        val cw = (w - gap * (n - 1)) / n
-        val rh = rowHeight(w, n)
-        for (i in 0 until childCount) {
-            val x = (i % n) * (cw + gap)
-            val y = (i / n) * (rh + gap)
-            getChildAt(i).layout(x, y, x + cw, y + rh)
+        for (k in 0 until childCount) {
+            val v = getChildAt(k)
+            val s = slots.getOrNull(k) ?: continue
+            v.layout(s.left, s.top, s.right, s.bottom)
+            val old = was[v]
+            was[v] = android.graphics.Rect(s)
+            if (v === dragged) { v.translationX = fingerX - grabX - s.left; v.translationY = fingerY - grabY - s.top; continue }
+            if (old == null || old == s || !Motion.on) continue
+            glide(v, old, s)
         }
+    }
+
+    /** From where it was (and how big) to its new place, so nothing jumps. */
+    private fun glide(v: View, from: android.graphics.Rect, to: android.graphics.Rect) {
+        runs.remove(v)?.cancel()
+        val dx = (from.left - to.left).toFloat()
+        val dy = (from.top - to.top).toFloat()
+        val sx = from.width().toFloat() / to.width().coerceAtLeast(1)
+        val sy = from.height().toFloat() / to.height().coerceAtLeast(1)
+        v.pivotX = 0f; v.pivotY = 0f
+        val s = Motion.follow(0f)
+        s.to(1f)
+        val apply = { k: Float ->
+            v.translationX = dx * (1f - k); v.translationY = dy * (1f - k)
+            v.scaleX = sx + (1f - sx) * k; v.scaleY = sy + (1f - sy) * k
+        }
+        apply(0f)
+        runs[v] = Motion.run(v, s, apply) { runs.remove(v); v.pivotX = v.width / 2f; v.pivotY = v.height / 2f }
+    }
+
+    // ---- Holding to move, pinching to resize ----
+
+    private var dragged: View? = null
+    private var lifted = false
+    private var grabX = 0f
+    private var grabY = 0f
+    private var fingerX = 0f
+    private var fingerY = 0f
+    private var downX = 0f
+    private var downY = 0f
+    private var downOn: View? = null
+    private val slop = android.view.ViewConfiguration.get(ctx).scaledTouchSlop
+    private val lift = Runnable { downOn?.let { startDrag(it) } }
+
+    private var pinched: View? = null
+    private var pinch = 1f
+    private val scaler = android.view.ScaleGestureDetector(ctx, object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScaleBegin(det: android.view.ScaleGestureDetector): Boolean {
+            if (!editable || dragged != null) return false
+            val v = childAt(det.focusX, det.focusY) ?: return false
+            removeCallbacks(lift)
+            pinched = v
+            pinch = 1f
+            runs.remove(v)?.cancel()
+            v.pivotX = det.focusX - v.left; v.pivotY = det.focusY - v.top
+            parent?.requestDisallowInterceptTouchEvent(true)
+            return true
+        }
+        override fun onScale(det: android.view.ScaleGestureDetector): Boolean {
+            val v = pinched ?: return false
+            pinch *= det.scaleFactor
+            // It follows your fingers a little, with give at the ends.
+            val shown = 1f + (pinch - 1f) * 0.45f
+            v.scaleX = shown.coerceIn(0.82f, 1.25f); v.scaleY = v.scaleX
+            return true
+        }
+        override fun onScaleEnd(det: android.view.ScaleGestureDetector) {
+            val v = pinched ?: return
+            pinched = null
+            val i = indexOfChild(v)
+            val a = list.getOrNull(i)
+            val want = when { pinch > 1.12f -> Attachment.WIDE; pinch < 0.9f -> Attachment.SMALL; else -> -1 }
+            if (a != null && want >= 0 && wide(a) != (want == Attachment.WIDE)) {
+                a.size = want
+                Buzz.buzz(v, Buzz.Kind.CONFIRM)
+                // Its new size grows from where your fingers left it.
+                was[v] = android.graphics.Rect(v.left + ((1 - v.scaleX) * v.pivotX).toInt(), v.top + ((1 - v.scaleY) * v.pivotY).toInt(),
+                    v.left + ((1 - v.scaleX) * v.pivotX + v.width * v.scaleX).toInt(), v.top + ((1 - v.scaleY) * v.pivotY + v.height * v.scaleY).toInt())
+                v.scaleX = 1f; v.scaleY = 1f
+                requestLayout()
+                onChanged(list)
+            } else Motion.squeeze(v, 1f)
+        }
+    })
+
+    private fun childAt(x: Float, y: Float): View? {
+        for (k in 0 until childCount) {
+            val v = getChildAt(k)
+            if (x >= v.left && x < v.right && y >= v.top && y < v.bottom) return v
+        }
+        return null
+    }
+
+    private fun startDrag(v: View) {
+        dragged = v
+        runs.remove(v)?.cancel()
+        grabX = downX - v.left; grabY = downY - v.top
+        fingerX = downX; fingerY = downY
+        v.pivotX = v.width / 2f; v.pivotY = v.height / 2f
+        // Raised above the others (drawn on top by its height), and it grows a touch once it moves.
+        v.elevation = 12 * d
+        lifted = false
+        Buzz.buzz(v, Buzz.Kind.LONG)
+        parent?.requestDisallowInterceptTouchEvent(true)
+    }
+
+    override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+        if (editable) scaler.onTouchEvent(e)
+        return super.dispatchTouchEvent(e)
+    }
+
+    override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = e.x; downY = e.y
+                downOn = if (editable && list.size > 1) childAt(e.x, e.y) else null
+                if (downOn != null) postDelayed(lift, Motion.HOLD_MS + 120)
+            }
+            MotionEvent.ACTION_MOVE -> if (dragged == null && kotlin.math.hypot(e.x - downX, e.y - downY) > slop) removeCallbacks(lift)
+            MotionEvent.ACTION_POINTER_DOWN -> removeCallbacks(lift)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                removeCallbacks(lift)
+                // Held and let go without moving: it just settles back.
+                if (dragged != null) { drop(); return true }
+            }
+        }
+        return dragged != null || pinched != null
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        val v = dragged ?: return pinched != null
+        when (e.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                if (!lifted) { lifted = true; Motion.squeeze(v, 1.06f) }
+                fingerX = e.x; fingerY = e.y
+                v.translationX = fingerX - grabX - v.left
+                v.translationY = fingerY - grabY - v.top
+                // Over another photo's place: it moves into that place, the rest make room.
+                val cx = fingerX - grabX + v.width / 2f
+                val cy = fingerY - grabY + v.height / 2f
+                val to = slots.indices.minByOrNull { k -> val s = slots[k]; kotlin.math.hypot(s.exactCenterX() - cx, s.exactCenterY() - cy) } ?: return true
+                val from = indexOfChild(v)
+                if (to != from && slots[to].contains(cx.toInt(), cy.toInt())) {
+                    val a = list.removeAt(from)
+                    list.add(to, a)
+                    removeView(v); addView(v, to)
+                    Buzz.buzz(v, Buzz.Kind.TICK)
+                    requestLayout()
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> drop()
+        }
+        return true
+    }
+
+    /** Let go: it settles into its place. */
+    private fun drop() {
+        val v = dragged ?: return
+        dragged = null
+        v.elevation = 0f
+        Motion.squeeze(v, 1f)
+        val x0 = v.translationX; val y0 = v.translationY
+        val s = Motion.follow(0f)
+        s.to(1f)
+        runs[v] = Motion.run(v, s, { k -> v.translationX = x0 * (1f - k); v.translationY = y0 * (1f - k) }) { runs.remove(v) }
+        onChanged(list)
     }
 }

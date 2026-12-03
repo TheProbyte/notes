@@ -28,10 +28,15 @@ class Attachment(
     var ms: Long = 0L,
     /** A voice note's loudness, 0 to 1, for its waveform. */
     var wave: FloatArray = FloatArray(0),
+    /** How big a photo shows in its note: [AUTO] (the whole width when it's the only one), [WIDE] or [SMALL]. */
+    var size: Int = AUTO,
 ) {
     companion object {
         const val IMAGE = "image"
         const val AUDIO = "audio"
+        const val AUTO = 0
+        const val WIDE = 1
+        const val SMALL = 2
     }
 }
 
@@ -179,6 +184,7 @@ class Note(
                 val j = JSONObject().put("id", x.id).put("kind", x.kind).put("file", x.file)
                 if (x.w > 0) j.put("w", x.w).put("h", x.h)
                 if (x.ms > 0) j.put("ms", x.ms)
+                if (x.size != Attachment.AUTO) j.put("size", x.size)
                 if (x.wave.isNotEmpty()) j.put("wave", JSONArray().apply { for (v in x.wave) put((v * 100).toInt()) })
                 a.put(j)
             }
@@ -221,7 +227,7 @@ class Note(
                     val j = a.getJSONObject(i)
                     val wave = j.optJSONArray("wave")?.let { w -> FloatArray(w.length()) { w.getInt(it) / 100f } } ?: FloatArray(0)
                     n.attachments.add(Attachment(j.optString("id").ifEmpty { newId() }, j.getString("kind"), j.getString("file"),
-                        j.optInt("w"), j.optInt("h"), j.optLong("ms"), wave))
+                        j.optInt("w"), j.optInt("h"), j.optLong("ms"), wave, j.optInt("size").coerceIn(0, 2)))
                 }
             }
             return n
