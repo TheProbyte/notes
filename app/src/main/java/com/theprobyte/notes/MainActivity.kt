@@ -119,6 +119,12 @@ abstract class Screen(val host: MainActivity) : FrameLayout(host) {
         }
         return false
     }
+    /** How tall this screen's dock is (its [Page]'s), so the undo pill floats above it. */
+    open fun dockHeight(): Int {
+        for (i in 0 until childCount) (getChildAt(i) as? Page)?.let { return if (it.dock.isShown) it.dock.height else 0 }
+        return 0
+    }
+
     /** The screen is on top again, maybe after something changed underneath. */
     open fun onShown() {}
     /** The screen is leaving the stack (back, Cancel, or a jump back to the list). */
@@ -182,6 +188,7 @@ open class MainActivity : Activity() {
         stage = FrameLayout(this)
         root.addView(stage, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
         undo = UndoPill(this)
+        undo.lift = { stack.lastOrNull()?.dockHeight() ?: 0 }
         root.addView(undo, FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
         root.setOnApplyWindowInsetsListener { _, insets ->
             // While the keyboard slides, the frames below move everything with it instead.
@@ -393,7 +400,7 @@ open class MainActivity : Activity() {
     private fun offstage(way: Way): Pose {
         val d = resources.displayMetrics.density
         return when (way) {
-            Way.SLIDE -> Pose(x = w * 0.3f, a = 0f)
+            Way.SLIDE -> Pose(x = w * 0.22f, a = 0f)
             // Up from the bottom, a little smaller, its corners rounded like a sheet: it fades in as it rises.
             Way.RISE -> Pose(y = resources.displayMetrics.heightPixels * 0.14f, a = 0f, s = 0.94f, r = 28f * d, py = 1f)
             Way.FADE -> Pose(a = 0f)
@@ -402,7 +409,9 @@ open class MainActivity : Activity() {
 
     /** Where the screen underneath goes while one comes in [way]. */
     private fun behind(way: Way): Pose = when (way) {
-        Way.SLIDE, Way.FADE -> Pose(x = -w * 0.08f, a = 0f)
+        // Like glass: the screen behind frosts and steps back a little while the new one fades in over it.
+        Way.SLIDE -> Pose(x = -w * 0.05f, f = 1f)
+        Way.FADE -> Pose(a = 0f)
         // It stays in view, frosted, until the new one has risen over it.
         Way.RISE -> Pose(f = 1f)
     }
@@ -427,9 +436,10 @@ open class MainActivity : Activity() {
         stack.add(s)
         stage.addView(s, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
         put(s, offstage(way))
-        glide(s, Motion.sheet(), Pose())
+        // Quick and firm (the follow spring): in place in about a quarter of a second, with no wobble to wait out.
+        glide(s, Motion.follow(), Pose())
         below?.let { b ->
-            glide(b, Motion.sheet(), behind(way)) {
+            glide(b, Motion.follow(), behind(way)) {
                 // Once covered, it stops being drawn.
                 if (stack.contains(b) && stack.lastOrNull() !== b) b.visibility = View.INVISIBLE
             }
@@ -468,7 +478,7 @@ open class MainActivity : Activity() {
         stage.postDelayed(remove, 600)
         still(below)
         below.visibility = View.VISIBLE
-        glide(below, Motion.settle(), Pose())
+        glide(below, Motion.follow(), Pose())
         top.onLeaving()
         below.onShown()
     }
@@ -503,11 +513,12 @@ open class MainActivity : Activity() {
             top.corner = 30f * d * p
             stack[stack.size - 2].let {
                 still(it)
-                Motion.frost(it, 0f)
                 it.visibility = View.VISIBLE
-                it.alpha = 0.35f + 0.65f * p
+                it.alpha = 1f
                 it.translationX = 0f
-                it.scaleX = 0.96f + 0.04f * p; it.scaleY = it.scaleX
+                // It clears as you pull: frosted glass sharpening behind the screen you're pushing away.
+                it.scaleX = 1f; it.scaleY = 1f
+                Motion.frost(it, 1f - p)
             }
         }
         override fun onBackCancelled() {
