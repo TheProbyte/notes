@@ -24,6 +24,8 @@ object Media {
     const val AUTHORITY = "com.theprobyte.notes.media"
     private val main = Handler(Looper.getMainLooper())
     private val work = Executors.newFixedThreadPool(2)
+    /** Long jobs (trimming a GIF, making one from a video), one at a time, so photos keep loading meanwhile. */
+    private val heavy = Executors.newSingleThreadExecutor()
     private val cache = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 8).toInt()) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
@@ -134,6 +136,85 @@ object Media {
                 if (!tmp.renameTo(f)) throw java.io.IOException("rename")
                 Attachment(kind = Attachment.IMAGE, file = name, w = out.width, h = out.height)
             } catch (e: Exception) { null }
+            main.post { done(got) }
+        }
+    }
+
+    /** Something long running in the background; [stop] it and it ends early, handing back nothing. */
+    class Job {
+        @Volatile var stopped = false
+            private set
+        fun stop() { stopped = true }
+    }
+
+    /**
+     * A GIF's frames, small enough to keep in memory while it's trimmed: at most [Gif.MAX_FRAMES] of
+     * them (a longer GIF keeps every [stride]th, its [ms] the time of those it stands for). [count] is
+     * how many the file has.
+     */
+    class GifClip(val frames: List<Bitmap>, val ms: IntArray, val stride: Int, val count: Int) {
+        /** The file's first and last frame that frame [i] of these stands for. */
+        fun first(i: Int) = i * stride
+        fun last(i: Int) = minOf(count - 1, i * stride + stride - 1)
+        val totalMs: Int get() = ms.sum()
+    }
+
+    /** Reads [a]'s frames for trimming, in the background; [got] gets them on the main thread (null if it couldn't). */
+    fun gifClip(ctx: Context, a: Attachment, got: (GifClip?) -> Unit): Job {
+        val app = ctx.applicationContext
+        val job = Job()
+        heavy.execute {
+            val clip = try {
+                val bytes = file(app, a.file).readBytes()
+                val count = Gif.count(bytes)
+                val stride = maxOf(1, (count + Gif.MAX_FRAMES - 1) / Gif.MAX_FRAMES)
+                val n = maxOf(1, (count + stride - 1) / stride)
+                // All of them together use at most an eighth of what Notes may use.
+                val budget = Runtime.getRuntime().maxMemory() / 8
+                val frames = ArrayList<Bitmap>()
+                val ms = ArrayList<Int>()
+                var tw = 0; var th = 0
+                Gif.read(bytes) { px, w, h, t, i ->
+                    if (job.stopped) return@read false
+                    if (tw == 0) {
+                        var (x, y) = Gif.fit(w, h, Gif.MAX_SIDE)
+                        val k = Math.sqrt(budget.toDouble() / (n.toLong() * x * y * 4)).coerceAtMost(1.0)
+                        x = (x * k).toInt().coerceAtLeast(1); y = (y * k).toInt().coerceAtLeast(1)
+                        tw = x; th = y
+                    }
+                    if (i % stride == 0) {
+                        val b = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888)
+                        b.setPixels(if (tw == w && th == h) px else Gif.scale(px, w, h, tw, th), 0, tw, 0, 0, tw, th)
+                        frames.add(b)
+                        ms.add(t)
+                    } else ms[ms.size - 1] += t
+                    true
+                }
+                if (job.stopped || frames.isEmpty()) null else GifClip(frames, ms.toIntArray(), stride, count)
+            } catch (e: Exception) { null } catch (e: OutOfMemoryError) { null }
+            main.post { if (!job.stopped) got(clip) }
+        }
+        return job
+    }
+
+    /**
+     * Frames [from] to [to] of the GIF [a], saved as a new GIF (the original is kept, so it can be undone,
+     * and swept a day after nothing uses it). [done] gets it on the main thread, or null.
+     */
+    fun trimGif(ctx: Context, a: Attachment, from: Int, to: Int, done: (Attachment?) -> Unit) {
+        val app = ctx.applicationContext
+        heavy.execute {
+            val got = try {
+                val bytes = file(app, a.file).readBytes()
+                val name = newId() + ".gif"
+                val f = file(app, name)
+                val tmp = File(f.parentFile, "$name.part")
+                val (w, h) = try {
+                    tmp.outputStream().buffered().use { Gif.trim(bytes, from, to, it) }
+                } catch (e: Throwable) { tmp.delete(); throw e }
+                if (!tmp.renameTo(f)) { tmp.delete(); throw java.io.IOException("rename") }
+                Attachment(kind = Attachment.IMAGE, file = name, w = w, h = h)
+            } catch (e: Exception) { null } catch (e: OutOfMemoryError) { null }
             main.post { done(got) }
         }
     }

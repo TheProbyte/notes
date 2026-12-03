@@ -15,7 +15,8 @@ import android.widget.LinearLayout
 
 /**
  * A photo, filling the screen: pinch or double-tap to look closer. Crop and turn it, send it, or hold to
- * take it out of the note. (Its size and place in the note are set on the note's canvas.)
+ * take it out of the note. A GIF plays here, and can be trimmed: drag the ends of its strip of frames.
+ * (Its size and place in the note are set on the note's canvas.)
  */
 @SuppressLint("ViewConstructor")
 class ImageScreen(host: MainActivity, private val note: Note, private var a: Attachment, private val readOnly: Boolean) : Screen(host) {
@@ -24,6 +25,15 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
     private val cropper = Cropper(context)
     private val dock = Ui.hbox(context)
     private val editDock = Ui.hbox(context)
+    private val trimDock = Ui.vbox(context)
+    private val strip = RangeStrip(context)
+    private val trimSays = Ui.text(context, "Reading its frames…", 13.5f, Fonts.body, Retro.DIM)
+    private var clip: Media.GifClip? = null
+    private var clipJob: Media.Job? = null
+    private var trimFrom = 0
+    private var trimTo = 0
+    private var playAt = 0
+    private val play = Runnable { playStep() }
     private var full: Bitmap? = null
     private var saving = false
 
@@ -41,6 +51,8 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
         fun gap() = LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { leftMargin = (10 * d).toInt() }
         // A GIF keeps its frames as they are: it isn't cropped.
         if (!readOnly && !Media.animated(a)) dock.addView(RoundButton(context, Glyphs.G.CROP) { startEdit() }.apply { size = 52 }, gap())
+        // A GIF can be trimmed instead (an animated sticker can't: Android can't write those).
+        if (!readOnly && a.file.endsWith(".gif")) dock.addView(RoundButton(context, Glyphs.G.TRIM) { startTrim() }.apply { size = 52 }, gap())
         dock.addView(RoundButton(context, Glyphs.G.SHARE) { send() }.apply { size = 52 }, gap())
         if (!readOnly) {
             dock.addView(HoldRound(context, Glyphs.G.TRASH, Retro.BRICK, 600L, { host.note("Hold to take this photo out") }) { remove() }
@@ -58,15 +70,35 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
         editDock.addView(RoundButton(context, Glyphs.G.CHECK, filled = true) { saveEdit() }.apply { size = 60 }, gap())
         addView(editDock, LayoutParams(Ui.MATCH, Ui.WRAP, android.view.Gravity.BOTTOM))
         editDock.visibility = View.GONE
+
+        // Trimming a GIF: its frames in a strip, the kept part between two handles; cancel, how long, keep.
+        trimDock.setPadding((16 * d).toInt(), 0, (16 * d).toInt(), (16 * d).toInt())
+        trimDock.addView(strip, LinearLayout.LayoutParams(Ui.MATCH, (64 * d).toInt()).apply { bottomMargin = (12 * d).toInt() })
+        val trimRow = Ui.hbox(context)
+        trimRow.gravity = android.view.Gravity.CENTER_VERTICAL
+        trimRow.addView(RoundButton(context, Glyphs.G.CLOSE) { endTrim() }.apply { size = 52 })
+        trimSays.gravity = android.view.Gravity.CENTER
+        trimRow.addView(trimSays, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+        trimRow.addView(Ui.button(context, "Keep", filled = true) { saveTrim() })
+        trimDock.addView(trimRow, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
+        addView(trimDock, LayoutParams(Ui.MATCH, Ui.WRAP, android.view.Gravity.BOTTOM))
+        trimDock.visibility = View.GONE
+        strip.onChange = { st, en, _ -> trimMoved(st, en) }
         load()
     }
 
-    override fun dockHeight(): Int = (if (editDock.isShown) editDock else dock).height
+    override fun dockHeight(): Int = (if (editDock.isShown) editDock else if (trimDock.isShown) trimDock else dock).height
 
     /** The full photo, read in the background, at up to 1.5 times the screen's size. */
     private fun load() {
         val px = (maxOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels) * 1.5f).toInt()
         Media.thumb(context, a, px) { b -> if (b != null) { full = b; view.set(b) } }?.let { full = it; view.set(it) }
+        // A GIF (or a sticker) plays.
+        view.movie = null
+        if (Media.animated(a)) {
+            val want = a.file
+            Media.movie(context, a) { m -> if (m != null && a.file == want) view.movie = m }
+        }
     }
 
     // ---- Crop and turn ----
@@ -98,24 +130,132 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
         host.note("Saving…")
         val old = a
         Media.edit(context, old, turns, crop) { got ->
-            saving = false
-            if (got == null) { host.note("Couldn't save that photo"); return@edit }
-            val at = note.attachments.indexOf(old)
-            if (at < 0) return@edit
-            note.attachments[at] = got
-            repoint(old.id, got.id)
-            Store.put(context, note)
-            a = got
+            if (got == null) { saving = false; host.note("Couldn't save that photo"); return@edit }
             endEdit()
-            load()
-            // The old photo is kept, so this can be undone.
-            host.undo.show("Photo cropped") {
-                val i = note.attachments.indexOf(got)
-                if (i >= 0) { note.attachments[i] = old; repoint(got.id, old.id); Store.put(context, note) }
-                a = old
-                load()
-            }
+            swap(old, got, "Photo cropped")
         }
+    }
+
+    /** [old] becomes [got] in the note, where it was on its canvas; the old file is kept, so [said] can be undone. */
+    private fun swap(old: Attachment, got: Attachment, said: String) {
+        saving = false
+        val at = note.attachments.indexOf(old)
+        if (at < 0) return
+        note.attachments[at] = got
+        repoint(old.id, got.id)
+        Store.put(context, note)
+        a = got
+        load()
+        host.undo.show(said) {
+            val i = note.attachments.indexOf(got)
+            if (i >= 0) { note.attachments[i] = old; repoint(got.id, old.id); Store.put(context, note) }
+            a = old
+            load()
+        }
+    }
+
+    // ---- Trimming a GIF ----
+
+    private fun startTrim() {
+        if (clipJob != null || trimDock.visibility == View.VISIBLE) return
+        trimSays.text = "Reading its frames…"
+        strip.thumbs = emptyList()
+        strip.set(0f, 1f)
+        strip.isEnabled = false
+        dock.visibility = View.GONE
+        Motion.show(trimDock, true)
+        val want = a
+        clipJob = Media.gifClip(context, want) { c ->
+            clipJob = null
+            if (c == null || a !== want || trimDock.visibility != View.VISIBLE) {
+                if (c == null) { host.note("Couldn't read this GIF's frames"); endTrim() }
+                return@gifClip
+            }
+            clip = c
+            val n = c.frames.size
+            // About a dozen frames along the strip, evenly spread.
+            val show = minOf(n, 12)
+            strip.thumbs = List(show) { c.frames[(it * n + n / 2) / show] }
+            strip.minSpan = 1f / n
+            strip.maxSpan = 1f
+            strip.set(0f, 1f)
+            strip.isEnabled = true
+            trimFrom = 0; trimTo = n - 1; playAt = 0
+            sayTrim()
+            removeCallbacks(play)
+            post(play)
+        }
+    }
+
+    /** The handles moved: the kept frames change, and the preview loops only those (from the end you're moving). */
+    private fun trimMoved(st: Float, en: Float) {
+        val c = clip ?: return
+        val n = c.frames.size
+        val f = (st * n).toInt().coerceIn(0, n - 1)
+        val t = (Math.ceil((en * n).toDouble()).toInt() - 1).coerceIn(f, n - 1)
+        if (f == trimFrom && t == trimTo) return
+        val movedEnd = t != trimTo && f == trimFrom
+        trimFrom = f; trimTo = t
+        playAt = if (movedEnd) t else f
+        Buzz.buzz(this, Buzz.Kind.TICK)
+        sayTrim()
+        removeCallbacks(play)
+        playStep()
+    }
+
+    private fun sayTrim() {
+        val c = clip ?: return
+        var kept = 0
+        for (i in trimFrom..trimTo) kept += c.ms[i]
+        trimSays.text = "%.1f s of %.1f s".format(kept / 1000f, c.totalMs / 1000f)
+    }
+
+    /** Shows the next kept frame, for as long as it lasts, round and round while trimming. */
+    private fun playStep() {
+        val c = clip ?: return
+        if (trimDock.visibility != View.VISIBLE) return
+        if (playAt < trimFrom || playAt > trimTo) playAt = trimFrom
+        view.override = c.frames[playAt]
+        strip.playhead = (playAt + 0.5f) / c.frames.size
+        val ms = c.ms[playAt]
+        playAt = if (playAt >= trimTo) trimFrom else playAt + 1
+        postDelayed(play, ms.coerceAtLeast(20).toLong())
+    }
+
+    private fun endTrim() {
+        removeCallbacks(play)
+        clipJob?.stop()
+        clipJob = null
+        clip = null
+        strip.thumbs = emptyList()
+        strip.playhead = -1f
+        view.override = null
+        Motion.show(trimDock, false, 0f)
+        trimDock.visibility = View.GONE
+        Motion.show(dock, true)
+    }
+
+    private fun saveTrim() {
+        val c = clip ?: return
+        if (saving) return
+        if (trimFrom == 0 && trimTo == c.frames.size - 1) { endTrim(); return }
+        saving = true
+        host.note("Trimming…")
+        val old = a
+        Media.trimGif(context, old, c.first(trimFrom), c.last(trimTo)) { got ->
+            if (got == null) { saving = false; host.note("Couldn't trim that GIF"); return@trimGif }
+            endTrim()
+            swap(old, got, "GIF trimmed")
+        }
+    }
+
+    /** For screenshots: trimming, its ends pulled in a little. */
+    fun demoTrim() {
+        startTrim()
+        postDelayed({
+            strip.set(0.18f, 0.74f)
+            trimMoved(0.18f, 0.74f)
+        }, 1200)
     }
 
     /** The photo on its canvas becomes [to] (cropped, or back as it was), in the same place and width. */
@@ -131,6 +271,7 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
 
     override fun onBack(): Boolean {
         if (editDock.visibility == View.VISIBLE) { endEdit(); return true }
+        if (trimDock.visibility == View.VISIBLE) { endTrim(); return true }
         return false
     }
 
@@ -310,6 +451,18 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
     /** The photo, fitted to the screen, then zoomed and moved by your fingers (springing back inside its edges). */
     private class Zoom(ctx: Context) : View(ctx) {
         private var bmp: Bitmap? = null
+        /** A GIF playing in the photo's place. */
+        var movie: android.graphics.drawable.AnimatedImageDrawable? = null
+            set(v) {
+                field?.let { it.stop(); it.callback = null }
+                field = v
+                v?.let { it.callback = this; it.start() }
+                invalidate()
+            }
+        /** One frame shown in its place instead (trimming). */
+        var override: Bitmap? = null
+            set(v) { field = v; invalidate() }
+        private val box = android.graphics.RectF()
         private val m = Matrix()
         private val p = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
         private var scale = 1f
@@ -389,13 +542,28 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
             return true
         }
 
+        override fun verifyDrawable(who: android.graphics.drawable.Drawable): Boolean = who === movie || super.verifyDrawable(who)
+
+        override fun onAttachedToWindow() { super.onAttachedToWindow(); movie?.start() }
+        override fun onDetachedFromWindow() { movie?.stop(); super.onDetachedFromWindow() }
+
         override fun onDraw(c: Canvas) {
             val b = bmp ?: return
             val s = fit * scale
-            m.reset()
-            m.postScale(s, s)
-            m.postTranslate((width - b.width * s) / 2f + tx, (height - b.height * s) / 2f + ty)
-            c.drawBitmap(b, m, p)
+            box.set(0f, 0f, b.width * s, b.height * s)
+            box.offset((width - b.width * s) / 2f + tx, (height - b.height * s) / 2f + ty)
+            val o = override
+            val mv = movie
+            when {
+                o != null -> c.drawBitmap(o, null, box, p)
+                mv != null -> { mv.setBounds(box.left.toInt(), box.top.toInt(), box.right.toInt(), box.bottom.toInt()); mv.draw(c) }
+                else -> {
+                    m.reset()
+                    m.postScale(s, s)
+                    m.postTranslate(box.left, box.top)
+                    c.drawBitmap(b, m, p)
+                }
+            }
         }
     }
 }

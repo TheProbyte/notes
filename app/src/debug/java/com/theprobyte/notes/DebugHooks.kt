@@ -83,6 +83,7 @@ object DebugHooks {
             "pick" -> open(a, "Coast walk") { it.demoPick() }
             "draw" -> open(a, "Weekend away") { it.demoDraw() }
             "ring_note" -> open(a, "Sunday plan") { it.demoRing() }
+            "gif_trim" -> open(a, "Little wave") { n -> val i = ImageScreen(a, n.note, n.note.images.first(), false); a.push(i); i.postDelayed({ i.demoTrim() }, 900) }
             "crop" -> open(a, "Coast walk") { n -> val i = ImageScreen(a, n.note, n.note.images.first(), false); a.push(i); i.postDelayed({ i.demoEdit() }, 900) }
             "pill" -> { val b = board(a); b.postDelayed({ a.undo.show("Archived") {} }, 700) }
             "quick" -> a.push(NoteScreen.fresh(a, "text"))
@@ -143,9 +144,38 @@ object DebugHooks {
                 },
             )
         }, 10 * h)
+        add(Note(title = "Little wave", labels = mutableListOf("Travel")).apply { attachments.add(gif(a)) }, 180 * h)
         add(Note(title = "Q3 review", color = 12, labels = mutableListOf("Work"), body = "Launch went well. Next: fewer meetings, more shipping."), 150 * h)
         add(Note(title = "Wifi at the cabin", archived = true, body = "Network: pine-cabin"), 400 * h)
         add(Note(title = "Old shopping list", trashed = now - 30 * h, body = "Batteries, tape"), 500 * h)
+    }
+
+    /** A made-up GIF, written by Notes' own writer: a sun bobbing over the sea, 16 frames. */
+    private fun gif(a: MainActivity): Attachment {
+        val w = 240; val hh = 160
+        val b = Bitmap.createBitmap(w, hh, Bitmap.Config.ARGB_8888)
+        val c = Canvas(b)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        val px = IntArray(w * hh)
+        val name = "demo-wave.gif"
+        Media.file(a, name).outputStream().buffered().use { out ->
+            val g = Gif.Writer(out, w, hh)
+            for (k in 0 until 16) {
+                p.shader = LinearGradient(0f, 0f, 0f, hh * 0.6f, 0xFF2B3A55.toInt(), 0xFFE2702F.toInt(), Shader.TileMode.CLAMP)
+                c.drawRect(0f, 0f, w.toFloat(), hh * 0.6f, p)
+                p.shader = null
+                p.color = 0xFFF3D27A.toInt()
+                c.drawCircle(w * (0.2f + 0.04f * k), hh * (0.45f - 0.1f * kotlin.math.sin(k * 0.4f)), 16f, p)
+                p.color = 0xFF1A2E3A.toInt()
+                c.drawRect(0f, hh * 0.6f, w.toFloat(), hh.toFloat(), p)
+                p.color = 0xFF3E9E94.toInt()
+                for (x in 0 until w step 24) c.drawCircle(x + (k * 3f) % 24f, hh * 0.62f, 7f, p)
+                b.getPixels(px, 0, w, 0, 0, w, hh)
+                g.add(px, 90)
+            }
+            g.finish()
+        }
+        return Attachment(kind = Attachment.IMAGE, file = name, w = w, h = hh)
     }
 
     /** A made-up photo: warm bands of sky and sea. */
