@@ -1,0 +1,134 @@
+package com.theprobyte.notes
+
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Shader
+import android.graphics.ImageDecoder
+import java.io.File
+
+/**
+ * Debug builds only (never in what's installed from Releases): CI opens each screen over a set of
+ * made-up notes with `am start ... --es shot <name>` and takes a screenshot, so every build can be
+ * looked at before it reaches the phone.
+ */
+object DebugHooks {
+    fun handle(a: MainActivity, i: Intent?) {
+        val shot = i?.getStringExtra("shot") ?: return
+        i.removeExtra("shot")
+        Store.whenLoaded { seed(a); go(a, shot) }
+    }
+
+    private fun board(a: MainActivity): BoardScreen {
+        a.hideKeyboard()
+        a.undo.dismiss()
+        val b = BoardScreen(a)
+        a.replaceAll(b)
+        return b
+    }
+
+    private fun note(title: String) = Store.all().first { it.title == title }
+
+    private fun open(a: MainActivity, title: String, after: (NoteScreen) -> Unit = {}) {
+        val b = board(a)
+        b.postDelayed({
+            b.open(note(title))
+            b.postDelayed({ (a.top() as? NoteScreen)?.let(after) }, 900)
+        }, 700)
+    }
+
+    private fun go(a: MainActivity, shot: String) {
+        val p = NotesApp.prefs(a)
+        p.columns = if (shot == "board_one") 1 else 2
+        when (shot) {
+            "board", "board_one" -> board(a)
+            "select" -> { val b = board(a); b.postDelayed({ b.demoSelect(2) }, 700) }
+            "search" -> { val b = board(a); b.postDelayed({ b.demoSearch("tomato") }, 700) }
+            "plus" -> { val b = board(a); b.postDelayed({ b.demoPlus() }, 700) }
+            "archive" -> { val b = board(a); b.postDelayed({ b.demoPlace("archive") }, 500) }
+            "trash" -> { val b = board(a); b.postDelayed({ b.demoPlace("trash") }, 500) }
+            "reminders" -> { val b = board(a); b.postDelayed({ b.demoPlace("reminders") }, 500) }
+            "label" -> { val b = board(a); b.postDelayed({ b.demoPlace("label:Home") }, 500) }
+            "note" -> open(a, "Sunday plan")
+            "note_format" -> open(a, "Sunday plan") { it.demoSelect() }
+            "list" -> open(a, "Groceries")
+            "photo" -> open(a, "Coast walk")
+            "voice" -> open(a, "Song idea")
+            "recording" -> open(a, "Song idea") { it.demoRecord() }
+            "reminder" -> open(a, "Dentist") { it.demoReminder() }
+            "colour" -> open(a, "Sunday plan") { it.demoColour() }
+            "more" -> open(a, "Sunday plan") { it.demoMore() }
+            "new" -> { val b = board(a); b.postDelayed({ b.newNote("text") }, 700) }
+            "image" -> open(a, "Coast walk") { n -> a.push(ImageScreen(a, n.note, n.note.images.first(), false)) }
+            "settings" -> { board(a); a.push(SettingsScreen(a)) }
+            "settings_updates" -> { board(a); a.push(SettingsScreen(a, scrollTo = "backups")) }
+            "quick" -> a.push(NoteScreen.fresh(a, "text"))
+            // For measuring smoothness: a note grown out of its card and shrunk back, 3 times.
+            "motion_open" -> {
+                val b = board(a)
+                for (k in 0 until 3) {
+                    b.postDelayed({ b.open(note("Sunday plan")) }, 900L + k * 2400L)
+                    b.postDelayed({ if (a.top() is NoteScreen) a.pop() }, 2100L + k * 2400L)
+                }
+            }
+        }
+    }
+
+    // ---- Made-up notes ----
+
+    private var seeded = false
+
+    private fun seed(a: MainActivity) {
+        if (seeded || Store.all().any { it.title == "Groceries" }) { seeded = true; return }
+        seeded = true
+        val now = System.currentTimeMillis()
+        val h = 3600_000L
+        for (l in listOf("Home", "Work", "Ideas", "Travel")) Store.addLabel(l)
+        fun add(n: Note, ago: Long) { n.created = now - ago - h; n.edited = now - ago; Store.put(a, n, touch = false) }
+
+        add(Note(title = "Groceries", isList = true, color = 4, pinned = true, labels = mutableListOf("Home")).apply {
+            items = mutableListOf(Item(text = "Tomatoes"), Item(text = "Sourdough"), Item(text = "Oat milk"), Item(text = "Basil", indent = 1),
+                Item(text = "Coffee beans"), Item(text = "Lemons", checked = true), Item(text = "Eggs", checked = true))
+        }, 2 * h)
+        add(Note(title = "Sunday plan", color = 2, pinned = true, body = "Farmers market at 9, then the long walk along the river.\n\nCall Mum about the birthday dinner. Book the table for 7 people.").apply {
+            spans = mutableListOf(Span(0, 14, Span.BOLD), Span(64, 77, Span.UNDERLINE))
+        }, 5 * h)
+        add(Note(title = "Coast walk", labels = mutableListOf("Travel"), body = "Start at the lighthouse, 14 km, bring water.").apply {
+            attachments.add(picture(a, 0))
+            attachments.add(picture(a, 1))
+        }, 26 * h)
+        add(Note(title = "Song idea", color = 1, labels = mutableListOf("Ideas"), body = "Slow verse, chorus lifts on the 4th bar").apply {
+            attachments.add(Attachment(kind = Attachment.AUDIO, file = "demo.m4a", ms = 14_000, wave = FloatArray(40) { k -> (0.25f + 0.7f * kotlin.math.abs(kotlin.math.sin(k * 0.45f))) }))
+        }, 30 * h)
+        add(Note(title = "Dentist", remindAt = now + 26 * h, body = "Bring the insurance card"), 50 * h)
+        add(Note(title = "", body = "The best ideas arrive while walking. Keep a pen."), 70 * h)
+        add(Note(title = "Tomato sauce", color = 9, labels = mutableListOf("Home"), body = "Olive oil, 2 cloves garlic, a tin of tomatoes, salt. 25 minutes, low heat. Basil at the end."), 90 * h)
+        add(Note(title = "Book list", isList = true, color = 6, labels = mutableListOf("Ideas")).apply {
+            items = mutableListOf(Item(text = "The Overstory"), Item(text = "Piranesi", checked = true), Item(text = "A Psalm for the Wild-Built"))
+        }, 120 * h)
+        add(Note(title = "Q3 review", color = 12, labels = mutableListOf("Work"), body = "Launch went well. Next: fewer meetings, more shipping."), 150 * h)
+        add(Note(title = "Wifi at the cabin", archived = true, body = "Network: pine-cabin"), 400 * h)
+        add(Note(title = "Old shopping list", trashed = now - 30 * h, body = "Batteries, tape"), 500 * h)
+    }
+
+    /** A made-up photo: warm bands of sky and sea. */
+    private fun picture(a: MainActivity, k: Int): Attachment {
+        val w = 1200; val hh = if (k == 0) 900 else 1200
+        val b = Bitmap.createBitmap(w, hh, Bitmap.Config.ARGB_8888)
+        val c = Canvas(b)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        val sky = if (k == 0) intArrayOf(0xFF2B3A55.toInt(), 0xFFE2702F.toInt(), 0xFFE8B53A.toInt()) else intArrayOf(0xFF1E3B3A.toInt(), 0xFF3E9E94.toInt(), 0xFFE0C9A6.toInt())
+        p.shader = LinearGradient(0f, 0f, 0f, hh * 0.62f, sky, null, Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, w.toFloat(), hh * 0.62f, p)
+        p.shader = null
+        p.color = 0xFFF3D27A.toInt()
+        c.drawCircle(w * 0.68f, hh * 0.5f, hh * 0.09f, p)
+        p.shader = LinearGradient(0f, hh * 0.62f, 0f, hh.toFloat(), 0xFF1A2E3A.toInt(), 0xFF0D1418.toInt(), Shader.TileMode.CLAMP)
+        c.drawRect(0f, hh * 0.62f, w.toFloat(), hh.toFloat(), p)
+        val f = File(a.cacheDir, "demo$k.png")
+        f.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        return Media.readImage(a, ImageDecoder.createSource(f))
+    }
+}

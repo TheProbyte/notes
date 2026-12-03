@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Opens each screen of a debug build over made-up notes on an emulator and saves a screenshot.
+# Usage: screens.sh <debug.apk> <out dir>
+set -u
+A="$ANDROID_HOME/platform-tools/adb"
+P=com.theprobyte.notes
+APK="$1"; OUT="$2"
+mkdir -p "$OUT"
+"$A" install -r "$APK"
+"$A" shell pm grant $P android.permission.POST_NOTIFICATIONS || true
+"$A" shell pm grant $P android.permission.RECORD_AUDIO || true
+for k in window_animation_scale transition_animation_scale animator_duration_scale; do "$A" shell settings put global "$k" 0; done
+"$A" shell svc power stayon true
+"$A" shell settings put system screen_off_timeout 2147483647
+"$A" shell settings put secure lockscreen.disabled 1 || true
+"$A" shell locksettings set-disabled true || true
+wake() {
+  "$A" shell input keyevent KEYCODE_WAKEUP || true
+  "$A" shell wm dismiss-keyguard || true
+  "$A" shell input keyevent 82 || true
+}
+wake
+"$A" logcat -c
+
+shot() {
+  wake
+  "$A" shell am start -n $P/.MainActivity --es shot "$1" > /dev/null
+  sleep "${2:-4}"
+  "$A" exec-out screencap -p > "$OUT/$1.png"
+  echo "shot $1"
+}
+
+"$A" shell am start -n $P/.MainActivity > /dev/null
+sleep 6
+for s in board board_one select search plus label reminders archive trash note note_format list photo voice recording reminder colour more new image settings settings_updates; do
+  shot "$s"
+done
+for s in ${EXTRA_SHOTS:-}; do shot "$s"; done
+
+# The quick note Android opens for "new note" (the notes-app role).
+wake
+"$A" shell am start -n $P/.QuickNoteActivity -a android.intent.action.CREATE_NOTE > /dev/null
+sleep 4
+"$A" exec-out screencap -p > "$OUT/quick.png"
+"$A" shell input keyevent KEYCODE_BACK
+
+# How smooth it is: frame times while things move, at normal animation speed.
+for k in window_animation_scale transition_animation_scale animator_duration_scale; do "$A" shell settings put global "$k" 1; done
+: > "$OUT/frames.txt"
+measure() {
+  local name="$1"; shift
+  "$A" shell dumpsys gfxinfo $P reset > /dev/null
+  "$@"
+  sleep 1
+  {
+    echo "== $name"
+    "$A" shell dumpsys gfxinfo $P | grep -E "Total frames rendered|Janky frames|percentile" | head -8
+  } >> "$OUT/frames.txt"
+}
+start() { wake; "$A" shell am start -n $P/.MainActivity --es shot "$1" > /dev/null; sleep "${2:-3}"; }
+scroll_board() {
+  for i in 1 2 3; do "$A" shell input swipe 540 1600 540 600 220; sleep 0.9; done
+  for i in 1 2 3; do "$A" shell input swipe 540 600 540 1600 220; sleep 0.9; done
+}
+start board 3; measure board_scroll scroll_board
+measure note_open_close start motion_open 9
+for k in window_animation_scale transition_animation_scale animator_duration_scale; do "$A" shell settings put global "$k" 0; done
+cat "$OUT/frames.txt"
+
+# What went wrong, if anything did.
+"$A" logcat -d -b crash > "$OUT/crashes.txt" || true
+"$A" logcat -d | grep -E "AndroidRuntime|FATAL|$P" | tail -300 > "$OUT/log.txt" || true
+"$A" shell run-as $P cat files/crash.txt >> "$OUT/crashes.txt" 2>/dev/null || true
+cat "$OUT/crashes.txt"

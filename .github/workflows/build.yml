@@ -1,0 +1,181 @@
+name: Build APK
+
+# Every push runs the tests and builds. Only the default branch is signed and published as build-N.
+#
+# The signing key never meets the build: Gradle (and every plugin and library it runs) builds an
+# unsigned app with no secrets in reach. A second job, with only Google's apksigner and GitHub's own
+# gh tool, signs it and publishes it, then deletes the key. GitHub's own actions are pinned to exact
+# commits; no third-party actions are used.
+on:
+  push:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+          # Libraries are kept between runs (every one is still checked against its checksum), so
+          # Maven Central isn't asked again each time and can't turn a build away for asking too often.
+          cache: gradle
+
+      - name: Android SDK (from Google, on the runner)
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" > /dev/null
+
+      # The notes model, search, reminders and Keep import are tested before anything is built.
+      - name: Test
+        run: |
+          chmod +x gradlew
+          # One retry: a library server can briefly refuse a download ("too many requests").
+          ./gradlew --no-daemon testReleaseUnitTest || { sleep 30; ./gradlew --no-daemon testReleaseUnitTest; }
+
+      # Gradle checks every download against gradle/verification-metadata.xml, and itself against
+      # distributionSha256Sum. Fonts are in the repo (assets/fonts), not fetched.
+      - name: Build (unsigned release, and a debug build for screenshots)
+        run: ./gradlew --no-daemon assembleRelease assembleDebug || { sleep 30; ./gradlew --no-daemon assembleRelease assembleDebug; }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 3
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 3
+
+  # Every screen, photographed on an emulator over made-up notes, so each build can be looked at
+  # before it's installed. Debug build only; no secrets here.
+  screens:
+    needs: build
+    runs-on: ubuntu-24.04
+    # Pictures for checking; a problem here never holds back a release.
+    continue-on-error: true
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: debug
+
+      - name: Let the emulator use the processor's virtualisation
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Start an emulator (Pixel 6 shape, Android 14)
+        run: |
+          ls -l /dev/kvm || true
+          # One place for the virtual phone, for both tools (they otherwise look in different homes).
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          mkdir -p "$ANDROID_AVD_HOME"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "emulator" "platform-tools" "system-images;android-34;default;x86_64" > /dev/null
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n ci -k "system-images;android-34;default;x86_64" -d pixel_6
+          "$ANDROID_HOME/emulator/emulator" -list-avds
+          "$ANDROID_HOME/emulator/emulator" -accel-check || true
+          nohup "$ANDROID_HOME/emulator/emulator" -avd ci -no-window -no-audio -no-boot-anim -no-metrics -gpu swiftshader_indirect \
+            -no-snapshot -camera-back none -camera-front none > emulator.log 2>&1 &
+          ok=0
+          for i in $(seq 1 90); do
+            if [ "$("$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then ok=1; break; fi
+            if ! pgrep -f "qemu-system" > /dev/null && [ $i -gt 6 ]; then echo "The emulator stopped."; break; fi
+            sleep 5
+          done
+          tail -40 emulator.log
+          [ "$ok" = "1" ] || { echo "::error::The emulator didn't finish starting."; exit 1; }
+          sleep 8
+
+      - name: Photograph every screen
+        run: bash .github/screens.sh app-debug.apk screens
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screens
+          path: screens/
+          retention-days: 14
+
+  release:
+    needs: build
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      # Only for the release notes (what changed since the last build); nothing from here is built.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          path: src
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned
+
+      - name: Sign
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::No KEYSTORE_B64 secret. Notes is never signed with a shared key. Add KEYSTORE_B64, KEYSTORE_PASSWORD, KEY_ALIAS and KEY_PASSWORD under Settings → Secrets and variables → Actions."
+            exit 1
+          fi
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0" > /dev/null
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          umask 077
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/notes.jks"
+          "$BT/zipalign" -f -p 4 app-release-unsigned.apk aligned.apk
+          OUT="Notes-0.1.${{ github.run_number }}.apk"
+          "$BT/apksigner" sign --ks "$RUNNER_TEMP/notes.jks" --ks-pass env:KEYSTORE_PASSWORD \
+            --ks-key-alias "${KEY_ALIAS:-notes}" --key-pass env:KEY_PASSWORD --out "$OUT" aligned.apk
+          "$BT/apksigner" verify --print-certs "$OUT" | grep "SHA-256"
+
+      - name: Forget the key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/notes.jks" aligned.apk
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # What's new: the changes since the last published build, in their own words (minus behind-the-scenes ones).
+          PREV=$(git -C src tag --list 'build-*' --sort=-v:refname | head -1)
+          if [ -n "$PREV" ]; then RANGE="$PREV..HEAD"; else RANGE="-10"; fi
+          NEW=$(git -C src log --no-merges --format='- %s' $RANGE | grep -vE '^- (CI|House rules)' || true)
+          {
+            echo "## What's new"
+            echo
+            if [ -n "$NEW" ]; then echo "$NEW"; else echo "- Small fixes"; fi
+            echo
+            echo "Tap **Notes-0.1.${{ github.run_number }}.apk** below, then Install. It goes over the version you have and keeps your notes. After this one, Settings › Updates can do it for you."
+          } > notes.md
+          gh release create "build-${{ github.run_number }}" Notes-0.1.${{ github.run_number }}.apk \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+            --title "Notes 0.1.${{ github.run_number }}" \
+            --notes-file notes.md
