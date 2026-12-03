@@ -9,14 +9,58 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.Gravity
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
-/** Settings' rounded groups of rows, with hairlines between (as in Bloom and Vault). */
+/** The pages of Settings. */
+enum class SettingsPage(val title: String) {
+    LOOK("Look"),
+    FEEL("Lists and feel"),
+    LABELS("Labels"),
+    BACKUP("Backups"),
+    IMPORT("From Google Keep"),
+    APP("Default notes app"),
+    UPDATES("Updates"),
+    HELP("Help"),
+}
+
+/** Every setting, and the words it can be found by. */
+object SettingsIndex {
+    class Entry(val page: SettingsPage, val key: String, val title: String, val words: String)
+
+    val all = listOf(
+        Entry(SettingsPage.LOOK, "wall", "Colours", "colour color wallpaper theme palette photo accent bloom"),
+        Entry(SettingsPage.LOOK, "font", "Title font", "font typeface serif retro grotesk mono thin titles"),
+        Entry(SettingsPage.LOOK, "black", "Pure black", "black dark amoled oled background"),
+        Entry(SettingsPage.LOOK, "columns", "Board columns", "columns grid list one two cards board"),
+        Entry(SettingsPage.LOOK, "frost", "Frosted dock", "frosted glass blur dock bottom bar"),
+        Entry(SettingsPage.FEEL, "ticked", "Ticked items to the bottom", "checklist list ticked checked bottom move"),
+        Entry(SettingsPage.FEEL, "buzz", "Vibration", "haptics vibration buzz"),
+        Entry(SettingsPage.LABELS, "labels", "Labels", "labels tags rename delete new"),
+        Entry(SettingsPage.BACKUP, "auto", "Daily backups", "backup automatic folder daily syncthing"),
+        Entry(SettingsPage.BACKUP, "save", "Save a backup", "backup save export zip file"),
+        Entry(SettingsPage.BACKUP, "restore", "Restore from a backup", "restore import backup zip"),
+        Entry(SettingsPage.IMPORT, "keep", "Import from Google Keep", "keep google takeout import zip bring over"),
+        Entry(SettingsPage.APP, "role", "Default notes app", "default notes app role lock screen stylus new note"),
+        Entry(SettingsPage.UPDATES, "update", "Updates", "update check new version release download install latest"),
+        Entry(SettingsPage.HELP, "crash", "Crash log", "crash log error bug claude"),
+    )
+
+    fun search(q: String): List<Entry> {
+        val words = Search.fold(q).split(' ').filter { it.isNotBlank() }
+        return all.filter { e ->
+            val hay = Search.fold(e.title + " " + e.words + " " + e.page.title)
+            words.all { hay.contains(it) }
+        }
+    }
+}
+
+/** Shared bits for Settings pages: rounded groups of rows with hairlines between, glass tiles and cards (as in Vault). */
 object SettingsUi {
     fun group(ctx: Context, rows: List<View>): LinearLayout {
         val d = ctx.resources.displayMetrics.density
@@ -34,223 +78,393 @@ object SettingsUi {
     /** A row that opens something: a "›" on the right. */
     fun link(ctx: Context, title: String, sub: String?, onClick: (View) -> Unit): LinearLayout =
         Ui.row(ctx, title, sub, Ui.text(ctx, "›", 22f, Fonts.body, Retro.DIM), onClick)
+
+    /** A page of Settings as a glass tile, lit from inside in its icon's colour: the icon, the name, and how it's set. */
+    fun tile(ctx: Context, glyph: Glyphs.G, color: Int, name: String, blurb: String, onClick: (View) -> Unit): View {
+        val d = ctx.resources.displayMetrics.density
+        val t = Ui.vbox(ctx)
+        t.background = Glass(24 * d, d).apply { glow = color; glowX = 31 * d; glowY = 31 * d }
+        t.setPadding((16 * d).toInt(), (16 * d).toInt(), (14 * d).toInt(), (14 * d).toInt())
+        t.minimumHeight = (132 * d).toInt()
+        t.addView(GlyphView(ctx, glyph, color), LinearLayout.LayoutParams((30 * d).toInt(), (30 * d).toInt()))
+        t.addView(View(ctx), LinearLayout.LayoutParams(1, 0, 1f).apply { topMargin = (14 * d).toInt() })
+        t.addView(Ui.text(ctx, name, 16f, Fonts.bodyMedium, Retro.INK).apply { isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.END })
+        t.addView(Ui.text(ctx, blurb, 12.5f, Fonts.body, Retro.DIM).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }, Ui.lp(top = (2 * d).toInt()))
+        Ui.pressable(t, 0.96f)
+        t.setOnClickListener { Buzz.buzz(it, Buzz.Kind.TICK); onClick(it) }
+        return t
+    }
+
+    /** A status card at the top of Settings: something big to read ([big]), then what it is and how it's going. */
+    fun card(ctx: Context, big: View, name: String, blurb: String, glow: Int? = null, onClick: (View) -> Unit): View {
+        val d = ctx.resources.displayMetrics.density
+        val t = Ui.vbox(ctx)
+        t.background = Glass(24 * d, d, null, Glass.Depth.FLOAT).apply { this.glow = glow; glowX = 38 * d; glowY = 36 * d }
+        t.setPadding((16 * d).toInt(), (12 * d).toInt(), (14 * d).toInt(), (14 * d).toInt())
+        t.addView(big)
+        t.addView(Ui.text(ctx, name, 14f, Fonts.bodyMedium, Retro.INK).apply { isSingleLine = true })
+        t.addView(Ui.text(ctx, blurb, 12.5f, Fonts.body, Retro.DIM).apply { isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.END }, Ui.lp(top = (1 * d).toInt()))
+        Ui.pressable(t, 0.96f)
+        t.setOnClickListener { Buzz.buzz(it, Buzz.Kind.TICK); onClick(it) }
+        return t
+    }
+
+    /** Brings a setting to your eye after a search: it glows mustard, then fades. */
+    fun pulse(v: View) {
+        val d = v.resources.displayMetrics.density
+        val bg = android.graphics.drawable.GradientDrawable().apply { cornerRadius = 14 * d; setColor(Retro.withAlpha(Retro.MUSTARD, 0.28f)) }
+        v.background = bg
+        val a = android.animation.ValueAnimator.ofInt(255, 0)
+        a.duration = 1500
+        a.addUpdateListener { bg.alpha = it.animatedValue as Int }
+        a.start()
+        Buzz.buzz(v, Buzz.Kind.SOFT)
+    }
+
+    fun ago(t: Long): String = if (t <= 0L) "never" else android.text.format.DateUtils.getRelativeTimeSpanString(t).toString().lowercase()
+}
+
+/** A line drawing from [Glyphs], in one colour, for a Settings tile. */
+class GlyphView(ctx: Context, private val g: Glyphs.G, color: Int) : View(ctx) {
+    private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        this.color = color
+        strokeWidth = 1.8f * resources.displayMetrics.density
+    }
+
+    override fun onDraw(c: android.graphics.Canvas) {
+        Glyphs.draw(c, g, width / 2f, height / 2f, width.toFloat(), paint)
+    }
 }
 
 /**
- * Settings, one page of groups: updates, the default notes app, how it looks and feels, labels,
- * backups, bringing notes over from Keep, and the crash log. Back is in the dock.
+ * The colours in use now, as Bloom's stripe (the strongest deepened, then the strongest three), with
+ * red after a gap: so they can be checked against Bloom's home screen.
  */
-@SuppressLint("ViewConstructor")
-class SettingsScreen(host: MainActivity, private val scrollTo: String? = null) : Screen(host) {
+class InUse(ctx: Context) : View(ctx) {
     private val d = resources.displayMetrics.density
-    private val page = Page(context, bottomAlign = false)
-    private val list = Ui.vbox(context)
-    private val prefs = NotesApp.prefs(context)
-    private val main = Handler(Looper.getMainLooper())
-    private val anchors = HashMap<String, View>()
+    private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    private val clip = android.graphics.Path()
+    private val rf = android.graphics.RectF()
 
-    // Updates: what it says, and the button (Check → Update → its progress).
-    private val updateWords = Ui.text(context, "", 13.5f, Fonts.body, Retro.DIM)
-    private val updateButton = Ui.button(context, "Check for updates", filled = true, glyph = Glyphs.G.DOWNLOAD) { updateTapped() }
+    override fun onMeasure(w: Int, h: Int) = setMeasuredDimension((4 * 26 * d + 22 * d).toInt(), (24 * d).toInt())
+
+    override fun onDraw(c: android.graphics.Canvas) {
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(Retro.MUSTARD, hsv)
+        hsv[2] *= 0.61f
+        val stripe = intArrayOf(android.graphics.Color.HSVToColor(hsv), Retro.MUSTARD, Retro.TEAL, Retro.ORANGE)
+        val seg = 26 * d
+        val cy = height / 2f
+        rf.set(d, cy - 4 * d, d + 4 * seg, cy + 4 * d)
+        clip.reset()
+        clip.addRoundRect(rf, 4 * d, 4 * d, android.graphics.Path.Direction.CW)
+        c.save()
+        c.clipPath(clip)
+        for ((k, col) in stripe.withIndex()) {
+            paint.color = col
+            c.drawRect(d + k * seg, rf.top, d + (k + 1) * seg, rf.bottom, paint)
+        }
+        c.restore()
+        paint.color = Retro.BRICK
+        c.drawCircle(rf.right + 15 * d, cy, 5 * d, paint)
+    }
+}
+
+/** Settings: two cards that say how things are, then every page as a glass tile, two by two. Search is in the dock. */
+@SuppressLint("ViewConstructor")
+class SettingsScreen(host: MainActivity) : Screen(host) {
+    private val d = resources.displayMetrics.density
+    private val page = Page(context, bottomAlign = true)
+    private val list = Ui.vbox(context)
+    private val search = Ui.input(context, "Search settings")
+    private var built = false
 
     init {
-        addView(page, LayoutParams(Ui.MATCH, Ui.MATCH))
-        val col = page.content
-        col.setPadding((16 * d).toInt(), (30 * d).toInt(), (16 * d).toInt(), (24 * d).toInt())
         val head = Ui.vbox(context)
-        head.setPadding((6 * d).toInt(), 0, 0, (18 * d).toInt())
+        head.setPadding((4 * d).toInt(), (28 * d).toInt(), 0, (18 * d).toInt())
         head.addView(Ui.title(context, "Settings", 36f))
-        head.addView(Ui.text(context, "Notes ${BuildInfo.version(context)}", 13.5f, Fonts.body, Retro.DIM), Ui.lp(top = (2 * d).toInt()))
-        col.addView(head, Ui.lp())
-        col.addView(list, Ui.lp())
+        head.addView(Ui.text(context, "Notes ${BuildInfo.version(context)} · only ever online for its own updates", 13f, Fonts.body, Retro.DIM), Ui.lp(top = (2 * d).toInt()))
+        page.content.setPadding((14 * d).toInt(), 0, (14 * d).toInt(), (10 * d).toInt())
+        page.content.addView(head, Ui.lp())
+        page.content.addView(list, Ui.lp())
+
         val bar = Ui.hbox(context)
         bar.addView(RoundButton(context, Glyphs.G.BACK) { host.pop() })
+        search.imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_FULLSCREEN
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) = build(false)
+        })
+        search.setOnEditorActionListener { _, _, _ -> host.hideKeyboard(); true }
+        val lead = GlyphTap(context, Glyphs.G.SEARCH, Retro.DIM) { host.showKeyboard(search) }
+        val pill = Ui.pill(context, null, search)
+        pill.addView(lead, 0, LinearLayout.LayoutParams((26 * d).toInt(), (40 * d).toInt()).apply { rightMargin = (6 * d).toInt() })
+        pill.minimumHeight = (52 * d).toInt()
+        bar.addView(pill, LinearLayout.LayoutParams(0, Ui.WRAP, 1f).apply { leftMargin = (10 * d).toInt() })
         page.dock.addView(bar, Ui.lp())
-        build()
+        addView(page, LayoutParams(Ui.MATCH, Ui.MATCH))
     }
 
     override fun onShown() {
-        // Back from Android's settings (installs allowed, the notes role): show how things are now.
-        build()
-        scrollTo?.let { k -> anchors[k]?.let { v -> post { page.scroll.smoothScrollTo(0, (v.top - 20 * d).toInt().coerceAtLeast(0)) } } }
-        if (scrollTo == "updates" && Updater.found == null && !Updater.busy) updateTapped()
+        // Things can change while away (an update found, the notes role given): it always rebuilds.
+        build(!built)
+        built = true
     }
 
-    private fun section(key: String, name: String, rows: List<View>, foot: String? = null) {
-        val cap = Ui.label(context, name)
-        cap.setPadding((8 * d).toInt(), (14 * d).toInt(), 0, (8 * d).toInt())
-        list.addView(cap, Ui.lp())
-        anchors[key] = cap
-        list.addView(SettingsUi.group(context, rows), Ui.lp())
-        if (foot != null) {
-            val t = Ui.text(context, foot, 12.5f, Fonts.body, Retro.FAINT)
-            t.setPadding((8 * d).toInt(), (8 * d).toInt(), (8 * d).toInt(), 0)
-            list.addView(t, Ui.lp())
+    override fun onBack(): Boolean {
+        if (search.text.isNotEmpty()) { search.setText(""); host.hideKeyboard(); return true }
+        return false
+    }
+
+    /** Types into search, as you would (for screenshots). */
+    fun demoSearch(q: String) = search.setText(q)
+
+    private fun open(p: SettingsPage, focus: String? = null) { host.hideKeyboard(); host.push(SettingsPageScreen(host, p, focus)) }
+
+    private fun build(animate: Boolean) {
+        list.removeAllViews()
+        val q = search.text.toString().trim()
+        if (q.isNotEmpty()) {
+            val hits = SettingsIndex.search(q)
+            if (hits.isEmpty()) {
+                list.addView(Ui.text(context, "Nothing matches “$q”", 15f, Fonts.body, Retro.DIM), Ui.lp(bottom = (12 * d).toInt()))
+                return
+            }
+            val rows = hits.map { e -> SettingsUi.link(context, e.title, e.page.title) { open(e.page, e.key) } }
+            list.addView(SettingsUi.group(context, rows), Ui.lp(bottom = (10 * d).toInt()))
+            Motion.enter(rows, step = 22L)
+            return
+        }
+        val prefs = NotesApp.prefs(context)
+        val parts = ArrayList<View>()
+        val notes = Store.all().filter { !it.inTrash }
+        val trash = Store.all().count { it.inTrash }
+
+        // How things are: your notes (backed up when?), and which version this is.
+        val cards = Ui.hbox(context)
+        cards.gravity = Gravity.TOP
+        val count = Ui.text(context, "${notes.size}", 34f, Fonts.display, Retro.INK)
+        count.post { Motion.count(count, (notes.size - 30).coerceAtLeast(0), notes.size) }
+        val last = prefs.lastBackup
+        val backedUp = prefs.backupFolder != null && System.currentTimeMillis() - last < 3 * 86_400_000L
+        cards.addView(SettingsUi.card(context, count, if (notes.size == 1) "Note" else "Notes",
+            if (prefs.backupFolder == null) "Not backed up yet" else "Backed up " + SettingsUi.ago(last),
+            if (backedUp) Retro.TEAL else Retro.BRICK) { open(SettingsPage.BACKUP) },
+            LinearLayout.LayoutParams(0, Ui.MATCH, 1f).apply { rightMargin = (10 * d).toInt() })
+        val ver = Ui.text(context, BuildInfo.version(context), 22f, Fonts.display, Retro.INK).apply { setPadding(0, (8 * d).toInt(), 0, (6 * d).toInt()) }
+        val f = Updater.found
+        cards.addView(SettingsUi.card(context, ver, "Updates", if (f != null) "0.1.${f.build} is ready" else "Checked " + SettingsUi.ago(prefs.lastUpdateCheck),
+            if (f != null) Retro.MUSTARD else null) { open(SettingsPage.UPDATES) },
+            LinearLayout.LayoutParams(0, Ui.MATCH, 1f))
+        list.addView(cards, Ui.lp(bottom = (10 * d).toInt()))
+        parts.add(cards)
+
+        val role = Roles.state(context)
+        val tiles = listOf(
+            SettingsUi.tile(context, Glyphs.G.EYE, Retro.ORANGE, "Look", if (prefs.wallColors) "Colours from your wallpaper" else "Colours, font, columns") { open(SettingsPage.LOOK) },
+            SettingsUi.tile(context, Glyphs.G.CHECKLIST, Retro.AVOCADO, "Lists and feel", (if (prefs.tickedToBottom) "Ticked items go down" else "Ticked items stay") + " · vibration") { open(SettingsPage.FEEL) },
+            SettingsUi.tile(context, Glyphs.G.LABEL, Retro.MUSTARD, "Labels", when (Store.labels.size) { 0 -> "None yet"; 1 -> "1 label"; else -> "${Store.labels.size} labels" }) { open(SettingsPage.LABELS) },
+            SettingsUi.tile(context, Glyphs.G.RESTORE, Retro.TEAL, "Backups", if (prefs.backupFolder == null) "Off · pick a folder" else "Every day · " + (Backup.folderName(context) ?: "your folder")) { open(SettingsPage.BACKUP) },
+            SettingsUi.tile(context, Glyphs.G.DOWNLOAD, Retro.AVOCADO, "From Google Keep", "Bring your notes over") { open(SettingsPage.IMPORT) },
+            SettingsUi.tile(context, Glyphs.G.NOTE, Retro.MUSTARD, "Default notes app", when (role) { Roles.State.HELD -> "Notes is yours"; Roles.State.AVAILABLE -> "Tap to choose Notes"; Roles.State.NONE -> "Not offered here" }) { open(SettingsPage.APP) },
+            SettingsUi.tile(context, Glyphs.G.TRASH, Retro.BRICK, "Trash", if (trash == 0) "Empty" else "$trash · kept 7 days") {
+                host.popTo { it is BoardScreen }
+                (host.top() as? BoardScreen)?.demoPlace("trash")
+            },
+            SettingsUi.tile(context, Glyphs.G.CODE, Retro.ORANGE, "Help", "About, crash log") { open(SettingsPage.HELP) },
+        )
+        for (i in tiles.indices step 2) {
+            val row = Ui.hbox(context)
+            row.gravity = Gravity.TOP
+            row.addView(tiles[i], LinearLayout.LayoutParams(0, Ui.MATCH, 1f).apply { rightMargin = (10 * d).toInt() })
+            row.addView(tiles[i + 1], LinearLayout.LayoutParams(0, Ui.MATCH, 1f))
+            list.addView(row, Ui.lp(bottom = (10 * d).toInt()))
+            parts.add(row)
+        }
+        if (animate) Motion.enter(parts)
+    }
+}
+
+/** Whether Android offers the notes-app role here, and whether Notes has it. */
+object Roles {
+    const val NOTES = "android.app.role.NOTES"
+    enum class State { HELD, AVAILABLE, NONE }
+
+    fun state(ctx: Context): State {
+        val rm = ctx.getSystemService(RoleManager::class.java) ?: return State.NONE
+        return try {
+            when {
+                !rm.isRoleAvailable(NOTES) -> State.NONE
+                rm.isRoleHeld(NOTES) -> State.HELD
+                else -> State.AVAILABLE
+            }
+        } catch (e: Exception) { State.NONE }
+    }
+}
+
+/** One page of Settings. [focus] is a setting to scroll to and pulse (from search). */
+@SuppressLint("ViewConstructor")
+class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, private val focus: String? = null) : Screen(host) {
+    private val d = resources.displayMetrics.density
+    private val page = Page(context, bottomAlign = true)
+    private val list = Ui.vbox(context)
+    private val keyed = HashMap<String, View>()
+    private val prefs = NotesApp.prefs(context)
+    private val main = Handler(Looper.getMainLooper())
+    private var built = false
+
+    // Updates: what it says, and the button (Check, then Update, then its progress).
+    private val updateWords = Ui.text(context, "", 13.5f, Fonts.body, Retro.DIM)
+    private val updateRing = RingView(context)
+    private val updateButton = Ui.button(context, "Check for updates", filled = true, glyph = Glyphs.G.DOWNLOAD) { updateTapped() }
+
+    init {
+        val head = Ui.vbox(context)
+        head.setPadding((4 * d).toInt(), (28 * d).toInt(), 0, (18 * d).toInt())
+        head.addView(Ui.title(context, which.title, 30f))
+        page.content.setPadding((14 * d).toInt(), 0, (14 * d).toInt(), (10 * d).toInt())
+        page.content.addView(head, Ui.lp())
+        page.content.addView(list, Ui.lp())
+        val bar = Ui.hbox(context)
+        bar.addView(RoundButton(context, Glyphs.G.BACK) { host.pop() })
+        bar.addView(Ui.text(context, "Settings", 14f, Fonts.body, Retro.DIM), LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { leftMargin = (14 * d).toInt() })
+        page.dock.addView(bar, Ui.lp())
+        addView(page, LayoutParams(Ui.MATCH, Ui.MATCH))
+    }
+
+    override fun onShown() {
+        build()
+        if (!built) {
+            built = true
+            Motion.enter((0 until list.childCount).map { list.getChildAt(it) })
+            focus?.let { k -> keyed[k]?.let { v -> postDelayed({
+                var y = 0
+                var p: View? = v
+                while (p != null && p !== page.scroll) { y += p.top; p = p.parent as? View }
+                page.scroll.smoothScrollTo(0, (y - 140 * d).toInt().coerceAtLeast(0))
+                SettingsUi.pulse(v)
+            }, 360) } }
+            if (which == SettingsPage.UPDATES && Updater.found == null && !Updater.busy && focus == "check") updateTapped()
         }
     }
+
+    private fun keep(key: String, v: View): View { keyed[key] = v; return v }
+
+    private fun note(text: String): View = Ui.text(context, text, 13f, Fonts.body, Retro.DIM).apply {
+        setPadding((6 * d).toInt(), (8 * d).toInt(), (6 * d).toInt(), (14 * d).toInt())
+    }
+
+    private fun gap() = list.addView(View(context), Ui.lp(h = (12 * d).toInt()))
+    private fun group(vararg rows: View) = list.addView(SettingsUi.group(context, rows.toList()), Ui.lp())
+    private fun padded(v: View, bottom: Float = 14f) = v.apply { setPadding(0, (14 * d).toInt(), 0, (bottom * d).toInt()) }
 
     private fun build() {
         list.removeAllViews()
-        anchors.clear()
-        Ui.detach(updateWords)
-        Ui.detach(updateButton)
-
-        // ---- Updates ----
-        val upd = Ui.vbox(context)
-        upd.setPadding(0, (14 * d).toInt(), 0, (14 * d).toInt())
-        upd.addView(Ui.text(context, "Version ${BuildInfo.version(context)}", 16f, Fonts.bodyMedium), Ui.lp())
-        upd.addView(updateWords, Ui.lp(top = (2 * d).toInt(), bottom = (12 * d).toInt()))
-        upd.addView(updateButton, Ui.lp(h = (52 * d).toInt()))
-        sayUpdate()
-        section("updates", "Updates", listOf(
-            upd,
-            Ui.row(context, "Look for updates by itself", "Every few hours, while Notes is open", Toggle(context, prefs.autoCheckUpdates) { prefs.autoCheckUpdates = it }),
-            SettingsUi.link(context, "Every version", "On GitHub, with what changed") { openWeb(Updater.PAGE) },
-        ), "Updates come from Notes' own GitHub releases and must carry Notes' signature, so only your builds install.")
-
-        // ---- Default notes app ----
-        val rm = context.getSystemService(RoleManager::class.java)
-        val role = "android.app.role.NOTES"
-        val available = try { rm?.isRoleAvailable(role) == true } catch (e: Exception) { false }
-        val held = available && try { rm?.isRoleHeld(role) == true } catch (e: Exception) { false }
-        val roleRow = when {
-            held -> Ui.row(context, "Notes is your notes app", "Android's \"new note\" (from the lock screen, a stylus button or a shortcut) opens here")
-            available -> SettingsUi.link(context, "Make Notes your notes app", "Android's \"new note\" then opens here") {
-                val i = rm?.createRequestRoleIntent(role) ?: return@link
-                host.launchForResult(i) { ok -> if (ok) host.note("Notes is your notes app") ; build() }
-            }
-            else -> Ui.row(context, "Default notes app", "This phone doesn't offer a choice of notes app yet. Notes still takes shared text and photos, and its shortcuts work")
+        keyed.clear()
+        when (which) {
+            SettingsPage.LOOK -> look()
+            SettingsPage.FEEL -> feel()
+            SettingsPage.LABELS -> labels()
+            SettingsPage.BACKUP -> backups()
+            SettingsPage.IMPORT -> import()
+            SettingsPage.APP -> role()
+            SettingsPage.UPDATES -> updates()
+            SettingsPage.HELP -> help()
         }
-        section("role", "Default app", listOf(roleRow))
-
-        // ---- Look and feel ----
-        val look = ArrayList<View>()
-        look.add(Ui.pillsRow(context, "Board", listOf("2 columns", "1 column"), if (prefs.columns == 1) 1 else 0) { i ->
-            prefs.columns = if (i == 1) 1 else 2
-        })
-        look.add(Ui.pillsRow(context, "Title font", Fonts.NAMES, prefs.appFont, { Fonts.face(it) }) { i ->
-            if (i != prefs.appFont) { prefs.appFont = i; host.recreateToSettings() }
-        })
-        look.add(Ui.row(context, "Colours from a photo", if (prefs.wallColors) "Tap to pick another" else "Notes takes its colours from a photo you pick (your wallpaper, say)",
-            Toggle(context, prefs.wallColors) { on ->
-                if (!on) { prefs.wallColors = false; host.recreateToSettings(); return@Toggle }
-                pickPalette()
-            }) { if (prefs.wallColors) pickPalette() })
-        look.add(Ui.row(context, "Pure black", "Black behind everything instead of warm near-black", Toggle(context, prefs.pureBlack) { v ->
-            prefs.pureBlack = v; Retro.pureBlack(v); host.recreateToSettings()
-        }))
-        look.add(Ui.row(context, "Frosted dock", "Notes scroll under frosted glass at the bottom", Toggle(context, prefs.frostedDock) { v ->
-            prefs.frostedDock = v; Page.frosted = v; Page.refreshAll(host.window.decorView)
-        }))
-        look.add(Ui.row(context, "Ticked items to the bottom", "In lists, as in Keep", Toggle(context, prefs.tickedToBottom) { v -> prefs.tickedToBottom = v }))
-        look.add(Ui.pillsRow(context, "Haptics", listOf("Off", "Light", "Strong"), prefs.haptics.coerceIn(0, 2)) { i ->
-            prefs.haptics = i
-            Buzz.buzz(list, Buzz.Kind.CONFIRM)
-        })
-        section("look", "Look and feel", look.map { v -> (v as? LinearLayout)?.apply { if (v.childCount > 0 && v.orientation == LinearLayout.VERTICAL) setPadding(0, paddingTop, 0, (14 * d).toInt()) } ?: v })
-
-        // ---- Labels ----
-        val labelRows = ArrayList<View>()
-        for (l in Store.labels) {
-            val n = Store.all().count { !it.inTrash && it.labels.any { x -> x.equals(l, true) } }
-            labelRows.add(SettingsUi.link(context, l, if (n == 1) "1 note" else "$n notes") { editLabel(l) })
-        }
-        labelRows.add(SettingsUi.link(context, "New label", null) { newLabel() })
-        section("labels", "Labels", labelRows)
-
-        // ---- Backups ----
-        val folder = Backup.folderName(context)
-        val last = prefs.lastBackup
-        val rows = ArrayList<View>()
-        rows.add(SettingsUi.link(context, "Back up every day to", folder ?: "Pick a folder (Syncthing's, or one on a USB stick)") { pickFolder() })
-        if (folder != null) {
-            rows.add(SettingsUi.link(context, "Back up now", if (last > 0) "Last: " + SimpleDateFormat("d MMM, h:mm a", Locale.getDefault()).format(Date(last)) else "Not yet") { v ->
-                host.note("Backing up…")
-                Backup.auto(context, force = true) { ok -> host.note(if (ok == true) "Backed up" else "Couldn't write to that folder. Pick it again"); build() }
-            })
-        }
-        rows.add(SettingsUi.link(context, "Save a backup somewhere", "One file with every note and photo") { saveCopy() })
-        rows.add(SettingsUi.link(context, "Restore from a backup", "Adds what's missing; a note in both keeps the newer copy") { restore() })
-        section("backups", "Backups", rows, "The last 7 days of backups are kept in the folder. Notes never sends them anywhere.")
-
-        // ---- Bring notes over ----
-        section("import", "From Google Keep", listOf(
-            SettingsUi.link(context, "Import from Google Takeout", "Pick the Takeout zip with Keep in it") { importKeep() },
-        ), "At takeout.google.com choose only Keep, then pick the zip here. Labels, colours, lists, photos and voice notes come too.")
-
-        // ---- Crash log ----
-        val crash = CrashLog.read(context)
-        if (crash.isNotBlank()) {
-            section("crash", "Crash log", listOf(
-                SettingsUi.link(context, "Copy the crash log", crash.lineSequence().firstOrNull()?.take(60)) {
-                    val cm = context.getSystemService(ClipboardManager::class.java)
-                    cm?.setPrimaryClip(ClipData.newPlainText("Notes crash log", crash))
-                    host.note("Copied")
-                },
-                SettingsUi.link(context, "Clear it", null) { CrashLog.clear(context); build() },
-            ))
-        }
-        list.addView(View(context), Ui.lp(h = (20 * d).toInt()))
-    }
-
-    // ---- Updates ----
-
-    private fun sayUpdate() {
-        val f = Updater.found
-        when {
-            Updater.busy -> {}
-            f != null -> {
-                updateWords.text = "Version 0.1.${f.build} is ready." + (whatsNew(f.notes)?.let { " $it" } ?: "")
-                updateButton.swap("Update to 0.1.${f.build}", Glyphs.G.DOWNLOAD)
-            }
-            else -> {
-                val t = prefs.lastUpdateCheck
-                updateWords.text = if (t > 0) "Last looked " + SimpleDateFormat("d MMM, h:mm a", Locale.getDefault()).format(Date(t)).lowercase() else "Not looked yet"
-            }
-        }
-    }
-
-    private fun whatsNew(body: String): String? {
-        val lines = body.lineSequence().map { it.trim().removePrefix("- ").removePrefix("* ") }.filter { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith("What") }.take(3).toList()
-        return if (lines.isEmpty()) null else "New: " + lines.joinToString("; ")
-    }
-
-    private fun updateTapped() {
-        val f = Updater.found
-        if (f == null) {
-            Updater.check(context, force = true, said = { s -> updateWords.text = s }) { sayUpdate() }
-            return
-        }
-        Updater.update(context, f, said = { s -> updateWords.text = s }) { k ->
-            updateButton.text = if (k >= 1f) "Installing…" else "Downloading ${(k * 100).toInt()}%"
-        }
-    }
-
-    private fun openWeb(url: String) {
-        host.launchOutside(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     }
 
     // ---- Look ----
 
-    private fun pickPalette() {
-        host.openFile("image/*") { uri ->
-            if (uri == null) { build(); return@openFile }
+    private fun look() {
+        group(keep("wall", padded(Ui.pillsRow(context, "Colours", listOf("Bloom's", "Wallpaper"), if (prefs.wallColors) 1 else 0) { v ->
+            val on = v == 1
+            if (on == prefs.wallColors) return@pillsRow
+            val photo = prefs.wallPhotoColors
+            when {
+                !on -> { prefs.wallColors = false; Retro.applyRing(null); host.recreateToSettings(SettingsPage.LOOK) }
+                photo != null -> { prefs.wallColors = true; Retro.applyRing(photo); host.recreateToSettings(SettingsPage.LOOK) }
+                else -> pickWall()
+            }
+        }, 8f)),
+            Ui.row(context, "In use now", null, InUse(context)),
+            *(if (prefs.wallColors) arrayOf(keep("photo", SettingsUi.link(context, "Wallpaper photo", "Pick it again after changing your wallpaper") { pickWall() })) else emptyArray()))
+        list.addView(note("Wallpaper asks for the photo on your home screen, then takes its colours the way Bloom does, background included. Only the colours are kept, never the photo. Red still means danger."), Ui.lp())
+        group(keep("font", padded(Ui.pillsRow(context, "Title font", Fonts.NAMES, prefs.appFont.coerceIn(0, Fonts.NAMES.size - 1), { Fonts.face(it) }) { v ->
+            if (v == prefs.appFont) return@pillsRow
+            prefs.appFont = v
+            host.recreateToSettings(SettingsPage.LOOK)
+        })))
+        list.addView(note("For titles and headings, as in Bloom. What you write stays in Outfit."), Ui.lp())
+        group(
+            keep("columns", padded(Ui.pillsRow(context, "Board", listOf("2 columns", "1 column"), if (prefs.columns == 1) 1 else 0) { i ->
+                prefs.columns = if (i == 1) 1 else 2
+            })),
+            keep("black", Ui.row(context, "Pure black", "The darkest look. Notes redraws itself to switch",
+                Toggle(context, prefs.pureBlack) { v -> prefs.pureBlack = v; Retro.pureBlack(v); host.recreateToSettings(SettingsPage.LOOK) })),
+            keep("frost", Ui.row(context, "Frosted dock", "Notes scroll under the bottom bar, softly blurred",
+                Toggle(context, prefs.frostedDock) { v -> prefs.frostedDock = v; Page.frosted = v; Page.refreshAll(host.window.decorView) })),
+        )
+    }
+
+    private fun pickWall() {
+        host.pickPhoto { uri ->
+            if (uri == null) { build(); return@pickPhoto }
+            host.note("Reading its colours…")
             Thread {
-                val c = WallPalette.fromPhoto(context, uri)
+                val colors = try { WallPalette.fromPhoto(context, uri) } catch (e: Exception) { null }
                 main.post {
-                    if (c == null) { host.note("Couldn't find colours in that photo"); build(); return@post }
-                    prefs.wallPhotoColors = c
+                    if (colors == null) {
+                        host.note("That photo is mostly greys, so Notes keeps Bloom's colours")
+                        build()
+                        return@post
+                    }
+                    prefs.wallPhotoColors = colors
                     prefs.wallColors = true
-                    host.recreateToSettings()
+                    Retro.applyRing(colors)
+                    host.recreateToSettings(SettingsPage.LOOK)
                 }
             }.start()
         }
     }
 
+    // ---- Lists and feel ----
+
+    private fun feel() {
+        group(
+            keep("ticked", Ui.row(context, "Ticked items to the bottom", "They gather under “3 ticked”, which folds away",
+                Toggle(context, prefs.tickedToBottom) { v -> prefs.tickedToBottom = v })),
+            keep("buzz", padded(Ui.pillsRow(context, "Vibration", listOf("Off", "One buzz", "Stronger"), prefs.haptics.coerceIn(0, 2)) { i ->
+                prefs.haptics = i
+                Buzz.buzz(list, Buzz.Kind.CONFIRM)
+            })),
+        )
+        list.addView(note("In a list, drag an item by its dots to move it, or sideways to tuck it under the one above. Enter starts the next item."), Ui.lp())
+    }
+
     // ---- Labels ----
 
-    private fun newLabel() {
+    private fun labels() {
+        val rows = ArrayList<View>()
+        for (l in Store.labels) {
+            val n = Store.all().count { !it.inTrash && it.labels.any { x -> x.equals(l, true) } }
+            rows.add(SettingsUi.link(context, l, if (n == 1) "1 note" else "$n notes") { editLabel(l) })
+        }
+        if (rows.isNotEmpty()) list.addView(keep("labels", SettingsUi.group(context, rows)), Ui.lp())
+        else list.addView(keep("labels", note("No labels yet. Make one here, or from a note's labels.")), Ui.lp())
+        gap()
+        list.addView(Ui.button(context, "New label", filled = true, glyph = Glyphs.G.PLUS) { newLabel() }, Ui.lp(h = (52 * d).toInt()))
+        list.addView(note("Renaming a label renames it on every note. Deleting one takes it off them, and can be undone."), Ui.lp())
+    }
+
+    private fun sheet(): Sheet {
         val s = Sheet(context)
+        addView(s, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
+        return s
+    }
+
+    private fun newLabel() {
+        val s = sheet()
         s.body.addView(Ui.title(context, "New label", 24f), Ui.lp(bottom = (12 * d).toInt()))
         val name = Ui.input(context, "Name")
         s.body.addView(Ui.pill(context, null, name).apply { setPadding((16 * d).toInt(), (10 * d).toInt(), (16 * d).toInt(), (10 * d).toInt()) }, Ui.lp(bottom = (14 * d).toInt()))
@@ -260,13 +474,12 @@ class SettingsScreen(host: MainActivity, private val scrollTo: String? = null) :
             if (Store.addLabel(t) == null) { host.note("There's already a label called $t"); return@button }
             s.close(); host.hideKeyboard(); build()
         }, Ui.lp(h = (52 * d).toInt()))
-        addView(s, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
         s.open()
         host.showKeyboard(name)
     }
 
     private fun editLabel(label: String) {
-        val s = Sheet(context)
+        val s = sheet()
         s.body.addView(Ui.title(context, label, 24f), Ui.lp(bottom = (12 * d).toInt()))
         val name = Ui.input(context, "Name")
         name.setText(label)
@@ -286,11 +499,33 @@ class SettingsScreen(host: MainActivity, private val scrollTo: String? = null) :
             s.close(); host.hideKeyboard(); build()
         }, LinearLayout.LayoutParams(0, (52 * d).toInt(), 1f))
         s.body.addView(row, Ui.lp())
-        addView(s, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
         s.open()
     }
 
     // ---- Backups ----
+
+    private fun backups() {
+        val folder = Backup.folderName(context)
+        val last = prefs.lastBackup
+        if (folder == null) {
+            group(keep("auto", SettingsUi.link(context, "Daily backups: off", "Pick a folder once (Syncthing's, say); Notes saves every note and photo there each day and keeps 7") { pickFolder() }))
+        } else {
+            group(
+                keep("auto", Ui.row(context, "Daily backups: on", "To $folder · last " + SettingsUi.ago(last),
+                    Ui.link(context, "Stop", Retro.DIM) { prefs.backupFolder = null; host.note("Daily backups are off"); build() })),
+                SettingsUi.link(context, "Back up now", null) {
+                    host.note("Backing up…")
+                    Backup.auto(context, force = true) { ok -> host.note(if (ok == true) "Backed up" else "Couldn't write to that folder. Pick it again"); build() }
+                },
+                SettingsUi.link(context, "Another folder", null) { pickFolder() },
+            )
+        }
+        list.addView(note("Pick a folder a sync app keeps off the phone, so the backup survives losing it."), Ui.lp())
+        group(
+            keep("save", SettingsUi.link(context, "Save a backup…", "One zip with every note and photo, wherever you pick") { saveCopy() }),
+            keep("restore", SettingsUi.link(context, "Restore from a backup…", "Adds what's missing; a note in both keeps the newer copy") { restore() }),
+        )
+    }
 
     private fun pickFolder() {
         host.openFolder { uri ->
@@ -331,14 +566,18 @@ class SettingsScreen(host: MainActivity, private val scrollTo: String? = null) :
                     if (got == null || got.first.isEmpty()) { host.note("That isn't a Notes backup"); return@post }
                     val r = Backup.merge(context, got.first, got.second)
                     Reminders.scheduleAll(context)
-                    host.note(when {
-                        r.added == 0 && r.updated == 0 -> "Everything in it is here already"
-                        else -> "Added ${r.added}, brought ${r.updated} up to date"
-                    })
+                    host.note(if (r.added == 0 && r.updated == 0) "Everything in it is here already" else "Added ${r.added}, brought ${r.updated} up to date")
                     build()
                 }
             }.start()
         }
+    }
+
+    // ---- Google Keep ----
+
+    private fun import() {
+        group(keep("keep", SettingsUi.link(context, "Import from Google Takeout…", "Pick the Takeout zip with Keep in it") { importKeep() }))
+        list.addView(note("At takeout.google.com, untick everything but Keep, choose “Export once”, and download the zip it emails you. Labels, colours, pins, lists, photos and voice notes come over. Importing again skips what's already here."), Ui.lp())
     }
 
     private fun importKeep() {
@@ -359,5 +598,99 @@ class SettingsScreen(host: MainActivity, private val scrollTo: String? = null) :
                 }
             }.start()
         }
+    }
+
+    // ---- The notes-app role ----
+
+    private fun role() {
+        when (Roles.state(context)) {
+            Roles.State.HELD -> group(keep("role", Ui.row(context, "Notes is your notes app", "Android's “new note” opens here: from the lock screen, a stylus button or a shortcut")))
+            Roles.State.AVAILABLE -> group(keep("role", SettingsUi.link(context, "Make Notes your notes app", "Android's “new note” then opens here") {
+                val rm = context.getSystemService(RoleManager::class.java) ?: return@link
+                host.launchForResult(rm.createRequestRoleIntent(Roles.NOTES)) { ok -> if (ok) host.note("Notes is your notes app"); build() }
+            }))
+            Roles.State.NONE -> group(keep("role", Ui.row(context, "Not offered on this phone", "Android only offers a choice of notes app on some phones (mostly ones with a stylus)")))
+        }
+        list.addView(note("Either way, a new note is never far: the quick settings tile (“New note”), the home screen widget, holding Notes' icon, or sharing to Notes from any app."), Ui.lp())
+    }
+
+    // ---- Updates ----
+
+    private fun updates() {
+        Ui.detach(updateWords); Ui.detach(updateButton); Ui.detach(updateRing)
+        val box = Ui.vbox(context)
+        box.setPadding(0, (14 * d).toInt(), 0, (14 * d).toInt())
+        val top = Ui.hbox(context)
+        top.gravity = Gravity.CENTER_VERTICAL
+        top.addView(Ui.text(context, "Version ${BuildInfo.version(context)}", 16f, Fonts.bodyMedium), LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+        updateRing.visibility = if (Updater.busy) View.VISIBLE else View.GONE
+        top.addView(updateRing, LinearLayout.LayoutParams((22 * d).toInt(), (22 * d).toInt()))
+        box.addView(top)
+        box.addView(updateWords, Ui.lp(top = (2 * d).toInt(), bottom = (12 * d).toInt()))
+        box.addView(updateButton, Ui.lp(h = (52 * d).toInt()))
+        sayUpdate()
+        group(keep("update", box),
+            Ui.row(context, "Look by itself", "Every few hours, while Notes is open", Toggle(context, prefs.autoCheckUpdates) { prefs.autoCheckUpdates = it }),
+            SettingsUi.link(context, "Every version", "On GitHub, with what changed") { host.launchOutside(Intent(Intent.ACTION_VIEW, Uri.parse(Updater.PAGE))) },
+        )
+        list.addView(note("Updates come from Notes' own GitHub releases and must carry Notes' signature, so only your builds install. Your notes stay as they are."), Ui.lp())
+    }
+
+    private fun sayUpdate() {
+        val f = Updater.found
+        when {
+            Updater.busy -> {}
+            f != null -> {
+                updateWords.text = "Version 0.1.${f.build} is ready." + (whatsNew(f.notes)?.let { " $it" } ?: "")
+                updateButton.swap("Update to 0.1.${f.build}", Glyphs.G.DOWNLOAD)
+            }
+            else -> updateWords.text = "Last looked " + SettingsUi.ago(prefs.lastUpdateCheck)
+        }
+    }
+
+    private fun whatsNew(body: String): String? {
+        val lines = body.lineSequence().map { it.trim().removePrefix("- ").removePrefix("* ") }
+            .filter { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith("Tap ") }.take(3).toList()
+        return if (lines.isEmpty()) null else "New: " + lines.joinToString("; ")
+    }
+
+    private fun busy(on: Boolean) {
+        updateRing.visibility = if (on) View.VISIBLE else View.GONE
+        updateRing.spinning = on
+        updateRing.invalidate()
+    }
+
+    private fun updateTapped() {
+        val f = Updater.found
+        if (f == null) {
+            busy(true)
+            Updater.check(context, force = true, said = { s -> updateWords.text = s; if (s != "Checking…") busy(false) }) { busy(false); sayUpdate() }
+            return
+        }
+        busy(true)
+        Updater.update(context, f, said = { s -> updateWords.text = s }) { k ->
+            updateRing.spinning = false
+            updateRing.progress = k
+            updateRing.invalidate()
+            updateButton.text = if (k >= 1f) "Installing…" else "Downloading ${(k * 100).toInt()}%"
+        }
+    }
+
+    // ---- Help ----
+
+    private fun help() {
+        group(Ui.row(context, "Notes ${BuildInfo.version(context)}", "Made for one phone, in Bloom's and Vault's family. Your notes live only on this phone and in the backups you choose"))
+        gap()
+        val crash = CrashLog.read(context)
+        if (crash.isNotBlank()) {
+            group(
+                keep("crash", SettingsUi.link(context, "Copy the crash log", "What went wrong and where, nothing from your notes. Paste it to Claude") {
+                    val cm = context.getSystemService(ClipboardManager::class.java)
+                    cm?.setPrimaryClip(ClipData.newPlainText("Notes crash log", crash))
+                    host.note("Copied")
+                }),
+                SettingsUi.link(context, "Clear it", null) { CrashLog.clear(context); build() },
+            )
+        } else group(keep("crash", Ui.row(context, "No crashes", "If Notes ever crashes, what went wrong shows here to copy")))
     }
 }

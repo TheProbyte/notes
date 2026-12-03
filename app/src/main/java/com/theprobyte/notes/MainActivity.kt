@@ -114,6 +114,7 @@ abstract class Screen(val host: MainActivity) : FrameLayout(host) {
             when (val v = getChildAt(i)) {
                 is MenuPop -> if (!v.closing) { v.close(); return true }
                 is Sheet -> if (!v.closing) { v.close(); return true }
+                is ThumbRing -> if (!v.closing) { v.close(); return true }
             }
         }
         return false
@@ -151,8 +152,8 @@ open class MainActivity : Activity() {
         const val ACTION_OPEN = "com.theprobyte.notes.OPEN"
         const val ACTION_NEW = "com.theprobyte.notes.NEW"
         const val EXTRA_KIND = "kind"
-        /** Settings to show again once Notes has redrawn itself in new colours. */
-        private var reopenSettings = false
+        /** The Settings page to show again once Notes has redrawn itself in new colours. */
+        private var reopenSettings: SettingsPage? = null
     }
 
     /** Opened from the lock screen or the notes-app shortcut: just a new note, nothing else (see [QuickNoteActivity]). */
@@ -169,6 +170,10 @@ open class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Colours are set again on every start (a redraw after picking new ones included).
+        val prefs = NotesApp.prefs(this)
+        Retro.pureBlack(prefs.pureBlack)
+        Retro.applyRing(if (prefs.wallColors) WallPalette.read(this) else null)
         Fonts.init(this)
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Retro.BG))
         window.setDecorFitsSystemWindows(false)
@@ -206,7 +211,11 @@ open class MainActivity : Activity() {
             Store.whenLoaded { replaceAll(NoteScreen.fresh(this, kind = "text")) }
         } else {
             replaceAll(BoardScreen(this))
-            if (reopenSettings) { reopenSettings = false; push(SettingsScreen(this), slide = false) }
+            reopenSettings?.let { p ->
+                reopenSettings = null
+                push(SettingsScreen(this), slide = false)
+                push(SettingsPageScreen(this, p), slide = false)
+            }
             shortcuts()
             takeIntent(intent)
         }
@@ -236,7 +245,7 @@ open class MainActivity : Activity() {
         if (quick) return
         // Every few hours, a quiet look for a newer version: if there is one, the pill offers it.
         Updater.check(this, force = false, onFound = { f ->
-            undo.show("Version 0.1.${f.build} is ready", "UPDATE", forMs = 9000L) { push(SettingsScreen(this, scrollTo = "updates")) }
+            undo.show("Version 0.1.${f.build} is ready", "UPDATE", forMs = 9000L) { push(SettingsPageScreen(this, SettingsPage.UPDATES)) }
         })
     }
 
@@ -543,8 +552,8 @@ open class MainActivity : Activity() {
     }
 
     /** Redraws everything in new colours (a new font or palette), coming back to Settings. */
-    fun recreateToSettings() {
-        reopenSettings = true
+    fun recreateToSettings(page: SettingsPage) {
+        reopenSettings = page
         root.postDelayed({ recreate() }, 220)
     }
 
@@ -573,6 +582,20 @@ open class MainActivity : Activity() {
         }
     }
     private val multi = HashMap<Int, (List<Uri>) -> Unit>()
+
+    /** One photo, through Android's photo picker (or the file picker, if there's no photo picker). */
+    fun pickPhoto(onPicked: (Uri?) -> Unit) {
+        val i = Intent(android.provider.MediaStore.ACTION_PICK_IMAGES).setType("image/*")
+        val code = nextRequest++
+        pickers[code] = onPicked
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, code)
+        } catch (e: Exception) {
+            pickers.remove(code)
+            openFile("image/*", onPicked)
+        }
+    }
 
     /** The camera app takes a photo straight into a file of Notes'; [onTaken] gets the file (null if cancelled). */
     fun takePhoto(onTaken: (java.io.File?) -> Unit) {
