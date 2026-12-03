@@ -56,6 +56,7 @@ object DebugHooks {
             "search" -> { val b = board(a); b.postDelayed({ b.demoSearch("tomato") }, 700) }
             "plus" -> { val b = board(a); b.postDelayed({ b.demoPlus() }, 700) }
             "places" -> { val b = board(a); b.postDelayed({ b.demoPlaces() }, 700) }
+            "drag_card" -> { val b = board(a); b.postDelayed({ b.demoDrag() }, 700) }
             "board_sort" -> { val b = board(a); b.postDelayed({ b.demoSort() }, 700) }
             "ring_places" -> { val b = board(a); b.postDelayed({ b.demoPlaceRing() }, 700) }
             "archive" -> { val b = board(a); b.postDelayed({ b.demoPlace("archive") }, 500) }

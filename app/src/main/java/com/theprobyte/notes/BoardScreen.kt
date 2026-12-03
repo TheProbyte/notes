@@ -34,15 +34,25 @@ class Masonry(ctx: Context) : ViewGroup(ctx) {
     /** Cards that land in place without moving (one a note is shrinking back into). */
     var still: (View) -> Boolean = { false }
 
+    /**
+     * While a card is being moved: the order to lay the cards out in (the card in its new place), kept
+     * apart from the children's own order so the card under the finger is never taken out and put back.
+     */
+    var sequence: List<View>? = null
+    /** The card being moved: it stays under the finger while the others make room. */
+    var dragging: View? = null
+        set(v) { field = v; if (v != null) runs.remove(v)?.cancel() }
+
     private fun full(v: View) = v !is NoteCard
+
+    private fun order(): List<View> = sequence ?: List(childCount) { getChildAt(it) }
 
     override fun onMeasure(wSpec: Int, hSpec: Int) {
         val w = MeasureSpec.getSize(wSpec)
         val colW = (w - gap * (columns - 1)) / columns
         val h = IntArray(columns)
-        for (i in 0 until childCount) {
-            val c = getChildAt(i)
-            if (c.visibility == GONE) continue
+        for (c in order()) {
+            if (c.visibility == GONE || c.parent !== this) continue
             if (full(c)) {
                 c.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.UNSPECIFIED)
                 val top = h.max()
@@ -61,9 +71,8 @@ class Masonry(ctx: Context) : ViewGroup(ctx) {
         val colW = (w - gap * (columns - 1)) / columns
         val h = IntArray(columns)
         val seen = HashSet<View>()
-        for (i in 0 until childCount) {
-            val c = getChildAt(i)
-            if (c.visibility == GONE) continue
+        for (c in order()) {
+            if (c.visibility == GONE || c.parent !== this) continue
             val x: Int
             val y: Int
             if (full(c)) {
@@ -78,7 +87,11 @@ class Masonry(ctx: Context) : ViewGroup(ctx) {
             }
             seen.add(c)
             val old = was[c]
-            if (quiet) { runs.remove(c)?.cancel(); c.translationX = 0f; c.translationY = 0f; c.alpha = 1f }
+            if (c === dragging) {
+                // Laid out somewhere new, it stays where it's drawn (under the finger).
+                if (old != null) { c.translationX += old[0] - x; c.translationY += old[1] - y }
+            }
+            else if (quiet) { runs.remove(c)?.cancel(); c.translationX = 0f; c.translationY = 0f; c.alpha = 1f }
             else if (still(c)) { runs.remove(c)?.cancel(); c.translationX = 0f; c.translationY = 0f }
             else if (old != null && (old[0] != x || old[1] != y) && Motion.on) glide(c, old[0] - x, old[1] - y)
             else if (old == null && animateNew && Motion.on) rise(c)
@@ -185,6 +198,10 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         col.addView(grid, Ui.lp())
         col.addView(empty, Ui.lp(top = (90 * d).toInt()).apply { leftMargin = (30 * d).toInt(); rightMargin = (30 * d).toInt() })
         grid.columns = columns()
+        // A card being moved can be carried past the board's edges.
+        grid.clipChildren = false
+        col.clipChildren = false
+        col.clipToPadding = false
         grid.still = { v -> v is NoteCard && v.note.id == landingId }
 
         // Dock.
@@ -555,6 +572,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
 
     fun refresh() {
         if (!Store.loaded) return
+        // A card is being moved (or settling): the board catches up once it's down.
+        if (drag != null || settling) { deferred = true; return }
         if (filter.place == Filter.Place.LABEL && filter.label !in Store.labels) filter = Filter(query = filter.query, kinds = filter.kinds)
         buildPlaces()
         grid.columns = columns()
@@ -562,7 +581,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         val list = Search.board(Store.all(), filter, sort)
         selected.retainAll(list.map { it.id }.toSet())
         val views = ArrayList<View>()
-        val sectioned = !filter.searching && (filter.place == Filter.Place.ALL || filter.place == Filter.Place.LABEL || filter.smart)
+        sectioned = !filter.searching && (filter.place == Filter.Place.ALL || filter.place == Filter.Place.LABEL || filter.smart)
         val pinned = if (sectioned) list.filter { it.pinned } else emptyList()
         if (pinned.isNotEmpty()) {
             views.add(header("Pinned"))
@@ -581,15 +600,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         cards.keys.retainAll(list.map { it.id }.toSet())
         bound.keys.retainAll(cards.keys)
         // Headings and counts.
-        title.text = when {
-            filter.query.isNotBlank() || filter.kinds.isNotEmpty() -> "Search"
-            filter.place == Filter.Place.LABEL -> filter.label
-            filter.place == Filter.Place.REMINDERS -> "Reminders"
-            filter.place == Filter.Place.ARCHIVE -> "Archive"
-            filter.place == Filter.Place.TRASH -> "Trash"
-            filter.smart -> nameOf(filter)
-            else -> "Notes"
-        }
+        title.text = placeTitle()
         val count = list.size
         sub.text = when {
             filter.searching -> "$count found"
@@ -623,6 +634,16 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         }
     }
 
+    private fun placeTitle(): String = when {
+        filter.query.isNotBlank() || filter.kinds.isNotEmpty() -> "Search"
+        filter.place == Filter.Place.LABEL -> filter.label ?: "Label"
+        filter.place == Filter.Place.REMINDERS -> "Reminders"
+        filter.place == Filter.Place.ARCHIVE -> "Archive"
+        filter.place == Filter.Place.TRASH -> "Trash"
+        filter.smart -> nameOf(filter)
+        else -> "Notes"
+    }
+
     private fun plural(n: Int) = if (n == 1) "note" else "notes"
 
     private fun header(s: String): TextView = headers.getOrPut(s) {
@@ -654,7 +675,165 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     override fun hold(c: NoteCard) {
         Buzz.buzz(c, Buzz.Kind.LONG)
         host.hideKeyboard()
+        wasChosen = c.note.id in selected
         toggle(c)
+    }
+
+    // ---- Moving a card by hand: hold it, then move ----
+
+    private var drag: NoteCard? = null
+    /** Whether the held card was chosen before the hold (moving it puts that back). */
+    private var wasChosen = false
+    private var sectioned = false
+    private var grabX = 0f
+    private var grabY = 0f
+    private var fingerX = 0f
+    private var fingerY = 0f
+    private var over: NoteCard? = null
+    private var overSince = 0L
+    /** The card it last traded places with: not again until the finger has left it (no flicking back and forth). */
+    private var tradedWith: NoteCard? = null
+    private var moved = false
+    private var settling = false
+    private var deferred = false
+    private var scrollRest = 0f
+    private val seq = ArrayList<View>()
+    private val at = IntArray(2)
+    private val dragClock = Motion.Clock()
+    private val liftK = Motion.pop(0f)
+    private var liftRun: Motion.Runner? = null
+    private val dragTick = object : Runnable {
+        override fun run() { if (drag == null) return; dragFrame(); postOnAnimation(this) }
+    }
+
+    override fun canDrag(c: NoteCard): Boolean =
+        drag == null && !settling && !filter.searching && filter.place != Filter.Place.TRASH && filter.place != Filter.Place.REMINDERS
+
+    /** Which part of the board a card is in (pinned or the rest): it's moved within its own part. */
+    private fun sectionOf(c: NoteCard) = if (sectioned && c.note.pinned && !c.note.archived) 1 else 0
+
+    override fun lift(c: NoteCard, x: Float, y: Float) {
+        // Picking it up lets go of the choosing the hold began.
+        if (wasChosen) selected.add(c.note.id) else selected.remove(c.note.id)
+        c.chosen = c.note.id in selected
+        syncSelection()
+        if (selected.isEmpty()) title.text = placeTitle()
+        drag = c
+        c.getLocationOnScreen(at)
+        grabX = x - at[0]; grabY = y - at[1]
+        fingerX = x; fingerY = y
+        seq.clear()
+        for (i in 0 until grid.childCount) seq.add(grid.getChildAt(i))
+        grid.sequence = seq
+        grid.dragging = c
+        over = null; tradedWith = null; moved = false; scrollRest = 0f
+        Buzz.buzz(c, Buzz.Kind.SOFT)
+        // It lifts: a little bigger, casting a shadow.
+        Motion.squeeze(c, 1.035f)
+        liftRun?.cancel()
+        liftK.to(1f)
+        liftRun = Motion.run(c, liftK, { k -> c.translationZ = 14 * d * k.coerceAtLeast(0f) })
+        dragClock.rest()
+        postOnAnimation(dragTick)
+    }
+
+    override fun dragTo(c: NoteCard, x: Float, y: Float) { fingerX = x; fingerY = y }
+
+    /** Each frame while a card is carried: the page scrolls near its ends, the card follows the finger, the others make room. */
+    private fun dragFrame() {
+        val c = drag ?: return
+        val dt = dragClock.dt().coerceAtMost(0.05f)
+        val sv = page.scroll
+        sv.getLocationOnScreen(at)
+        val top = at[1].toFloat()
+        page.dock.getLocationOnScreen(at)
+        val bottom = at[1].toFloat()
+        val edge = 90 * d
+        val speed = when {
+            fingerY < top + edge -> -((top + edge - fingerY) / edge).coerceIn(0f, 1f)
+            fingerY > bottom - edge -> ((fingerY - bottom + edge) / edge).coerceIn(0f, 1f)
+            else -> 0f
+        }
+        if (speed != 0f) {
+            scrollRest += speed * speed * Math.signum(speed) * 1400 * d * dt
+            val px = scrollRest.toInt()
+            if (px != 0) { sv.scrollBy(0, px); scrollRest -= px }
+        } else scrollRest = 0f
+        grid.getLocationOnScreen(at)
+        val gx = fingerX - at[0]
+        val gy = fingerY - at[1]
+        c.translationX = gx - grabX - c.left
+        c.translationY = gy - grabY - c.top
+        hover(c, gx, gy)
+    }
+
+    /** The card under the finger: held over a moment, the carried card takes its place. */
+    private fun hover(c: NoteCard, gx: Float, gy: Float) {
+        val now = android.os.SystemClock.uptimeMillis()
+        val t = seq.firstOrNull { it is NoteCard && it !== c && it.visibility == View.VISIBLE &&
+            gx >= it.left && gx < it.right && gy >= it.top && gy < it.bottom } as NoteCard?
+        if (t !== over) { over = t; overSince = now; tradedWith = null }
+        if (t == null || t === tradedWith || sectionOf(t) != sectionOf(c)) return
+        if (now - overSince < 120) return
+        val from = seq.indexOf(c)
+        val to = seq.indexOf(t)
+        if (from < 0 || to < 0) return
+        seq.removeAt(from)
+        seq.add(to, c)
+        tradedWith = t
+        moved = true
+        Buzz.buzz(c, Buzz.Kind.SOFT)
+        grid.requestLayout()
+    }
+
+    override fun drop(c: NoteCard) {
+        if (drag !== c) return
+        drag = null
+        keepOrder(c)
+        // It settles into its place and back down onto the board.
+        settling = true
+        Motion.squeeze(c, 1f)
+        liftRun?.cancel()
+        liftK.to(0f)
+        liftRun = Motion.run(c, liftK, { k -> c.translationZ = 14 * d * k.coerceAtLeast(0f) })
+        val fx = c.translationX
+        val fy = c.translationY
+        val s = Motion.settle(1f)
+        s.to(0f)
+        Motion.run(c, s, { k -> c.translationX = fx * k; c.translationY = fy * k }) {
+            settling = false
+            grid.dragging = null
+            grid.sequence = null
+            seq.clear()
+            if (deferred || moved) { deferred = false; refresh() }
+        }
+    }
+
+    /**
+     * Keeps where the card was put. Sorted any other way, the board turns to By hand first, every card
+     * keeping the place it has now (the pill can take that back).
+     */
+    private fun keepOrder(c: NoteCard) {
+        if (!moved) return
+        val cards = seq.filterIsInstance<NoteCard>()
+        val switching = sort != Sort.HAND
+        val changes = ArrayList<Pair<Note, Long>>()
+        if (switching) {
+            for (part in 0..1) {
+                val notes = cards.filter { sectionOf(it) == part }.map { it.note }
+                if (notes.isNotEmpty()) changes.addAll(Order.drop(notes, notes.first(), renumber = true))
+            }
+        } else changes.addAll(Order.drop(cards.filter { sectionOf(it) == sectionOf(c) }.map { it.note }, c.note, renumber = false))
+        val before = changes.map { it.first to it.first.order }
+        for ((n, o) in changes) { n.order = o; Store.put(context, n, touch = false) }
+        if (!switching) return
+        val was = sort
+        sort = Sort.HAND
+        prefs.boardSort = Sort.HAND
+        host.undo.show("Sorted by hand now") {
+            for ((n, o) in before) { n.order = o; Store.put(context, n, touch = false) }
+            setSort(was)
+        }
     }
 
     private fun toggle(c: NoteCard) {
@@ -869,6 +1048,16 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     fun demoSearchOpen() { openSearch() }
     fun demoPlaces() { openPlaces() }
     fun demoSort() { openSort() }
+    /** A card held up and carried over the next one, as if mid-move. */
+    fun demoDrag() {
+        val list = (0 until grid.childCount).map { grid.getChildAt(it) }.filterIsInstance<NoteCard>().filter { !it.note.pinned }
+        val c = list.getOrNull(0) ?: return
+        val t = list.getOrNull(1) ?: return
+        c.getLocationOnScreen(at)
+        lift(c, at[0] + c.width / 2f, at[1] + c.height / 2f)
+        t.getLocationOnScreen(at)
+        dragTo(c, at[0] + t.width * 0.5f, at[1] + t.height * 0.85f)
+    }
     fun demoPlaceRing() {
         val a = IntArray(2)
         placeButton.getLocationOnScreen(a)

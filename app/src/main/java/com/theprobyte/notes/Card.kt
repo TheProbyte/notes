@@ -26,7 +26,8 @@ import kotlin.math.abs
  * [compact]: one line instead (its title or first line, small marks for what's in it, its labels),
  * for seeing many notes at once.
  *
- * Tap opens it. Hold selects it. Slide it sideways to archive it (or, in the archive, bring it back).
+ * Tap opens it. Hold selects it; keep holding and move, and it lifts off the board to be put somewhere
+ * else. Slide it sideways to archive it (or, in the archive, bring it back).
  */
 @SuppressLint("ViewConstructor")
 class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(ctx), Lit {
@@ -36,6 +37,13 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         fun swiped(c: NoteCard)
         /** While something is selected, a tap selects instead of opening. */
         val selecting: Boolean
+        /** Can it be picked up and moved here (not in the trash, reminders or search)? */
+        fun canDrag(c: NoteCard): Boolean
+        /** Held, then moved: it's picked up, the finger at [x], [y] on the screen. */
+        fun lift(c: NoteCard, x: Float, y: Float)
+        fun dragTo(c: NoteCard, x: Float, y: Float)
+        /** Let go (or the touch was taken away). */
+        fun drop(c: NoteCard)
     }
 
     private val d = resources.displayMetrics.density
@@ -82,6 +90,13 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
     init {
         paintGlass()
         isClickable = true
+        // Its shape, for the shadow it casts while it's lifted.
+        outlineProvider = object : android.view.ViewOutlineProvider() {
+            override fun getOutline(v: View, o: android.graphics.Outline) {
+                o.setRoundRect(0, 0, v.width, v.height, (if (compact) 18 else 22) * d)
+                o.alpha = 0.9f
+            }
+        }
         contentDescription = note.title.ifBlank { "Note" }
     }
 
@@ -337,25 +352,39 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
     private var downY = 0f
     private var sliding = false
     private var held = false
+    private var canLift = false
+    private var dragging = false
+    private var downRawX = 0f
+    private var downRawY = 0f
     private var vt: android.view.VelocityTracker? = null
     private val holdLater = Runnable {
         held = true
         Motion.squeeze(this, 1f)
         Press.light(this, downX, downY, false)
         events.hold(this)
+        // From here a move picks it up, rather than scrolling the board.
+        canLift = events.canDrag(this)
+        if (canLift) parent?.requestDisallowInterceptTouchEvent(true)
     }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                downX = e.x; downY = e.y; sliding = false; held = false
+                downX = e.x; downY = e.y; sliding = false; held = false; canLift = false; dragging = false
+                downRawX = e.rawX; downRawY = e.rawY
                 vt?.recycle(); vt = android.view.VelocityTracker.obtain(); vt?.addMovement(e)
                 Motion.squeeze(this, 0.965f)
                 Press.light(this, e.x, e.y, true)
                 postDelayed(holdLater, ViewConfiguration.getLongPressTimeout().toLong())
             }
             MotionEvent.ACTION_MOVE -> {
+                if (dragging) { events.dragTo(this, e.rawX, e.rawY); return true }
+                if (held && canLift && kotlin.math.hypot(e.rawX - downRawX, e.rawY - downRawY) > slop) {
+                    dragging = true
+                    events.lift(this, e.rawX, e.rawY)
+                    return true
+                }
                 vt?.addMovement(e)
                 val dx = e.x - downX
                 val dy = e.y - downY
@@ -376,6 +405,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
             }
             MotionEvent.ACTION_UP -> {
                 removeCallbacks(holdLater)
+                if (dragging) { dragging = false; events.drop(this); return true }
                 Motion.squeeze(this, 1f)
                 Press.light(this, e.x, e.y, false)
                 vt?.computeCurrentVelocity(1000)
@@ -390,6 +420,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
             }
             MotionEvent.ACTION_CANCEL -> {
                 removeCallbacks(holdLater)
+                if (dragging) { dragging = false; events.drop(this); return true }
                 Motion.squeeze(this, 1f)
                 Press.light(this, e.x, e.y, false)
                 if (sliding) settle()
