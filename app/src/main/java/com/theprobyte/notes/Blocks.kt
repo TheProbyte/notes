@@ -519,6 +519,27 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         events.changed()
     }
 
+    override fun moveOut(list: ChecklistView, item: Item, rawY: Float): Boolean {
+        val at = IntArray(2)
+        for (b in note.blocks) {
+            if (b.kind != Block.LIST || b === list.block) continue
+            val v = views[b.id] as? ChecklistView ?: continue
+            v.getLocationOnScreen(at)
+            if (rawY < at[1] - 20 * d || rawY > at[1] + v.height + 20 * d) continue
+            flush()
+            list.block.items.remove(item)
+            item.indent = 0
+            b.items.add(v.indexAt(rawY).coerceIn(0, b.items.size), item)
+            Buzz.buzz(this, Buzz.Kind.CONFIRM)
+            list.build()
+            v.build()
+            settle(null)
+            events.changed()
+            return true
+        }
+        return false
+    }
+
     /** Backspace at the start of some words: into the end of the list above, if there is one. */
     private fun backFrom(b: Block): Boolean {
         val i = note.blocks.indexOf(b)

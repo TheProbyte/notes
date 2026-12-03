@@ -30,6 +30,8 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
         fun leave(list: ChecklistView, item: Item)
         /** Backspace at the start of the first item: it becomes a line of words, joined to what's above. */
         fun backOut(list: ChecklistView, item: Item)
+        /** An item dragged out of this list and let go at [rawY]: true if another list took it. */
+        fun moveOut(list: ChecklistView, item: Item, rawY: Float): Boolean = false
     }
     private val d = resources.displayMetrics.density
     private val open = Ui.vbox(ctx)
@@ -48,6 +50,9 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
 
     init {
         orientation = VERTICAL
+        // A dragged item can be carried out past the list's edges (into another list).
+        clipChildren = false
+        open.clipChildren = false
         addView(open, Ui.lp())
         if (!readOnly) {
             val plus = GlyphTap(ctx, Glyphs.G.PLUS, Retro.DIM) { addAtEnd() }
@@ -155,6 +160,18 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
         s.to(1f)
         Motion.run(fold, s, { k -> fold.rotation = from + (to - from) * k })
         Motion.show(done, showTicked, 6f)
+    }
+
+    /** Where an item let go at [rawY] (on screen) would go among this list's items. */
+    fun indexAt(rawY: Float): Int {
+        val at = IntArray(2)
+        for ((i, it) in block.items.withIndex()) {
+            if (it.checked && ticksBelow) continue
+            val r = rows[it.id] ?: continue
+            r.getLocationOnScreen(at)
+            if (rawY < at[1] + r.height / 2f) return i
+        }
+        return block.items.indexOfLast { !it.checked } + 1
     }
 
     /** Every item's field (for finding words in the note). */
@@ -391,6 +408,20 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
         r.elevation = 0f
         r.background = null
         Motion.squeeze(r, 1f)
+        // Let go outside this list, over another one: it goes there.
+        val at = IntArray(2)
+        getLocationOnScreen(at)
+        if ((lastRawY < at[1] - 6 * d || lastRawY > at[1] + height + 6 * d)) {
+            dragging = null
+            dragBox = null
+            if (edges?.moveOut(this, r.item, lastRawY) == true) {
+                r.translationY = 0f
+                for (i in 0 until box.childCount) box.getChildAt(i).translationY = 0f
+                return
+            }
+            dragging = r
+            dragBox = box
+        }
         // The rows of this box in their new order; the note's items take it, in the places they had.
         val now = (0 until box.childCount).mapNotNull { box.getChildAt(it) as? Row }.toMutableList()
         now.remove(r)
@@ -419,6 +450,17 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
         private val strike = Motion.text(if (item.checked) 1f else 0f)
         private var strikeRun: Motion.Runner? = null
         private val strikePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
+        // Swiped sideways: right ticks it, left takes it out. How far it's gone, and which way it'll go if let go now.
+        private var swipe = 0f
+        private var swiping = false
+        private var armed = 0
+        private var sx0 = 0f
+        private var sy0 = 0f
+        private var swipeRun: Motion.Runner? = null
+        private val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+        private val swipePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val swipeGlyph = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+        private val swipeRect = android.graphics.RectF()
 
         init {
             orientation = HORIZONTAL
@@ -501,8 +543,83 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
             invalidate()
         }
 
+        override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+            if (readOnly || dragging != null) return false
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { sx0 = e.x; sy0 = e.y; swiping = false }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = e.x - sx0
+                    val dy = e.y - sy0
+                    if (sx0 > handle.right && kotlin.math.abs(dx) > slop * 1.5f && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 2f) {
+                        swiping = true
+                        armed = 0
+                        swipeRun?.cancel()
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            if (!swiping) return super.onTouchEvent(e)
+            when (e.actionMasked) {
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = e.x - sx0
+                    val limit = minOf(width * 0.28f, 110 * d)
+                    // Past the point where it acts, it gives less, as if on a spring.
+                    swipe = if (kotlin.math.abs(dx) < limit) dx else Math.copySign(limit + (kotlin.math.abs(dx) - limit) * 0.4f, dx)
+                    val now = when { dx > limit -> 1; dx < -limit -> -1; else -> 0 }
+                    if (now != armed) { armed = now; Buzz.buzz(this, if (now != 0) Buzz.Kind.TICK else Buzz.Kind.SOFT) }
+                    invalidate()
+                }
+                MotionEvent.ACTION_UP -> letGo(armed)
+                MotionEvent.ACTION_CANCEL -> letGo(0)
+            }
+            return true
+        }
+
+        private fun letGo(way: Int) {
+            swiping = false
+            parent?.requestDisallowInterceptTouchEvent(false)
+            if (way == -1) {
+                // Slides away, then goes (the pill can bring it back).
+                val s = Motion.leave(swipe)
+                s.to(-width.toFloat())
+                swipeRun = Motion.run(this, s, { v -> swipe = v; invalidate() }, { swipe = 0f; invalidate(); remove(item) })
+                return
+            }
+            if (way == 1) tick(item, !item.checked)
+            val s = Motion.settle(swipe)
+            s.to(0f)
+            swipeRun = Motion.run(this, s, { v -> swipe = v; invalidate() }, { swipeRun = null })
+        }
+
         override fun dispatchDraw(c: Canvas) {
+            if (swipe != 0f) {
+                // What letting go will do, showing under the item as it slides.
+                val limit = minOf(width * 0.28f, 110 * d)
+                val k = (kotlin.math.abs(swipe) / limit).coerceIn(0f, 1f)
+                val right = swipe > 0
+                swipePaint.color = Retro.withAlpha(if (right) Retro.TEAL else Retro.BRICK, 0.12f + 0.3f * k)
+                swipeRect.set(0f, 2 * d, width.toFloat(), height - 2 * d)
+                c.drawRoundRect(swipeRect, 14 * d, 14 * d, swipePaint)
+                swipeGlyph.color = Retro.withAlpha(Retro.INK, 0.35f + 0.6f * k)
+                swipeGlyph.strokeWidth = 1.8f * d
+                val cy = 20 * d
+                if (right) Glyphs.draw(c, if (item.checked) Glyphs.G.UNTICK else Glyphs.G.CHECK, 26 * d, cy, 20 * d, swipeGlyph)
+                else Glyphs.draw(c, Glyphs.G.TRASH, width - 26 * d, cy, 20 * d, swipeGlyph)
+                c.save()
+                c.translate(swipe, 0f)
+            }
             super.dispatchDraw(c)
+            drawStrike(c)
+            if (swipe != 0f) c.restore()
+        }
+
+        private fun drawStrike(c: Canvas) {
             val k = strike.value.coerceIn(0f, 1f)
             val l = edit.layout ?: return
             if (k <= 0.01f || edit.text.isEmpty()) return
