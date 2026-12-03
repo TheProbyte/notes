@@ -14,7 +14,8 @@ import android.widget.RemoteViewsService
 
 /**
  * The home screen widget: your pinned notes, then the newest, on dark glass; tap one to open it,
- * + for a new note, the list mark for a new list. It shows titles and first lines only.
+ * + for a new note, the list mark for a new list. It shows titles and first lines only (a locked
+ * note: just that it's locked).
  */
 object Widget {
     private val main = Handler(Looper.getMainLooper())
@@ -83,8 +84,9 @@ class WidgetService : RemoteViewsService() {
         override fun getViewAt(i: Int): RemoteViews {
             val n = list.getOrNull(i) ?: return RemoteViews(ctx.packageName, R.layout.widget_row)
             val v = RemoteViews(ctx.packageName, R.layout.widget_row)
-            val title = n.title.ifBlank { null }
-            val body = n.blocks.flatMap { b ->
+            // A locked note shows that it's there, and nothing of what's in it.
+            val title = if (n.locked) "Locked note" else n.title.ifBlank { null }
+            val body = if (n.locked) "" else n.blocks.flatMap { b ->
                 when (b.kind) {
                     Block.TEXT -> b.text.trim().lines().filter { it.isNotBlank() }
                     Block.LIST -> b.items.filter { !it.checked }.map { "○  " + it.text }
