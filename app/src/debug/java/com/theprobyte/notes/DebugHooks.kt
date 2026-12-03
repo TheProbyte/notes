@@ -86,6 +86,18 @@ object DebugHooks {
             "crop" -> open(a, "Coast walk") { n -> val i = ImageScreen(a, n.note, n.note.images.first(), false); a.push(i); i.postDelayed({ i.demoEdit() }, 900) }
             "pill" -> { val b = board(a); b.postDelayed({ a.undo.show("Archived") {} }, 700) }
             "quick" -> a.push(NoteScreen.fresh(a, "text"))
+            "export_pdf" -> {
+                board(a)
+                // Weekend away's words, list and drawing, with Coast walk's photos above them.
+                val n = note("Weekend away").copy()
+                val coast = note("Coast walk")
+                n.attachments.addAll(coast.attachments)
+                coast.blocks.firstOrNull { it.kind == Block.CANVAS }?.let { n.blocks.add(1, it.copy()) }
+                n.blocks.add(0, Block.styled(Block.H1, "Getting there"))
+                n.blocks.add(4, Block.styled(Block.QUOTE, "Leave the laptop at home."))
+                n.blocks.add(5, Block.rule())
+                pdfPage(a, n)
+            }
             "history" -> { seedHistory(); open(a, "Sunday plan") { n -> HistorySheet(a, n.note) { }.show(n).demoBack(2) } }
             // For measuring smoothness: a note grown out of its card and shrunk back, 3 times.
             "motion_open" -> {
@@ -99,6 +111,34 @@ object DebugHooks {
     }
 
     // ---- Made-up notes ----
+
+    /** A note's PDF, its first page drawn on the screen as it would print. */
+    private fun pdfPage(a: MainActivity, n: Note) {
+        val copy = n.copy()
+        Thread {
+            val f = File(a.cacheDir, "export.pdf")
+            val bmp = try {
+                f.outputStream().use { Export.pdf(a, copy, it) }
+                android.graphics.pdf.PdfRenderer(android.os.ParcelFileDescriptor.open(f, android.os.ParcelFileDescriptor.MODE_READ_ONLY)).use { r ->
+                    r.openPage(0).use { pg ->
+                        val w = a.resources.displayMetrics.widthPixels
+                        val b = Bitmap.createBitmap(w, w * pg.height / pg.width, Bitmap.Config.ARGB_8888)
+                        b.eraseColor(android.graphics.Color.WHITE)
+                        pg.render(b, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        b
+                    }
+                }
+            } catch (e: Exception) { null }
+            a.runOnUiThread {
+                val s = object : Screen(a) {}
+                val v = android.widget.ImageView(a)
+                v.setImageBitmap(bmp)
+                v.scaleType = android.widget.ImageView.ScaleType.FIT_START
+                s.addView(v, android.widget.FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
+                a.push(s)
+            }
+        }.start()
+    }
 
     private var historySeeded = false
 
