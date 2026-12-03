@@ -43,13 +43,14 @@ code habits. Read this before changing anything.
 
 | File | What it does |
 |---|---|
-| `Model.kt` | Notes (text with formatting spans, or a checklist), items, attachments, colours, repeats, as JSON |
+| `Model.kt` | Notes as a title and `Block`s (words with formatting spans, a list, or a canvas of photos and ink), items, attachments, colours, repeats, as JSON (older notes are turned into blocks on reading); `Arrange` places photos on a canvas |
 | `Store.kt` | Every note in memory, written to SQLite in the background; labels; the trash |
 | `Search.kt` | Places (all, a label, reminders, archive, trash), forgiving search, kinds |
-| `BoardScreen.kt` | The board: `Masonry` of `NoteCard`s (`Card.kt`), places in the dock; gear, a big + (hold it for the ring) and a search circle that opens into the field; selecting, swipe to archive |
+| `BoardScreen.kt` | The board: `Masonry` of `NoteCard`s (`Card.kt`); the dock's place button (tap: places with counts and Settings in a `MenuPop`; hold: the ring), a big + (hold it for the ring) and a search circle that opens into the field (kind pills over it while searching); selecting, swipe to archive |
 | `ThumbRing.kt` | Hold-and-slide bubbles around the thumb (Bloom's arc, from Vault), with `Hold.attach` |
 | `SettingsScreen.kt` | Settings as in Vault: the hub (status cards, a glass tile per page, `SettingsIndex` search in the dock) and `SettingsPageScreen` per `SettingsPage` |
-| `NoteScreen.kt` | A note, grown from its card as glass over the board; the dock's tools; undo and redo for typing; formatting (`Format.kt`); `PhotoGrid` (hold to move a photo, pinch to make it wide or small) |
+| `NoteScreen.kt` | A note, grown out of its card (a snapshot of the card fades into the page as it widens) as glass over the board; a faint back at the top; the dock: undo and redo, and the options button (tap: `MenuPop` with tiles; hold: the ring); photo and drawing tools; undo and redo for everything; formatting (`Format.kt`) |
+| `Blocks.kt`, `CanvasView.kt`, `Ink.kt` | `BlockEditor`: a note's blocks as views, moving between them (Enter on an empty item leaves a list), turning lines into a list, merging; a canvas: tap a photo to pick it, drag to move, corners to size, all snapping, pinch, drawing and erasing; pens, colours, smoothing, cards' small drawings |
 | `ChecklistView.kt`, `Sheets.kt`, `ImageScreen.kt` | Lists (drag, tuck, tick); colour, labels and reminder sheets; a photo (crop and turn it: `Media.edit` saves a new file, the old one is kept for undo and swept a day later) |
 | `Reminders.kt`, `Voice.kt`, `Media.kt` | Exact alarms and notifications; recording and playing; photos and the file provider |
 | `Backup.kt`, `Importer.kt`, `Updater.kt` | Backups and restore; Google Takeout (Keep) import; in-app updates |
