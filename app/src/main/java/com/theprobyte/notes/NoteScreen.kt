@@ -243,6 +243,37 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         host.note("Lifted out. Move it, size it, or hold the bin to take it away")
     }
 
+    // ---- History and saving out ----
+
+    /** The last 7 days of this note, on a slider; one can be brought back (and undone). */
+    private fun history() {
+        commit()
+        saveNow()
+        HistorySheet(host, note) { old -> bringBack(old) }.show(this)
+    }
+
+    private fun bringBack(old: Note) {
+        commit()
+        // Its photos and voice notes, if they've gone since, come back with it.
+        for (a in old.attachments) if (note.attachments.none { it.id == a.id } && gone.none { it.id == a.id }) gone.add(a)
+        val o = org.json.JSONObject()
+        o.put("title", old.title)
+        o.put("blocks", org.json.JSONArray().apply { for (b in old.blocks) put(b.toJson()) })
+        o.put("files", org.json.JSONArray().apply { for (a in old.attachments) put(a.id) })
+        base?.let { undos.add(it) }
+        redos.clear()
+        put(Snap(o.toString(), null, false, 0))
+        syncUndo()
+        host.undo.show("Brought back") { undo() }
+    }
+
+    /** The note as a PDF or Markdown file, to a place you pick. */
+    private fun saveOut(pdf: Boolean) {
+        commit()
+        saveNow()
+        Export.toFile(host, note, pdf)
+    }
+
     /** A change on a canvas: kept, and a step for undo. */
     private fun canvasChanged() { dirty = true; saveNow(); commit() }
 
@@ -615,6 +646,9 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         rows.add(MenuPop.Row(if (note.archived) "Unarchive" else "Archive", if (note.archived) Glyphs.G.UNARCHIVE else Glyphs.G.ARCHIVE) { archive(!note.archived) })
         rows.add(MenuPop.Row("Make a copy", Glyphs.G.COPY) { copyNote() })
         rows.add(MenuPop.Row("Send", Glyphs.G.SHARE) { share() })
+        rows.add(MenuPop.Row("History", Glyphs.G.HISTORY) { history() })
+        rows.add(MenuPop.Row("Save as PDF", Glyphs.G.DOWNLOAD) { saveOut(pdf = true) })
+        rows.add(MenuPop.Row("Save as Markdown", Glyphs.G.DOWNLOAD) { saveOut(pdf = false) })
         rows.add(MenuPop.Row("Move to trash", Glyphs.G.TRASH, Retro.BRICK, holdMs = 600L) { toTrash() })
         menu = MenuPop(context, anchor, rows, { host.note(it) }, { menu = null }, tiles)
         menu?.open(this)
