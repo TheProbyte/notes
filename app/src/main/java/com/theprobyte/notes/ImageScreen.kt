@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.RectF
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -17,10 +18,18 @@ import android.widget.LinearLayout
  * A photo, filling the screen: pinch or double-tap to look closer. Crop and turn it, send it, or hold to
  * take it out of the note. A GIF plays here, and can be trimmed: drag the ends of its strip of frames.
  * (Its size and place in the note are set on the note's canvas.)
+ *
+ * Opened from a canvas, it grows out of the photo itself, from exactly where it sits ([spot] says
+ * where that is on screen, in window coordinates), its corners squaring as it opens and the note
+ * frosting behind; leaving, it shrinks back into its place.
  */
 @SuppressLint("ViewConstructor")
-class ImageScreen(host: MainActivity, private val note: Note, private var a: Attachment, private val readOnly: Boolean) : Screen(host) {
+class ImageScreen(host: MainActivity, private val note: Note, private var a: Attachment, private val readOnly: Boolean,
+                  private val spot: ((Attachment) -> RectF?)? = null) : Screen(host) {
     private val d = resources.displayMetrics.density
+    // Where it grows from (declared above init, which reads it).
+    private val fromWin: RectF? = spot?.invoke(a)
+    private val bg = android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK)
     private val view = Zoom(context)
     private val cropper = Cropper(context)
     private val dock = Ui.hbox(context)
@@ -38,9 +47,10 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
     private var saving = false
 
     override val way: Way get() = Way.RISE
+    override val glass: Boolean get() = fromWin != null
 
     init {
-        setBackgroundColor(android.graphics.Color.BLACK)
+        background = bg
         addView(view, LayoutParams(Ui.MATCH, Ui.MATCH))
         addView(cropper, LayoutParams(Ui.MATCH, Ui.MATCH))
         cropper.visibility = View.GONE
@@ -92,13 +102,131 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
     /** The full photo, read in the background, at up to 1.5 times the screen's size. */
     private fun load() {
         val px = (maxOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels) * 1.5f).toInt()
+        full = null
         Media.thumb(context, a, px) { b -> if (b != null) { full = b; view.set(b) } }?.let { full = it; view.set(it) }
+        // Until then, the copy the note's canvas shows (most likely already in memory), so there's something to grow.
+        if (full == null) {
+            val want = a.file
+            Media.thumb(context, a, resources.displayMetrics.widthPixels - (44 * d).toInt()) { b -> if (b != null && full == null && a.file == want) view.set(b) }
+                ?.let { view.set(it) }
+        }
         // A GIF (or a sticker) plays.
         view.movie = null
         if (Media.animated(a)) {
             val want = a.file
             Media.movie(context, a) { m -> if (m != null && a.file == want) view.movie = m }
         }
+    }
+
+    // ---- Coming and going: out of the photo on the canvas, and back into it ----
+
+    private val grow = Motion.sheet(0f)
+    private var growing: Motion.Runner? = null
+    private var opened = false
+    private val fitBox = RectF()
+    private val morph = RectF()
+    private val startBox = RectF()
+
+    /** [r] (window coordinates) in this screen's own. */
+    private fun local(r: RectF): RectF {
+        val p = IntArray(2)
+        (parent as? View)?.getLocationInWindow(p)
+        return RectF(r).apply { offset(-(p[0] + left).toFloat(), -(p[1] + top).toFloat()) }
+    }
+
+    /** Where the whole photo sits once it's open: fitted to the screen. */
+    private fun fitted(out: RectF) {
+        val w = (view.shownW().takeIf { it > 0 } ?: a.w.takeIf { it > 0 } ?: 4).toFloat()
+        val h = (view.shownH().takeIf { it > 0 } ?: a.h.takeIf { it > 0 } ?: 3).toFloat()
+        val k = minOf(width / w, height / h)
+        out.set((width - w * k) / 2f, (height - h * k) / 2f, (width + w * k) / 2f, (height + h * k) / 2f)
+    }
+
+    /** [k] 0 is the photo on its canvas ([r]), 1 the photo open; [to] is where 1 is. */
+    private fun frame(k: Float, r: RectF, to: RectF) {
+        val q = k.coerceIn(0f, 1f)
+        morph.set(r.left + (to.left - r.left) * k, r.top + (to.top - r.top) * k, r.right + (to.right - r.right) * k, r.bottom + (to.bottom - r.bottom) * k)
+        view.morph(morph, 12 * d * (1f - q))
+        bg.alpha = (255 * q).toInt()
+        dock.alpha = q
+        under?.let { Motion.frost(it, q) }
+    }
+
+    override fun onShown() {
+        if (opened) return
+        opened = true
+        val w = fromWin ?: return
+        bg.alpha = 0
+        dock.alpha = 0f
+        whenLaidOut {
+            val r = local(w)
+            fitted(fitBox)
+            frame(0f, r, fitBox)
+            grow.snap(0f)
+            grow.to(1f)
+            growing = Motion.run(this, grow, { k -> fitted(fitBox); frame(k, r, fitBox) }, { view.morph(null, 0f); bg.alpha = 255; dock.alpha = 1f })
+        }
+    }
+
+    override fun leave(done: () -> Unit) {
+        growing?.cancel()
+        removeCallbacks(play)
+        val w = spot?.invoke(a)
+        // From wherever it shows now (zoomed in, or still opening).
+        view.shownBox(startBox)
+        val s0 = scaleX
+        val x0 = translationX
+        val c0 = corner
+        if (w == null) {
+            // Its place isn't on screen any more (taken out, say): it fades away instead.
+            val s = Motion.leave(0f)
+            s.to(1f)
+            growing = Motion.run(this, s, { k ->
+                alpha = 1f - k
+                under?.let { Motion.frost(it, 1f - k) }
+            }, done)
+            return
+        }
+        val r = local(w)
+        val back = Motion.sheet(1f)
+        back.to(0f)
+        growing = Motion.run(this, back, { k ->
+            // After a back swipe it's still pulled aside a little: it straightens up on the way.
+            val t = 1f - k.coerceIn(0f, 1f)
+            val sc = s0 + (1f - s0) * t
+            scaleX = sc; scaleY = sc
+            translationX = x0 * (1f - t)
+            corner = c0 * (1f - t)
+            frame(k, r, startBox)
+        }, done)
+    }
+
+    override fun backPull(p: Float, fromLeft: Boolean) {
+        if (fromWin == null) return
+        growing?.cancel()
+        if (view.morphing) { view.morph(null, 0f); bg.alpha = 255; dock.alpha = 1f }
+        val s = 1f - 0.09f * p
+        pivotX = width / 2f
+        pivotY = height * 0.6f
+        scaleX = s; scaleY = s
+        translationX = (if (fromLeft) 1f else -1f) * p * 18 * d
+        corner = 30 * d * p
+        under?.let { Motion.frost(it, 1f - 0.4f * p) }
+    }
+
+    override fun backSettle() {
+        val s = Motion.settle(0f)
+        s.to(1f)
+        val s0 = scaleX
+        val x0 = translationX
+        val r0 = corner
+        growing = Motion.run(this, s, { k ->
+            val sc = s0 + (1f - s0) * k
+            scaleX = sc; scaleY = sc
+            translationX = x0 * (1f - k)
+            corner = r0 * (1f - k)
+            under?.let { Motion.frost(it, 0.6f + 0.4f * k) }
+        })
     }
 
     // ---- Crop and turn ----
@@ -463,6 +591,32 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
         var override: Bitmap? = null
             set(v) { field = v; invalidate() }
         private val box = android.graphics.RectF()
+        // Growing out of (or back into) its place on the canvas: drawn in [morphBox], corners rounded.
+        private val morphBox = android.graphics.RectF()
+        private var morphR = 0f
+        var morphing = false
+            private set
+        private val round = android.graphics.Path()
+
+        fun morph(r: android.graphics.RectF?, radius: Float) {
+            morphing = r != null
+            if (r != null) { morphBox.set(r); morphR = radius }
+            invalidate()
+        }
+
+        /** The size of what it shows (0 before there's anything). */
+        fun shownW() = bmp?.width ?: 0
+        fun shownH() = bmp?.height ?: 0
+
+        /** Where the photo shows on screen right now. */
+        fun shownBox(out: android.graphics.RectF) {
+            val b = bmp
+            if (morphing) { out.set(morphBox); return }
+            if (b == null || width == 0) { out.set(0f, 0f, width.toFloat(), height.toFloat()); return }
+            val s = fit * scale
+            out.set(0f, 0f, b.width * s, b.height * s)
+            out.offset((width - b.width * s) / 2f + tx, (height - b.height * s) / 2f + ty)
+        }
         private val m = Matrix()
         private val p = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
         private var scale = 1f
@@ -549,9 +703,13 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
 
         override fun onDraw(c: Canvas) {
             val b = bmp ?: return
-            val s = fit * scale
-            box.set(0f, 0f, b.width * s, b.height * s)
-            box.offset((width - b.width * s) / 2f + tx, (height - b.height * s) / 2f + ty)
+            shownBox(box)
+            if (morphing) {
+                c.save()
+                round.reset()
+                round.addRoundRect(box, morphR, morphR, android.graphics.Path.Direction.CW)
+                c.clipPath(round)
+            }
             val o = override
             val mv = movie
             when {
@@ -559,11 +717,12 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
                 mv != null -> { mv.setBounds(box.left.toInt(), box.top.toInt(), box.right.toInt(), box.bottom.toInt()); mv.draw(c) }
                 else -> {
                     m.reset()
-                    m.postScale(s, s)
+                    m.postScale(box.width() / b.width, box.height() / b.height)
                     m.postTranslate(box.left, box.top)
                     c.drawBitmap(b, m, p)
                 }
             }
+            if (morphing) c.restore()
         }
     }
 }

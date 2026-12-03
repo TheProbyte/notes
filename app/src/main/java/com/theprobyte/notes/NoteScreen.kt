@@ -675,7 +675,18 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         host.hideKeyboard()
         saveNow()
         photoOpen = true
-        host.push(ImageScreen(host, note, a, readOnly = trash))
+        host.push(ImageScreen(host, note, a, readOnly = trash, spot = { x -> photoSpot(x) }))
+    }
+
+    /** Where [a] sits on its canvas on screen (window coordinates), if it's there and in view: the photo grows out of it. */
+    private fun photoSpot(a: Attachment): RectF? {
+        val b = note.blocks.firstOrNull { k -> k.pics.any { it.id == a.id } } ?: return null
+        val v = editor.viewOf(b) as? CanvasView ?: return null
+        if (!v.isAttachedToWindow || v.width == 0) return null
+        val r = v.picRect(b.pics.first { it.id == a.id })
+        val sv = IntArray(2)
+        page.scroll.getLocationInWindow(sv)
+        return r.takeIf { it.bottom > sv[1] && it.top < sv[1] + page.scroll.height }
     }
 
     // ---- Drawing ----

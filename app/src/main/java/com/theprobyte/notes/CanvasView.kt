@@ -120,6 +120,16 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
         out.set(p.x * w, p.y * w, (p.x + p.w) * w, (p.y + p.w * aspect(p)) * w)
     }
 
+    /** Where [p] shows on screen now, in window coordinates (a photo opening grows out of it). */
+    fun picRect(p: Pic): RectF {
+        val out = RectF()
+        rectOf(p, out)
+        val at = IntArray(2)
+        getLocationInWindow(at)
+        out.offset(at[0].toFloat(), at[1].toFloat())
+        return out
+    }
+
     // ---- Drawing it ----
 
     override fun onDraw(c: Canvas) {

@@ -92,6 +92,8 @@ object DebugHooks {
                 a.push(v)
                 v.demoRange()
             }
+            // A photo opened from its canvas (grown out of its place there, as glass over the note).
+            "photo_zoom" -> open(a, "Coast walk") { n -> n.open(n.note.images.first()) }
             "crop" -> open(a, "Coast walk") { n -> val i = ImageScreen(a, n.note, n.note.images.first(), false); a.push(i); i.postDelayed({ i.demoEdit() }, 900) }
             "pill" -> { val b = board(a); b.postDelayed({ a.undo.show("Archived") {} }, 700) }
             "quick" -> a.push(NoteScreen.fresh(a, "text"))
