@@ -83,8 +83,9 @@ class WidgetService : RemoteViewsService() {
         override fun getViewAt(i: Int): RemoteViews {
             val n = list.getOrNull(i) ?: return RemoteViews(ctx.packageName, R.layout.widget_row)
             val v = RemoteViews(ctx.packageName, R.layout.widget_row)
-            val title = n.title.ifBlank { null }
-            val body = n.blocks.flatMap { b ->
+            // A locked note: its title (or "Locked note") and nothing of what's in it.
+            val title = if (n.locked) Locks.name(n) else n.title.ifBlank { null }
+            val body = if (n.locked) "Locked" else n.blocks.flatMap { b ->
                 when (b.kind) {
                     Block.TEXT -> b.text.trim().lines().filter { it.isNotBlank() }
                     Block.LIST -> b.items.filter { !it.checked }.map { "○  " + it.text }
