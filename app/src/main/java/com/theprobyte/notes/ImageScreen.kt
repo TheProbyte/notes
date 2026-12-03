@@ -14,8 +14,8 @@ import android.view.View
 import android.widget.LinearLayout
 
 /**
- * A photo, filling the screen: pinch or double-tap to look closer. Make it wide or small in its note,
- * crop and turn it, send it, or hold to take it out of the note.
+ * A photo, filling the screen: pinch or double-tap to look closer. Crop and turn it, send it, or hold to
+ * take it out of the note. (Its size and place in the note are set on the note's canvas.)
  */
 @SuppressLint("ViewConstructor")
 class ImageScreen(host: MainActivity, private val note: Note, private var a: Attachment, private val readOnly: Boolean) : Screen(host) {
@@ -24,7 +24,6 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
     private val cropper = Cropper(context)
     private val dock = Ui.hbox(context)
     private val editDock = Ui.hbox(context)
-    private val sizeButton = RoundButton(context, Glyphs.G.ROWS) { toggleSize() }.apply { size = 52 }
     private var full: Bitmap? = null
     private var saving = false
 
@@ -40,10 +39,8 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
         dock.addView(RoundButton(context, Glyphs.G.BACK) { host.pop() }.apply { size = 52 })
         dock.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
         fun gap() = LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { leftMargin = (10 * d).toInt() }
-        if (!readOnly) {
-            dock.addView(sizeButton, gap())
-            dock.addView(RoundButton(context, Glyphs.G.CROP) { startEdit() }.apply { size = 52 }, gap())
-        }
+        // A GIF keeps its frames as they are: it isn't cropped.
+        if (!readOnly && !Media.animated(a)) dock.addView(RoundButton(context, Glyphs.G.CROP) { startEdit() }.apply { size = 52 }, gap())
         dock.addView(RoundButton(context, Glyphs.G.SHARE) { send() }.apply { size = 52 }, gap())
         if (!readOnly) {
             dock.addView(HoldRound(context, Glyphs.G.TRASH, Retro.BRICK, 600L, { host.note("Hold to take this photo out") }) { remove() }
@@ -62,7 +59,6 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
         addView(editDock, LayoutParams(Ui.MATCH, Ui.WRAP, android.view.Gravity.BOTTOM))
         editDock.visibility = View.GONE
         load()
-        sayScale()
     }
 
     override fun dockHeight(): Int = (if (editDock.isShown) editDock else dock).height
@@ -71,26 +67,6 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
     private fun load() {
         val px = (maxOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels) * 1.5f).toInt()
         Media.thumb(context, a, px) { b -> if (b != null) { full = b; view.set(b) } }?.let { full = it; view.set(it) }
-    }
-
-    // ---- Wide or small in the note ----
-
-    private fun wideNow() = a.size == Attachment.WIDE || (a.size == Attachment.AUTO && note.images.size == 1)
-
-    private fun sayScale() {
-        // The button shows what a tap makes it: small (a grid) when it's wide now, wide (rows) when it's small.
-        sizeButton.glyph = if (wideNow()) Glyphs.G.GRID else Glyphs.G.ROWS
-        sizeButton.invalidate()
-    }
-
-    private fun toggleSize() {
-        val was = a.size
-        a.size = if (wideNow()) Attachment.SMALL else Attachment.WIDE
-        Store.put(context, note)
-        sayScale()
-        host.undo.show(if (a.size == Attachment.WIDE) "Shows the whole width" else "Shows small, beside the others") {
-            a.size = was; Store.put(context, note); sayScale()
-        }
     }
 
     // ---- Crop and turn ----
@@ -127,6 +103,7 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
             val at = note.attachments.indexOf(old)
             if (at < 0) return@edit
             note.attachments[at] = got
+            repoint(old.id, got.id)
             Store.put(context, note)
             a = got
             endEdit()
@@ -134,11 +111,16 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
             // The old photo is kept, so this can be undone.
             host.undo.show("Photo cropped") {
                 val i = note.attachments.indexOf(got)
-                if (i >= 0) { note.attachments[i] = old; Store.put(context, note) }
+                if (i >= 0) { note.attachments[i] = old; repoint(got.id, old.id); Store.put(context, note) }
                 a = old
                 load()
             }
         }
+    }
+
+    /** The photo on its canvas becomes [to] (cropped, or back as it was), in the same place and width. */
+    private fun repoint(from: String, to: String) {
+        for (b in note.blocks) for (p in b.pics) if (p.id == from) b.pics[b.pics.indexOf(p)] = Pic(to, p.x, p.y, p.w)
     }
 
     /** For screenshots: cropping, the frame pulled in a little and turned once. */
@@ -154,7 +136,7 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
 
     private fun send() {
         val u = Media.shareUri(a)
-        val i = Intent(Intent.ACTION_SEND).setType("image/jpeg").putExtra(Intent.EXTRA_STREAM, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val i = Intent(Intent.ACTION_SEND).setType(Media.mime(a.file)).putExtra(Intent.EXTRA_STREAM, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         i.clipData = android.content.ClipData.newRawUri("", u)
         host.launchOutside(Intent.createChooser(i, null))
     }
@@ -162,13 +144,19 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
     private fun remove() {
         val at = note.attachments.indexOf(a)
         val gone = a
+        val block = note.blocks.firstOrNull { b -> b.pics.any { it.id == gone.id } }
+        val pic = block?.pics?.firstOrNull { it.id == gone.id }
+        val picAt = block?.pics?.indexOf(pic) ?: -1
         note.attachments.remove(gone)
+        block?.pics?.remove(pic)
         Store.put(context, note)
         host.pop()
         host.undo.show("Photo taken out") {
             note.attachments.add(at.coerceIn(0, note.attachments.size), gone)
+            if (block != null && pic != null) block.pics.add(picAt.coerceIn(0, block.pics.size), pic)
+            note.tidyPics()
             Store.put(context, note)
-            (host.top() as? NoteScreen)?.onShown()
+            (host.top() as? NoteScreen)?.reload()
         }
     }
 

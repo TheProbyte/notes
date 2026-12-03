@@ -380,6 +380,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             ThumbRing.Action("Note", Glyphs.G.TEXT) { newNote("text") },
             ThumbRing.Action("List", Glyphs.G.CHECKLIST, Retro.TEAL) { newNote("list") },
             ThumbRing.Action("Photo", Glyphs.G.IMAGE, Retro.ORANGE) { newNote("photo") },
+            ThumbRing.Action("Drawing", Glyphs.G.BRUSH, 0xFFC98BB0.toInt()) { newNote("draw") },
             ThumbRing.Action("Voice note", Glyphs.G.MIC, Retro.AVOCADO) { newNote("voice") },
         )) { ringClosed(r) }
         ring?.close()
@@ -652,8 +653,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     /** A new note grows out of the + button (a list, a photo or a voice note start that way). */
     fun newNote(kind: String) {
         clearSelection()
-        val n = Note()
-        if (kind == "list") n.toggleList()
+        val n = Note(isList = kind == "list")
         if (filter.place == Filter.Place.LABEL) filter.label?.let { n.labels.add(it) }
         if (filter.place == Filter.Place.ARCHIVE) n.archived = false
         val r = if (plus.isShown) rectOf(plus) else null

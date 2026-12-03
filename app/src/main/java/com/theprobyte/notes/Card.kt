@@ -20,8 +20,8 @@ import kotlin.math.abs
 
 /**
  * A note on the board: a pane of glass lit from inside in the note's colour (none: plain glass),
- * with its first photo across the top, its title, a few lines or list items, a voice note's
- * waveform, and its reminder and labels. Drawn on Canvas; everything is laid out once per change.
+ * with its first canvas (photos and drawing) across the top, its title, its words and list items in
+ * the order they come, a voice note's waveform, and its reminder and labels. Drawn on Canvas; everything is laid out once per change.
  *
  * Tap opens it. Hold selects it. Slide it sideways to archive it (or, in the archive, bring it back).
  */
@@ -49,13 +49,12 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
     private val pad = 14 * d
 
     private var title: StaticLayout? = null
-    private var body: StaticLayout? = null
-    private class Row(val layout: StaticLayout, val checked: Boolean, val indent: Int)
+    /** The words and list items, in order: [checked] null is a run of words, [more] a "+ 3 more" line. */
+    private class Row(val layout: StaticLayout?, val checked: Boolean?, val indent: Int, val more: String? = null, val gap: Float = 0f)
     private val rows = ArrayList<Row>()
-    private var moreLine: String? = null
     private var photoH = 0
-    private var photo: Bitmap? = null
-    private var extraPhotos = 0
+    private var art: Block? = null
+    private val painter = CanvasArt(ctx) { invalidate() }
     private var meta = ArrayList<Pair<Glyphs.G?, String>>()
     private var metaDots = ArrayList<Int>()
     private val wave = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
@@ -77,9 +76,9 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
     fun bind(n: Note) {
         note = n
         laidFor = -1
-        photo = null
+        painter.forget()
         paintGlass()
-        contentDescription = n.title.ifBlank { n.body.take(40).ifBlank { "Note" } }
+        contentDescription = n.title.ifBlank { n.plainBody().take(40).ifBlank { "Note" } }
         requestLayout()
         invalidate()
     }
@@ -102,25 +101,39 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         laidFor = w
         val inner = (w - 2 * pad).toInt()
         val n = note
-        val first = n.images.firstOrNull()
-        photoH = if (first != null && first.w > 0) {
-            (w * (first.h.toFloat() / first.w).coerceIn(0.5f, 1.3f)).toInt()
-        } else if (first != null) (w * 0.75f).toInt() else 0
-        extraPhotos = (n.images.size - 1).coerceAtLeast(0)
+        art = n.blocks.firstOrNull { it.kind == Block.CANVAS && !it.isBlank }
+        photoH = art?.let { b -> (w * Arrange.bottom(b, n).coerceIn(0.3f, 1.3f)).toInt() } ?: 0
         title = n.title.takeIf { it.isNotBlank() }?.let { sl(it.trim(), titlePaint, inner, 3, 1.05f) }
         rows.clear()
-        moreLine = null
-        body = null
-        if (n.isList) {
-            val ticked = NotesApp.prefs(context).tickedToBottom
-            val open = if (ticked) n.items.filter { !it.checked } else n.items
-            val show = open.take(7)
-            for (it in show) rows.add(Row(sl(it.text.ifBlank { " " }, bodyPaint, (inner - 24 * d - it.indent * 14 * d).toInt(), 2), it.checked, it.indent))
-            val left = open.size - show.size
-            val done = n.items.count { it.checked }
-            moreLine = listOfNotNull(if (left > 0) "+ $left more" else null, if (ticked && done > 0) "$done ticked" else null).joinToString(" · ").ifEmpty { null }
-        } else if (n.body.isNotBlank()) {
-            body = sl(Format.styled(n), bodyPaint, inner, maxBodyLines, 1.18f)
+        // Words and lists in the order they come, until the card is full.
+        val ticked = NotesApp.prefs(context).tickedToBottom
+        var lines = maxBodyLines
+        var shownItems = 0
+        for (b in n.blocks) {
+            if (lines <= 0) break
+            val gap = if (rows.isEmpty()) 0f else 8 * d
+            when (b.kind) {
+                Block.TEXT -> if (b.text.isNotBlank()) {
+                    val l = sl(Format.styled(b), bodyPaint, inner, lines, 1.18f)
+                    rows.add(Row(l, null, 0, gap = gap))
+                    lines -= l.lineCount
+                }
+                Block.LIST -> if (b.items.isNotEmpty()) {
+                    val open = if (ticked) b.items.filter { !it.checked } else b.items
+                    val room = minOf(7 - shownItems, lines).coerceAtLeast(0)
+                    val show = open.take(room)
+                    for ((i, it) in show.withIndex()) {
+                        rows.add(Row(sl(it.text.ifBlank { " " }, bodyPaint, (inner - 24 * d - it.indent * 14 * d).toInt(), 2), it.checked, it.indent,
+                            gap = if (i == 0) gap else 6 * d))
+                    }
+                    shownItems += show.size
+                    lines -= show.size
+                    val left = open.size - show.size
+                    val done = b.items.count { it.checked }
+                    val more = listOfNotNull(if (left > 0) "+ $left more" else null, if (ticked && done > 0) "$done ticked" else null).joinToString(" · ")
+                    if (more.isNotEmpty()) rows.add(Row(null, null, 0, more = more, gap = 4 * d))
+                }
+            }
         }
         meta.clear()
         metaDots.clear()
@@ -133,13 +146,11 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         val w = MeasureSpec.getSize(wSpec)
         if (laidFor != w) lay(w)
         var h = 0f
-        val bodyish = title != null || body != null || rows.isNotEmpty() || note.voices.isNotEmpty() || meta.isNotEmpty()
+        val bodyish = title != null || rows.isNotEmpty() || note.voices.isNotEmpty() || meta.isNotEmpty()
         h += photoH
         if (bodyish) h += pad - (if (photoH > 0) 2 * d else 0f)
-        title?.let { h += it.height + (if (body != null || rows.isNotEmpty()) 7 * d else 0f) }
-        body?.let { h += it.height }
-        for (r in rows) h += maxOf(r.layout.height.toFloat(), 18 * d) + 6 * d
-        moreLine?.let { h += 18 * d }
+        title?.let { h += it.height + (if (rows.isNotEmpty()) 7 * d else 0f) }
+        for (r in rows) h += r.gap + rowHeight(r)
         if (note.voices.isNotEmpty()) h += 10 * d + 30 * d
         if (meta.isNotEmpty()) h += 10 * d + 26 * d
         if (bodyish) h += pad
@@ -153,83 +164,54 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         clip.round(rf, 22 * d)
     }
 
-    private fun photoReady() {
-        val a = note.images.firstOrNull() ?: return
-        if (photo != null || width == 0) return
-        val b = Media.thumb(context, a, width) { got -> if (got != null && note.images.firstOrNull()?.file == a.file) { photo = got; invalidate() } }
-        if (b != null) photo = b
+    private fun rowHeight(r: Row): Float = when {
+        r.more != null -> 18 * d
+        r.checked == null -> r.layout!!.height.toFloat()
+        else -> maxOf(r.layout!!.height.toFloat(), 18 * d)
     }
-
-    private var shaderFor: android.graphics.Bitmap? = null
-    private var shaderW = 0
-    private var shaderH = 0
 
     override fun onDraw(c: Canvas) {
         glass.setBounds(0, 0, width, height)
         glass.draw(c)
         var y = 0f
-        if (photoH > 0) {
-            photoReady()
+        val b = art
+        if (photoH > 0 && b != null) {
             c.save()
             c.clipPath(clip)
-            val b = photo
-            if (b != null) {
-                // The photo's shader is made once per photo and size, not every frame.
-                if (shaderFor !== b || shaderW != width || shaderH != photoH) {
-                    val sh = android.graphics.BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-                    val k = maxOf(width.toFloat() / b.width, photoH.toFloat() / b.height)
-                    m.setScale(k, k)
-                    m.postTranslate((width - b.width * k) / 2f, (photoH - b.height * k) / 2f)
-                    sh.setLocalMatrix(m)
-                    img.shader = sh
-                    shaderFor = b; shaderW = width; shaderH = photoH
-                }
-                c.drawRect(0f, 0f, width.toFloat(), photoH.toFloat(), img)
-            } else {
-                ink.style = Paint.Style.FILL
-                ink.color = Retro.withAlpha(Retro.INK, 0.05f)
-                c.drawRect(0f, 0f, width.toFloat(), photoH.toFloat(), ink)
-            }
+            c.clipRect(0f, 0f, width.toFloat(), photoH.toFloat())
+            painter.draw(c, note, b, width.toFloat())
             c.restore()
-            if (extraPhotos > 0) {
-                val s = "+$extraPhotos"
-                val tw = metaPaint.measureText(s)
-                rf.set(width - tw - 26 * d, photoH - 34 * d, width - 8 * d, photoH - 8 * d)
-                ink.color = Retro.withAlpha(Retro.BG, 0.7f)
-                c.drawRoundRect(rf, 13 * d, 13 * d, ink)
-                metaPaint.color = Retro.INK
-                c.drawText(s, rf.left + 9 * d, rf.centerY() + 4.5f * d, metaPaint)
-                metaPaint.color = Retro.DIM
-            }
             y = photoH.toFloat() - 2 * d
         }
-        val bodyish = title != null || body != null || rows.isNotEmpty() || note.voices.isNotEmpty() || meta.isNotEmpty()
+        val bodyish = title != null || rows.isNotEmpty() || note.voices.isNotEmpty() || meta.isNotEmpty()
         if (!bodyish) return
         y += pad
         title?.let {
             c.save(); c.translate(pad, y); it.draw(c); c.restore()
-            y += it.height + (if (body != null || rows.isNotEmpty()) 7 * d else 0f)
+            y += it.height + (if (rows.isNotEmpty()) 7 * d else 0f)
         }
-        body?.let { c.save(); c.translate(pad, y); it.draw(c); c.restore(); y += it.height }
         for (r in rows) {
+            y += r.gap
+            if (r.more != null) { c.drawText(r.more, pad, y + 13 * d, metaPaint); y += 18 * d; continue }
+            val l = r.layout!!
+            if (r.checked == null) { c.save(); c.translate(pad, y); l.draw(c); c.restore(); y += l.height; continue }
             val x0 = pad + r.indent * 14 * d
-            val rh = maxOf(r.layout.height.toFloat(), 18 * d)
+            val rh = maxOf(l.height.toFloat(), 18 * d)
             val cy = y + minOf(rh, 18 * d) / 2f + 1 * d
             ink.style = Paint.Style.STROKE
             ink.strokeWidth = 1.5f * d
             ink.color = Retro.withAlpha(Retro.INK, 0.4f)
-            if (r.checked) {
+            if (r.checked == true) {
                 ink.style = Paint.Style.FILL; ink.color = Retro.TEAL
                 c.drawCircle(x0 + 7.5f * d, cy, 7.5f * d, ink)
             } else c.drawCircle(x0 + 7.5f * d, cy, 7f * d, ink)
-            c.save(); c.translate(x0 + 24 * d, y + (rh - r.layout.height) / 2f)
-            if (r.checked) bodyPaint.color = Retro.DIM
-            r.layout.draw(c)
+            c.save(); c.translate(x0 + 24 * d, y + (rh - l.height) / 2f)
+            if (r.checked == true) bodyPaint.color = Retro.DIM
+            l.draw(c)
             bodyPaint.color = Retro.blend(Retro.INK, Retro.DIM, 0.3f)
             c.restore()
-            y += rh + 6 * d
+            y += rh
         }
-        moreLine?.let { c.drawText(it, pad, y + 13 * d, metaPaint); y += 18 * d }
         note.voices.firstOrNull()?.let { a ->
             y += 10 * d
             val cy = y + 15 * d

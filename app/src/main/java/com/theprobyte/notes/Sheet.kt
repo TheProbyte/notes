@@ -670,12 +670,13 @@ class HoldPill(ctx: Context, text: String, private val accent: Int, private val 
 }
 
 /**
- * A small frosted menu that grows out of the button that opened it (the item page's More), with
- * rows you tap. A row with a hold time is held instead (it fills as you hold), for Trash. A tap
- * outside, Back, or picking a row closes it.
+ * A small frosted menu that grows out of the button that opened it (a note's options), with rows you
+ * tap, and [tiles] across its top for the things used most (round buttons with a word under each).
+ * A row with a hold time is held instead (it fills as you hold), for Trash. A tap outside, Back, or
+ * picking something closes it.
  */
 class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private val note: (String) -> Unit,
-              private val onClosed: () -> Unit = {}) : FrameLayout(ctx) {
+              private val onClosed: () -> Unit = {}, tiles: List<Row> = emptyList()) : FrameLayout(ctx) {
     class Row(val label: String, val glyph: Glyphs.G, val color: Int = Retro.INK, val holdMs: Long = 0L, val run: () -> Unit)
 
     private val d = resources.displayMetrics.density
@@ -692,6 +693,17 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
         card.isClickable = true
         card.background = Glass(24 * d, d, Retro.withAlpha(Retro.SHEET, 0.94f), Glass.Depth.FLOAT)
         card.setPadding((6 * d).toInt(), (6 * d).toInt(), (6 * d).toInt(), (6 * d).toInt())
+        if (tiles.isNotEmpty()) {
+            val strip = Ui.hbox(ctx)
+            strip.setPadding(0, (6 * d).toInt(), 0, (4 * d).toInt())
+            for (t in tiles) strip.addView(Tile(ctx, t) { close(); t.run() }, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+            card.addView(strip, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
+            lines.add(strip)
+            val rule = View(ctx).apply { setBackgroundColor(Retro.withAlpha(Retro.INK, 0.08f)) }
+            card.addView(rule, LinearLayout.LayoutParams(Ui.MATCH, d.toInt().coerceAtLeast(1)).apply {
+                topMargin = (4 * d).toInt(); bottomMargin = (4 * d).toInt(); leftMargin = (14 * d).toInt(); rightMargin = (14 * d).toInt()
+            })
+        }
         for (r in rows) {
             if (r.holdMs > 0 && card.childCount > 0) {
                 val rule = View(ctx).apply { setBackgroundColor(Retro.withAlpha(Retro.INK, 0.08f)) }
@@ -700,11 +712,11 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
                 })
             }
             val v = MenuRow(ctx, r, note) { close(); r.run() }
-            card.addView(v, LinearLayout.LayoutParams(Ui.MATCH, (50 * d).toInt()))
+            card.addView(v, LinearLayout.LayoutParams(Ui.MATCH, ((if (tiles.isEmpty()) 50 else 46) * d).toInt()))
             lines.add(v)
         }
         card.alpha = 0f
-        addView(card, LayoutParams((232 * d).toInt(), Ui.WRAP))
+        addView(card, LayoutParams(((if (tiles.isEmpty()) 232 else 292) * d).toInt(), Ui.WRAP))
     }
 
     /** Opens over [parent] (a full-screen layer), springing out of the anchor. */
@@ -754,6 +766,19 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
         onClosed()
         card.animate().scaleX(0.9f).scaleY(0.9f).alpha(0f).setDuration(140).setStartDelay(0)
             .withEndAction { (parent as? ViewGroup)?.removeView(this) }.start()
+    }
+
+    /** One of the tiles across the top: a round glass button in the row's colour, and its word under it. */
+    private class Tile(ctx: Context, private val row: Row, private val picked: () -> Unit) : LinearLayout(ctx) {
+        private val d = resources.displayMetrics.density
+        init {
+            orientation = VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            val b = RoundButton(ctx, row.glyph, filled = row.color != Retro.INK, accent = row.color) { picked() }.apply { size = 46 }
+            addView(b, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP))
+            addView(Ui.text(ctx, row.label, 11.5f, Fonts.body, Retro.DIM).apply { gravity = Gravity.CENTER; isSingleLine = true },
+                LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { topMargin = (5 * d).toInt() })
+        }
     }
 
     /** One row: a coloured line drawing and words; held rows fill with their colour as you hold. */

@@ -87,7 +87,7 @@ object Reminders {
         fun act(action: String, code: Int) = PendingIntent.getBroadcast(ctx, n.id.hashCode() + code,
             Intent(ctx, ReminderReceiver::class.java).setAction(action).putExtra(EXTRA_NOTE, n.id),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val text = if (n.isList) n.items.filter { !it.checked }.joinToString(", ") { it.text } else n.body
+        val text = if (n.isList) n.allItems.filter { !it.checked }.joinToString(", ") { it.text } else n.plainBody()
         val b = Notification.Builder(ctx, CHANNEL)
             .setSmallIcon(R.drawable.ic_notify)
             .setColor(Retro.MUSTARD)

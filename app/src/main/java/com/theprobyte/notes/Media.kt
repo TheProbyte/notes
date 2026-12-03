@@ -17,7 +17,7 @@ import java.io.File
 import java.util.concurrent.Executors
 
 /**
- * Photos in notes: copied into Notes' own storage (at most 2048 pixels on a side, as a JPEG), with
+ * Photos in notes: copied into Notes' own storage (at most 2048 pixels on a side, as a JPEG; GIFs as they came), with
  * small copies made in the background for the board and kept in memory while they're used.
  */
 object Media {
@@ -35,8 +35,52 @@ object Media {
     fun importImage(ctx: Context, uri: Uri, done: (Attachment?) -> Unit) {
         val app = ctx.applicationContext
         work.execute {
-            val a = try { readImage(app, ImageDecoder.createSource(app.contentResolver, uri)) } catch (e: Exception) { null }
+            val a = try {
+                val type = app.contentResolver.getType(uri).orEmpty()
+                if (type == "image/gif" || type == "image/webp") keepAsIs(app, uri, if (type == "image/gif") ".gif" else ".webp")
+                else readImage(app, ImageDecoder.createSource(app.contentResolver, uri))
+            } catch (e: Exception) { null }
             main.post { done(a) }
+        }
+    }
+
+    /**
+     * A GIF or a WebP sticker (from the photo picker or the keyboard), copied in byte for byte so it
+     * keeps moving; a still WebP is turned into a JPEG like any photo. At most 25 MB.
+     */
+    private fun keepAsIs(ctx: Context, uri: Uri, ext: String): Attachment {
+        val name = newId() + ext
+        val out = file(ctx, name)
+        val tmp = File(out.parentFile, "$name.part")
+        var total = 0L
+        ctx.contentResolver.openInputStream(uri)!!.use { inp ->
+            tmp.outputStream().use { o ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = inp.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > 25L * 1024 * 1024) { tmp.delete(); throw java.io.IOException("too big") }
+                    o.write(buf, 0, n)
+                }
+            }
+        }
+        val d = ImageDecoder.decodeDrawable(ImageDecoder.createSource(tmp))
+        if (ext == ".webp" && d !is android.graphics.drawable.AnimatedImageDrawable) {
+            val a = readImage(ctx, ImageDecoder.createSource(tmp))
+            tmp.delete()
+            return a
+        }
+        if (!tmp.renameTo(out)) throw java.io.IOException("rename")
+        return Attachment(kind = Attachment.IMAGE, file = name, w = d.intrinsicWidth, h = d.intrinsicHeight)
+    }
+
+    /** A GIF's frames, playing (the canvas draws it): read once per file and kept while it's used. */
+    fun movie(ctx: Context, a: Attachment, got: (android.graphics.drawable.AnimatedImageDrawable?) -> Unit) {
+        val app = ctx.applicationContext
+        work.execute {
+            val d = try { ImageDecoder.decodeDrawable(ImageDecoder.createSource(file(app, a.file))) as? android.graphics.drawable.AnimatedImageDrawable } catch (e: Exception) { null }
+            main.post { got(d) }
         }
     }
 
@@ -88,7 +132,7 @@ object Media {
                 val tmp = File(f.parentFile, "$name.part")
                 tmp.outputStream().use { out.compress(Bitmap.CompressFormat.JPEG, 90, it) }
                 if (!tmp.renameTo(f)) throw java.io.IOException("rename")
-                Attachment(kind = Attachment.IMAGE, file = name, w = out.width, h = out.height, size = a.size)
+                Attachment(kind = Attachment.IMAGE, file = name, w = out.width, h = out.height)
             } catch (e: Exception) { null }
             main.post { done(got) }
         }
@@ -137,7 +181,16 @@ object Media {
     /** The address another app is handed to read one of a note's files (sharing a note with its photos). */
     fun shareUri(a: Attachment): Uri = Uri.parse("content://$AUTHORITY/media/${a.file}")
 
-    fun mime(name: String) = if (name.endsWith(".m4a")) "audio/mp4" else "image/jpeg"
+    fun mime(name: String) = when {
+        name.endsWith(".m4a") -> "audio/mp4"
+        name.endsWith(".gif") -> "image/gif"
+        name.endsWith(".webp") -> "image/webp"
+        name.endsWith(".png") -> "image/png"
+        else -> "image/jpeg"
+    }
+
+    /** A GIF (or an animated sticker): kept as it came, and played where it's shown. */
+    fun animated(a: Attachment) = a.file.endsWith(".gif") || a.file.endsWith(".webp")
 }
 
 /**

@@ -15,17 +15,20 @@ class CoreTest {
     @Test fun noteSurvivesJson() {
         val n = Note(title = "Groceries", body = "Bold bit and the rest", color = 4, pinned = true, labels = mutableListOf("Home", "Weekly"),
             remindAt = 1_800_000_000_000L, repeat = Repeat.WEEKLY)
-        n.spans.add(Span(0, 8, Span.BOLD))
-        n.spans.add(Span(0, 4, Span.H1))
+        n.blocks[0].spans.add(Span(0, 8, Span.BOLD))
+        n.blocks[0].spans.add(Span(0, 4, Span.H1))
         n.attachments.add(Attachment(kind = Attachment.AUDIO, file = "a.m4a", ms = 4200, wave = floatArrayOf(0.1f, 0.5f, 1f)))
         n.attachments.add(Attachment(kind = Attachment.IMAGE, file = "b.jpg", w = 800, h = 600))
         val back = Note.fromJson(JSONObject(n.toJson().toString()))
         assertEquals(n.id, back.id)
         assertEquals("Groceries", back.title)
-        assertEquals(n.body, back.body)
-        assertEquals(2, back.spans.size)
-        assertEquals(Span.BOLD, back.spans[0].kind)
-        assertEquals(8, back.spans[0].end)
+        assertEquals(n.text, back.text)
+        val spans = back.blocks.first { it.kind == Block.TEXT }.spans
+        assertEquals(2, spans.size)
+        assertEquals(Span.BOLD, spans[0].kind)
+        assertEquals(8, spans[0].end)
+        // Its photo sits on a canvas.
+        assertEquals(back.images[0].id, back.blocks.first { it.kind == Block.CANVAS }.pics[0].id)
         assertEquals(4, back.color)
         assertTrue(back.pinned)
         assertEquals(listOf("Home", "Weekly"), back.labels)
@@ -38,34 +41,73 @@ class CoreTest {
     }
 
     @Test fun listSurvivesJson() {
-        val n = Note(title = "Trip", isList = true)
-        n.items.add(Item(text = "Tent"))
-        n.items.add(Item(text = "Pegs", checked = true, indent = 1))
+        val n = Note(title = "Trip")
+        n.blocks = arrayListOf(Block.list(listOf(Item(text = "Tent"), Item(text = "Pegs", checked = true, indent = 1))))
         val back = Note.fromJson(n.toJson())
         assertTrue(back.isList)
-        assertEquals(2, back.items.size)
-        assertTrue(back.items[1].checked)
-        assertEquals(1, back.items[1].indent)
-        assertEquals(n.items[1].id, back.items[1].id)
+        assertEquals(2, back.allItems.size)
+        assertTrue(back.allItems[1].checked)
+        assertEquals(1, back.allItems[1].indent)
+        assertEquals(n.allItems[1].id, back.allItems[1].id)
     }
 
     @Test fun spansPastTheTextAreDropped() {
-        val o = Note(body = "short").toJson()
+        val o = JSONObject().put("id", "x").put("body", "short")
         o.put("spans", org.json.JSONArray().put(org.json.JSONArray().put(2).put(99).put(Span.BOLD)))
         val back = Note.fromJson(o)
-        assertTrue(back.spans.all { it.end <= back.body.length })
+        val b = back.blocks.first()
+        assertTrue(b.spans.all { it.end <= b.text.length })
     }
 
-    @Test fun listAndTextTurnIntoEachOther() {
-        val n = Note(body = "Milk\nBread\n\nEggs")
-        n.toggleList()
-        assertTrue(n.isList)
-        assertEquals(listOf("Milk", "Bread", "Eggs"), n.items.map { it.text })
-        n.items[1].checked = true
-        n.toggleList()
-        assertFalse(n.isList)
-        assertTrue(n.body.contains("Milk"))
-        assertTrue(n.body.contains("Eggs"))
+    @Test fun olderNotesBecomeBlocks() {
+        // A list note from before notes could mix words and lists, with 2 photos (one wide).
+        val o = JSONObject("""{"id":"n1","title":"Old","list":true,"items":[{"id":"i1","t":"Milk","c":false,"i":0},{"id":"i2","t":"Eggs","c":true,"i":1}],
+            "files":[{"id":"p1","kind":"image","file":"a.jpg","w":800,"h":600,"size":1},{"id":"p2","kind":"image","file":"b.jpg","w":600,"h":600}],
+            "created":1,"edited":2}""")
+        val n = Note.fromJson(o)
+        assertEquals(listOf(Block.CANVAS, Block.LIST), n.blocks.map { it.kind })
+        assertEquals(listOf("Milk", "Eggs"), n.allItems.map { it.text })
+        val c = n.blocks[0]
+        assertEquals(listOf("p1", "p2"), c.pics.map { it.id })
+        assertEquals(1f, c.pics[0].w, 0.001f)
+        // The small one sits under the wide one.
+        assertTrue(c.pics[1].y >= 0.75f)
+        // And it reads back the same.
+        val back = Note.fromJson(n.toJson())
+        assertEquals(n.toJson().toString(), back.toJson().toString())
+    }
+
+    @Test fun mixedNotesAndDrawingsSurviveJson() {
+        val n = Note(title = "Mixed")
+        n.blocks = arrayListOf(Block.text("Before"), Block.list(listOf(Item(text = "One"))), Block.text("After"),
+            Block.canvas(0.5f).apply { ink.add(Stroke(0xFF112233.toInt(), 0.01f, Stroke.MARKER, floatArrayOf(0.1f, 0.2f, 0.3f, 0.4f))) })
+        val back = Note.fromJson(JSONObject(n.toJson().toString()))
+        assertEquals(listOf(Block.TEXT, Block.LIST, Block.TEXT, Block.CANVAS), back.blocks.map { it.kind })
+        assertEquals("Before\nAfter", back.text)
+        assertFalse(back.isList)
+        assertTrue(back.hasList)
+        val k = back.blocks[3].ink[0]
+        assertEquals(Stroke.MARKER, k.pen)
+        assertEquals(0.3f, k.pts[2], 0.0002f)
+        assertTrue(back.drawn)
+        assertTrue(back.plain().contains("☐ One"))
+    }
+
+    @Test fun photosAlwaysSitOnACanvas() {
+        val n = Note(body = "Text")
+        val a = Attachment(kind = Attachment.IMAGE, file = "a.jpg", w = 400, h = 300)
+        val b = Attachment(kind = Attachment.IMAGE, file = "b.jpg", w = 300, h = 400)
+        n.attachments.add(a)
+        n.tidyPics()
+        assertEquals(Block.CANVAS, n.blocks[0].kind)
+        assertEquals(1f, n.blocks[0].pics[0].w, 0.001f)
+        n.attachments.add(b)
+        n.tidyPics()
+        assertEquals(2, n.blocks[0].pics.size)
+        // Gone from the note, gone from the canvas.
+        n.attachments.remove(a)
+        n.tidyPics()
+        assertEquals(listOf(b.id), n.blocks[0].pics.map { it.id })
     }
 
     @Test fun emptyNotesAreEmpty() {
@@ -97,7 +139,7 @@ class CoreTest {
         assertTrue(Search.matches(n, "creme"))
         assertTrue(Search.matches(n, "BRULEE sugar"))
         assertFalse(Search.matches(n, "custard"))
-        val l = Note(isList = true).apply { items.add(Item(text = "Tomatoes")) }
+        val l = Note().apply { blocks = arrayListOf(Block.list(listOf(Item(text = "Tomatoes")))) }
         assertTrue(Search.matches(l, "tomato"))
     }
 
@@ -137,8 +179,8 @@ class CoreTest {
         n!!
         assertEquals("Packing", n.title)
         assertTrue(n.isList)
-        assertEquals(2, n.items.size)
-        assertTrue(n.items[1].checked)
+        assertEquals(2, n.allItems.size)
+        assertTrue(n.allItems[1].checked)
         assertTrue(n.pinned)
         assertEquals(listOf("Travel"), n.labels)
         assertEquals(1_700_000_500_000L, n.edited)

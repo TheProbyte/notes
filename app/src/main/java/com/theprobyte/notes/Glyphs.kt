@@ -22,7 +22,7 @@ object Glyphs {
     enum class G { BACK, PLUS, MINUS, GEAR, SEARCH, USER, KEY, CODE, GLOBE, EDIT, STAR, STAR_FILLED, TRASH, CARD, NOTE,
         DICE, QR, FOLDER, MORE, FINGER, EYE, LOCK, CHECK, CLOSE, COPY, ID, RESTORE,
         CHECKLIST, IMAGE, MIC, BELL, PALETTE, PIN, PIN_FILLED, ARCHIVE, UNARCHIVE, LABEL, SHARE, PLAY, PAUSE, STOP, GRID, ROWS,
-        TEXT, CAMERA, DOWNLOAD, CLOCK, ROTATE, CROP, UNDO, REDO }
+        TEXT, CAMERA, DOWNLOAD, CLOCK, ROTATE, CROP, UNDO, REDO, PEN, ERASER, LAYERS, WIDTH, BRUSH }
 
     private val path = Path()
     private val r = RectF()
@@ -158,13 +158,55 @@ object Glyphs {
             G.TEXT -> { line(5f, 7f, 19f, 7f); line(5f, 12f, 19f, 12f); line(5f, 17f, 14f, 17f) }
             // A step back: an arrow pointing left that comes round from below.
             G.UNDO, G.REDO -> {
+                // One curved arrow: back to the left (redo is the same, to the right).
                 c.save()
                 if (g == G.REDO) c.scale(-1f, 1f, cx, cy)
-                line(9f, 5.5f, 5f, 9.5f); line(5f, 9.5f, 9f, 13.5f)
-                line(5f, 9.5f, 14f, 9.5f)
-                r.set(x(9.5f), y(9.5f), x(19f), y(19f)); c.drawArc(r, -90f, 180f, false, p)
-                line(14.25f, 19f, 8f, 19f)
+                path.reset()
+                path.moveTo(x(19f), y(18.5f))
+                path.cubicTo(x(19f), y(12.5f), x(14.5f), y(10f), x(6f), y(10f))
+                c.drawPath(path, p)
+                line(6f, 10f, 10f, 6f); line(6f, 10f, 10f, 14f)
                 c.restore()
+            }
+            G.PEN -> {
+                // A pen, tip down to the left.
+                path.reset()
+                path.moveTo(x(5f), y(19f)); path.lineTo(x(6f), y(15f)); path.lineTo(x(16f), y(5f)); path.lineTo(x(19f), y(8f))
+                path.lineTo(x(9f), y(18f)); path.close()
+                c.drawPath(path, p)
+                line(14f, 7f, 17f, 10f)
+            }
+            G.BRUSH -> {
+                // A marker, leaning: a body and a wide tip.
+                c.save()
+                c.rotate(40f, cx, cy)
+                rect(9.5f, 3f, 14.5f, 13f, 1.5f)
+                path.reset()
+                path.moveTo(x(10f), y(13f)); path.lineTo(x(11f), y(18f)); path.lineTo(x(13f), y(18f)); path.lineTo(x(14f), y(13f))
+                c.drawPath(path, p)
+                c.restore()
+            }
+            G.ERASER -> {
+                path.reset()
+                path.moveTo(x(9f), y(19f)); path.lineTo(x(4.5f), y(14.5f)); path.lineTo(x(13.5f), y(5.5f)); path.lineTo(x(19.5f), y(11.5f))
+                path.lineTo(x(12f), y(19f)); path.close()
+                c.drawPath(path, p)
+                line(8.5f, 10.5f, 14.5f, 16.5f)
+                line(12f, 19f, 19.5f, 19f)
+            }
+            G.LAYERS -> {
+                // Two cards, one in front of the other.
+                rect(4.5f, 4.5f, 14.5f, 14.5f, 2.5f)
+                p.style = Paint.Style.FILL
+                rect(9.5f, 9.5f, 19.5f, 19.5f, 2.5f)
+                p.style = Paint.Style.STROKE
+            }
+            G.WIDTH -> {
+                // Arrows out to both edges.
+                line(4f, 5f, 4f, 19f); line(20f, 5f, 20f, 19f)
+                line(7.5f, 12f, 16.5f, 12f)
+                line(7.5f, 12f, 10f, 9.5f); line(7.5f, 12f, 10f, 14.5f)
+                line(16.5f, 12f, 14f, 9.5f); line(16.5f, 12f, 14f, 14.5f)
             }
             // A quarter turn: an arc with its arrow at the top right.
             G.ROTATE -> { r.set(x(5f), y(6f), x(19f), y(20f)); c.drawArc(r, -60f, 300f, false, p); line(15.5f, 4f, 15.5f, 7.9f); line(15.5f, 7.9f, 19.3f, 8.4f) }

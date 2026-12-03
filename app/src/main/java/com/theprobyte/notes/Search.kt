@@ -52,8 +52,8 @@ object Search {
         val words = fold(query).split(Regex("\\s+")).filter { it.isNotEmpty() }
         if (words.isEmpty()) return true
         val hay = fold(buildString {
-            append(n.title).append('\n').append(n.body).append('\n')
-            for (it in n.items) append(it.text).append('\n')
+            append(n.title).append('\n').append(n.text).append('\n')
+            for (it in n.allItems) append(it.text).append('\n')
             for (l in n.labels) append(l).append('\n')
         })
         return words.all { hay.contains(it) }
@@ -72,8 +72,8 @@ object Search {
         if (!placeOk) return false
         for (k in f.kinds) {
             val ok = when (k) {
-                Filter.Kind.LISTS -> n.isList
-                Filter.Kind.PHOTOS -> n.images.isNotEmpty()
+                Filter.Kind.LISTS -> n.hasList
+                Filter.Kind.PHOTOS -> n.images.isNotEmpty() || n.drawn
                 Filter.Kind.VOICE -> n.voices.isNotEmpty()
                 Filter.Kind.REMINDERS -> n.remindAt > 0
             }

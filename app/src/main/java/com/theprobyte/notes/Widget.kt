@@ -84,8 +84,13 @@ class WidgetService : RemoteViewsService() {
             val n = list.getOrNull(i) ?: return RemoteViews(ctx.packageName, R.layout.widget_row)
             val v = RemoteViews(ctx.packageName, R.layout.widget_row)
             val title = n.title.ifBlank { null }
-            val body = if (n.isList) n.items.filter { !it.checked }.take(4).joinToString("\n") { "○  " + it.text }
-                else n.body.trim().lines().take(4).joinToString("\n")
+            val body = n.blocks.flatMap { b ->
+                when (b.kind) {
+                    Block.TEXT -> b.text.trim().lines().filter { it.isNotBlank() }
+                    Block.LIST -> b.items.filter { !it.checked }.map { "○  " + it.text }
+                    else -> emptyList()
+                }
+            }.take(4).joinToString("\n")
             v.setTextViewText(R.id.row_title, title ?: body.lineSequence().firstOrNull().orEmpty())
             v.setTextViewText(R.id.row_body, if (title == null) body.lines().drop(1).joinToString("\n") else body)
             v.setViewVisibility(R.id.row_body, if ((if (title == null) body.lines().drop(1).joinToString("") else body).isBlank()) android.view.View.GONE else android.view.View.VISIBLE)

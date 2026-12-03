@@ -3,6 +3,7 @@ package com.theprobyte.notes
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.graphics.Outline
 import android.graphics.RectF
 import android.text.Editable
@@ -57,54 +58,52 @@ fun noteField(e: EditText, hint: String, sp: Float, multiline: Boolean) {
  * A note, open. Opened from its card it grows out of it as a pane of glass over the board (which
  * frosts behind it) and shrinks back into it when you leave; a new note grows out of the + button.
  *
- * The title and the text (or the list) fill the page; everything you press sits in the dock at the
- * bottom: list or text, a photo, a voice note, a reminder, a colour, More, and Done. Select some
- * text and the formatting row slides in above them. Changes keep themselves as you type.
+ * The title, then its words, lists and canvases ([BlockEditor]) fill the page. The dock at the bottom
+ * holds undo and redo, when it was last edited, and the options button: tap it for everything you
+ * can add or do, or hold it and slide to one. Select some words and the formatting row slides in;
+ * pick a photo and the dock holds what you can do to it; draw, and it holds the pens.
+ * Changes keep themselves as you type. Swipe back (or the faint arrow at the top) to leave.
  */
 @SuppressLint("ViewConstructor")
 class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = null, private val card: NoteCard? = null,
-                 private val start: String = "", private val isNew: Boolean = false) : Screen(host) {
+                 private val start: String = "", private val isNew: Boolean = false) : Screen(host), BlockEditor.Events {
 
     companion object {
         /** A new note on its own (from the lock screen, a shortcut, or with no board to grow from). */
-        fun fresh(host: MainActivity, kind: String): NoteScreen {
-            val n = Note()
-            if (kind == "list") n.toggleList()
-            return NoteScreen(host, n, start = kind, isNew = true)
-        }
+        fun fresh(host: MainActivity, kind: String): NoteScreen = NoteScreen(host, Note(isList = kind == "list"), start = kind, isNew = true)
     }
 
     private val d = resources.displayMetrics.density
     private val page = Page(context, bottomAlign = false)
     private val glow = NoteGlow(d)
     private val col = page.content
-    private val chips = Flow(context, (8 * d).toInt(), (8 * d).toInt())
-    private val photos = PhotoGrid(context) { a -> openPhoto(a) }
-    private val titleField = EditText(context)
-    private val bodyField = NoteEdit(context)
-    private var checklist: ChecklistView? = null
-    private val voices = Ui.vbox(context)
-    private val edited = Ui.text(context, "", 12.5f, Fonts.body, Retro.FAINT)
     private val trash = note.inTrash
+    private val head = Ui.hbox(context)
+    private val chips = Flow(context, (8 * d).toInt(), (8 * d).toInt())
+    private val titleField = EditText(context)
+    private val editor = BlockEditor(context, host, note, trash, this)
+    private val voices = Ui.vbox(context)
 
-    // Dock rows: formatting (while text is selected), recording (while recording), the tools, or (in the trash) restore.
+    // Dock rows: formatting (while words are selected), and one of: the usual row, recording, a picked photo's tools, the pens.
     private val formatRow = Ui.hbox(context)
     private val formatButtons = LinkedHashMap<Int, TextView>()
     private val recRow = Ui.hbox(context)
     private val recWave = Wave(context).apply { color = Retro.BRICK }
     private val recTime = Ui.text(context, "0:00", 14f, Fonts.mono, Retro.INK)
     private val recLevels = ArrayList<Float>()
-    private val toolsRow = Ui.hbox(context)
-    private val listTool = RoundButton(context, Glyphs.G.CHECKLIST) { toggleList() }.apply { size = 44 }
-    private val photoTool = RoundButton(context, Glyphs.G.IMAGE) { photoMenu(it) }.apply { size = 44 }
-    private val micTool = RoundButton(context, Glyphs.G.MIC) { record() }.apply { size = 44 }
-    private val bellTool = RoundButton(context, Glyphs.G.BELL) { reminder() }.apply { size = 44 }
-    private val colourTool = RoundButton(context, Glyphs.G.PALETTE) { colour() }.apply { size = 44 }
-    private val moreTool = RoundButton(context, Glyphs.G.MORE) { more(it) }.apply { size = 44 }
-    private val doneTool = RoundButton(context, Glyphs.G.CHECK, filled = true) { host.pop() }.apply { size = 48 }
-    // Undo and redo for typing, beside Done while there's something to take back.
+    private val toolsRow = FrameLayout(context)
+    private val photoRow = Ui.hbox(context)
+    private val drawRow = Ui.vbox(context)
+    private val undoPill = Ui.hbox(context)
     private val undoTool = GlyphTap(context, Glyphs.G.UNDO) { undo() }
     private val redoTool = GlyphTap(context, Glyphs.G.REDO) { redo() }
+    private val edited = Ui.text(context, "", 12.5f, Fonts.body, Retro.FAINT)
+    private val options = RoundButton(context, Glyphs.G.MORE, filled = true) { options(it) }.apply { size = 58 }
+    private val pens = ArrayList<PenChip>()
+    private val dots = ArrayList<PenChip>()
+    private val drawUndo = GlyphTap(context, Glyphs.G.UNDO) { undo() }
+    private val drawRedo = GlyphTap(context, Glyphs.G.REDO) { redo() }
+
     // The steps behind and ahead (declared above init: it sets the first one).
     private val undos = ArrayList<Snap>()
     private val redos = ArrayList<Snap>()
@@ -112,13 +111,22 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private var pending = false
     private var restoring = false
     private val commitLater = Runnable { commit() }
+    /** Files undo took out of the note, kept in case redo brings them back. */
+    private val gone = ArrayList<Attachment>()
 
     private var dirty = false
     private var kept = !isNew
     private var loading = true
     private var sheet: Sheet? = null
     private var menu: MenuPop? = null
+    private var ring: ThumbRing? = null
     private val saver = Runnable { saveNow() }
+    private var picked: CanvasView? = null
+    private var drawingOn: CanvasView? = null
+    private var penAt = 1
+    private var inkAt = 0
+    private var erasing = false
+    private var photoOpen = false
 
     override val way: Way get() = Way.RISE
     override val glass: Boolean get() = from != null
@@ -127,56 +135,76 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         addView(page, LayoutParams(Ui.MATCH, Ui.MATCH))
         page.backdrop = glow
         glow.color = NoteColor.ALL.getOrElse(note.color) { 0 }
-        col.setPadding((22 * d).toInt(), (34 * d).toInt(), (22 * d).toInt(), (24 * d).toInt())
+        col.setPadding((22 * d).toInt(), (22 * d).toInt(), (22 * d).toInt(), (24 * d).toInt())
 
-        col.addView(chips, Ui.lp(bottom = (14 * d).toInt()))
-        col.addView(photos, Ui.lp(bottom = (16 * d).toInt()))
+        // A faint way back at the top (swiping back works too), and the note's pins, reminder and labels.
+        head.gravity = Gravity.CENTER_VERTICAL
+        head.addView(GlyphTap(context, Glyphs.G.BACK, Retro.withAlpha(Retro.INK, 0.4f)) { host.pop() },
+            LinearLayout.LayoutParams((40 * d).toInt(), (40 * d).toInt()).apply { leftMargin = (-10 * d).toInt() })
+        head.addView(chips, LinearLayout.LayoutParams(0, Ui.WRAP, 1f).apply { leftMargin = (4 * d).toInt() })
+        col.addView(head, Ui.lp(bottom = (10 * d).toInt()))
 
         noteField(titleField, "Title", 27f, multiline = false)
         titleField.typeface = Fonts.display
         titleField.setLineSpacing(0f, 1.05f)
         titleField.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_ACTION_NEXT
-        titleField.setOnEditorActionListener { _, _, _ ->
-            val c = checklist
-            if (c != null) c.focusFirst() else { bodyField.requestFocus(); bodyField.setSelection(0) }
-            true
-        }
+        titleField.setOnEditorActionListener { _, _, _ -> editor.focusStart(); true }
         col.addView(titleField, Ui.lp(bottom = (12 * d).toInt()))
-
-        noteField(bodyField, "Note", 17f, multiline = true)
-        bodyField.onSelection = { a, b -> selectionMoved(a, b) }
-        bodyField.minHeight = (160 * d).toInt()
-        bodyField.gravity = Gravity.TOP or Gravity.START
-        col.addView(bodyField, Ui.lp())
+        col.addView(editor, Ui.lp())
         col.addView(voices, Ui.lp(top = (14 * d).toInt()))
-        col.addView(edited, Ui.lp(top = (22 * d).toInt()).apply { gravity = Gravity.END })
-        edited.gravity = Gravity.END
 
-        // Tapping the empty space under the text goes to its end, as in a paper notebook.
-        col.setOnClickListener {
-            if (trash) return@setOnClickListener
-            val c = checklist
-            if (c != null) c.focusLast() else { host.showKeyboard(bodyField); bodyField.setSelection(bodyField.text.length) }
-        }
+        // Tapping the empty space under it all goes to the end, as in a paper notebook.
+        col.setOnClickListener { if (!trash) { editor.unpick(); editor.focusEnd() } }
 
         buildDock()
-        fill()
+        titleField.setText(note.title)
+        refreshChips()
+        refreshVoices()
+        refreshEdited()
         watch()
         loading = false
-        if (trash) readOnly()
+        if (trash) { titleField.isFocusable = false; titleField.isLongClickable = false }
         base = snap()
+        syncUndo()
     }
 
-    // ---- Undo and redo: the text as it was at each pause in typing ----
+    // ---- From the editor ----
 
-    private class Snap(val title: String, val body: String, val spans: List<Span>, val inTitle: Boolean, val at: Int)
+    override fun changed() {
+        if (loading || restoring) return
+        dirty = true
+        removeCallbacks(saver)
+        postDelayed(saver, 700)
+        typed()
+        // A stroke drawn is a step of its own.
+        if (drawingOn != null) commit()
+    }
 
+    override fun selection(edit: NoteEdit, a: Int, b: Int) = selectionMoved(edit, a, b)
 
-    private fun snap() = Snap(titleField.text.toString(), bodyField.text.toString(), Format.read(bodyField.text), titleField.hasFocus(),
-        if (titleField.hasFocus()) titleField.selectionStart else bodyField.selectionStart)
+    override fun picked(c: CanvasView?, p: Pic?) {
+        picked = if (p != null) c else null
+        if (drawingOn != null) return
+        showRow(if (p != null) photoRow else toolsRow)
+    }
 
-    private fun same(a: Snap, b: Snap) = a.title == b.title && a.body == b.body &&
-        a.spans.map { Triple(it.start, it.end, it.kind) } == b.spans.map { Triple(it.start, it.end, it.kind) }
+    override fun open(a: Attachment) = openPhoto(a)
+
+    override fun received(uris: List<Uri>) = importPhotos(uris)
+
+    // ---- Undo and redo: the note as it was at each pause ----
+
+    /** The title, the blocks and the files as JSON, and where the cursor was. */
+    private class Snap(val json: String, val focus: BlockEditor.Focus?, val inTitle: Boolean, val titleAt: Int)
+
+    private fun snap(): Snap {
+        editor.flush()
+        val o = org.json.JSONObject()
+        o.put("title", titleField.text.toString())
+        o.put("blocks", org.json.JSONArray().apply { for (b in note.blocks) put(b.toJson()) })
+        o.put("files", org.json.JSONArray().apply { for (a in note.attachments) put(a.id) })
+        return Snap(o.toString(), editor.current(), titleField.hasFocus(), titleField.selectionStart)
+    }
 
     private fun typed() {
         if (restoring || loading || base == null) return
@@ -193,7 +221,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         pending = false
         val now = snap()
         val b = base ?: run { base = now; return }
-        if (same(b, now)) { syncUndo(); return }
+        if (b.json == now.json) { syncUndo(); return }
         undos.add(b)
         if (undos.size > 200) undos.removeAt(0)
         base = now
@@ -214,68 +242,55 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         put(next)
     }
 
+    /** Puts the note back as [s] was: its title, blocks and files (a photo added after it goes again). */
     private fun put(s: Snap) {
         restoring = true
-        titleField.setText(s.title)
-        bodyField.setText(s.body)
-        Format.apply(bodyField.text, s.spans)
+        val o = org.json.JSONObject(s.json)
+        titleField.setText(o.optString("title"))
+        val blocks = o.getJSONArray("blocks")
+        note.blocks = (0 until blocks.length()).map { Block.fromJson(blocks.getJSONObject(it)) }.toMutableList()
+        val files = o.getJSONArray("files")
+        val ids = (0 until files.length()).map { files.getString(it) }
+        val known = HashMap<String, Attachment>()
+        for (a in note.attachments) known[a.id] = a
+        for (a in gone) known.putIfAbsent(a.id, a)
+        // Files taken out since are kept aside, so redo can bring them back.
+        for (a in note.attachments) if (a.id !in ids) gone.add(a)
+        note.attachments = ids.mapNotNull { known[it] }.toMutableList()
+        note.tidyPics()
+        val drawing = drawingOn?.block?.id
+        editor.reset(if (s.inTitle) null else s.focus)
+        if (s.inTitle) { titleField.requestFocus(); titleField.setSelection(s.titleAt.coerceIn(0, titleField.text.length)) }
+        refreshVoices()
         restoring = false
         base = s
-        val f: EditText = if (s.inTitle) titleField else bodyField
-        f.requestFocus()
-        f.setSelection(s.at.coerceIn(0, f.text.length))
-        changed()
+        dirty = true
+        saveNow()
         Buzz.buzz(this, Buzz.Kind.SOFT)
+        // Still drawing: on the same canvas, made again.
+        if (drawing != null) {
+            val b = note.blocks.firstOrNull { it.id == drawing }
+            val v = b?.let { editor.viewOf(it) } as? CanvasView
+            if (v != null) { drawingOn = v; v.drawing = true; pensTo(v) } else endDraw()
+        }
         syncUndo()
     }
 
     private fun syncUndo() {
         val canUndo = undos.isNotEmpty() || pending
         val canRedo = redos.isNotEmpty()
-        if (canUndo != (undoTool.visibility == View.VISIBLE)) Motion.show(undoTool, canUndo, 0f)
-        if (canRedo != (redoTool.visibility == View.VISIBLE)) Motion.show(redoTool, canRedo, 0f)
+        for (t in listOf(undoTool, drawUndo)) { t.alpha = if (canUndo) 1f else 0.28f; t.isEnabled = canUndo }
+        for (t in listOf(redoTool, drawRedo)) { t.alpha = if (canRedo) 1f else 0.28f; t.isEnabled = canRedo }
     }
 
     // ---- Filling the page from the note ----
 
-    private fun fill() {
-        titleField.setText(note.title)
-        if (note.isList) showList() else showText()
-        refreshChips()
-        refreshPhotos()
-        refreshVoices()
-        refreshEdited()
-    }
-
-    private fun showText() {
-        checklist?.let { col.removeView(it) }
-        checklist = null
-        bodyField.visibility = View.VISIBLE
-        val t = android.text.SpannableStringBuilder(note.body)
-        Format.apply(t, note.spans)
-        bodyField.setText(t)
-        listTool.tint = null
-        listTool.invalidate()
-    }
-
-    private fun showList() {
-        bodyField.visibility = View.GONE
-        val c = ChecklistView(context, note, host, readOnly = trash) { changed() }
-        checklist?.let { col.removeView(it) }
-        checklist = c
-        col.addView(c, col.indexOfChild(bodyField) + 1, Ui.lp())
-        listTool.tint = Retro.MUSTARD
-        listTool.invalidate()
-    }
-
     private fun watch() {
-        val w = object : TextWatcher {
+        titleField.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun afterTextChanged(s: Editable?) { if (!loading) { changed(); typed() } }
-        }
-        titleField.addTextChangedListener(w)
-        bodyField.addTextChangedListener(w)
+            override fun afterTextChanged(s: Editable?) { if (!loading && !restoring) changed() }
+        })
     }
 
     private fun refreshChips() {
@@ -292,20 +307,6 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             val left = ((Store.goesOn(note) - System.currentTimeMillis()) / (24 * 3600 * 1000L)).coerceAtLeast(0)
             chips.addView(Chip(context, if (left < 1) "Deleted for good today" else "Deleted for good in ${left + 1} days", Glyphs.G.TRASH))
         }
-        chips.visibility = if (chips.childCount == 0) View.GONE else View.VISIBLE
-    }
-
-    private fun refreshPhotos() {
-        photos.editable = !trash
-        photos.onChanged = { order ->
-            // The photos take their new order among the note's files (voice notes stay where they were).
-            val it = order.iterator()
-            for (i in note.attachments.indices) if (note.attachments[i].kind == Attachment.IMAGE && it.hasNext()) note.attachments[i] = it.next()
-            dirty = true
-            saveNow()
-        }
-        photos.set(note.images)
-        photos.visibility = if (note.images.isEmpty()) View.GONE else View.VISIBLE
     }
 
     private fun refreshVoices() {
@@ -330,32 +331,24 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         return f.format(Date(t)) == f.format(Date())
     }
 
-    private fun readOnly() {
-        titleField.isFocusable = false
-        bodyField.isFocusable = false
-        titleField.isLongClickable = false
-        bodyField.setTextIsSelectable(true)
+    /** The note changed somewhere else (a photo cropped or taken out on its own page): show it again. */
+    fun reload() {
+        loading = true
+        editor.reset()
+        refreshVoices()
+        loading = false
+        commit()
     }
 
     // ---- Keeping it ----
-
-    /** Something changed: it keeps itself a moment after you stop typing. */
-    fun changed() {
-        dirty = true
-        removeCallbacks(saver)
-        postDelayed(saver, 700)
-    }
 
     /** Keeps what's on the page now (leaving, going to the background). */
     fun saveNow() {
         removeCallbacks(saver)
         if (!dirty || trash) return
         dirty = false
+        editor.flush()
         note.title = titleField.text.toString()
-        if (!note.isList) {
-            note.body = bodyField.text.toString()
-            note.spans = Format.read(bodyField.text)
-        }
         // A new note isn't kept until something is in it.
         if (!kept && note.isEmpty) return
         kept = true
@@ -419,17 +412,72 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             return
         }
 
-        val tools = listOf(listTool, photoTool, micTool, bellTool, colourTool, moreTool)
-        for ((i, t) in tools.withIndex()) toolsRow.addView(t, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { if (i > 0) leftMargin = (2 * d).toInt() })
-        toolsRow.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
-        toolsRow.addView(undoTool, LinearLayout.LayoutParams((34 * d).toInt(), (44 * d).toInt()))
-        toolsRow.addView(redoTool, LinearLayout.LayoutParams((34 * d).toInt(), (44 * d).toInt()).apply { rightMargin = (4 * d).toInt() })
-        undoTool.visibility = View.GONE
-        redoTool.visibility = View.GONE
-        toolsRow.addView(doneTool)
-        toolsRow.gravity = Gravity.CENTER_VERTICAL
+        // The usual row: undo and redo on the left, when it was edited in the middle, the options on the right.
+        undoPill.background = Glass(22 * d, d, null, Glass.Depth.WELL)
+        undoPill.setPadding((4 * d).toInt(), (2 * d).toInt(), (4 * d).toInt(), (2 * d).toInt())
+        undoPill.addView(undoTool, LinearLayout.LayoutParams((42 * d).toInt(), (40 * d).toInt()))
+        undoPill.addView(redoTool, LinearLayout.LayoutParams((42 * d).toInt(), (40 * d).toInt()))
+        val mid = Gravity.CENTER_VERTICAL
+        toolsRow.addView(undoPill, FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.START or mid))
+        edited.gravity = Gravity.CENTER
+        toolsRow.addView(edited, FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.CENTER))
+        toolsRow.addView(options, FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.END or mid))
+        toolsRow.minimumHeight = (58 * d).toInt()
         dock.addView(toolsRow, Ui.lp())
-        if (note.remindAt > 0) bellTool.tint = Retro.MUSTARD
+        Hold.attach(options) { x, y -> openRing(x, y) }
+
+        // A picked photo: done, then open it (crop and turn), whole width, to the front, and hold to take it out.
+        photoRow.gravity = Gravity.CENTER_VERTICAL
+        photoRow.addView(RoundButton(context, Glyphs.G.CHECK, filled = true) { editor.unpick() }.apply { size = 52 })
+        photoRow.addView(Ui.text(context, "Drag to move, corners to size", 12.5f, Fonts.body, Retro.DIM).apply { maxLines = 2 },
+            LinearLayout.LayoutParams(0, Ui.WRAP, 1f).apply { leftMargin = (12 * d).toInt(); rightMargin = (8 * d).toInt() })
+        fun gap() = LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { leftMargin = (6 * d).toInt() }
+        photoRow.addView(RoundButton(context, Glyphs.G.CROP) { picked?.selected?.let { p -> note.attachment(p.id)?.let { openPhoto(it) } } }.apply { size = 48 }, gap())
+        photoRow.addView(RoundButton(context, Glyphs.G.WIDTH) { picked?.fitWidth() }.apply { size = 48 }, gap())
+        photoRow.addView(RoundButton(context, Glyphs.G.LAYERS) { picked?.toFront() }.apply { size = 48 }, gap())
+        photoRow.addView(HoldRound(context, Glyphs.G.TRASH, Retro.BRICK, 500L, { host.note("Hold to take this photo out") }) { removePicked() }
+            .apply { size = 48 }, gap())
+        photoRow.visibility = View.GONE
+        dock.addView(photoRow, Ui.lp())
+
+        // Drawing: undo and redo, the pens and the eraser; then the colours, and done.
+        val tools = Ui.hbox(context)
+        tools.gravity = Gravity.CENTER_VERTICAL
+        val pill = Ui.hbox(context)
+        pill.background = Glass(22 * d, d, null, Glass.Depth.WELL)
+        pill.setPadding((4 * d).toInt(), (2 * d).toInt(), (4 * d).toInt(), (2 * d).toInt())
+        pill.addView(drawUndo, LinearLayout.LayoutParams((40 * d).toInt(), (40 * d).toInt()))
+        pill.addView(drawRedo, LinearLayout.LayoutParams((40 * d).toInt(), (40 * d).toInt()))
+        tools.addView(pill)
+        tools.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+        for ((i, p) in Ink.PENS.withIndex()) {
+            val chip = PenChip(context, p, null) { choosePen(i) }
+            pens.add(chip)
+            tools.addView(chip, LinearLayout.LayoutParams((44 * d).toInt(), (44 * d).toInt()).apply { leftMargin = (4 * d).toInt() })
+        }
+        val rubber = PenChip(context, null, null) { chooseEraser() }
+        pens.add(rubber)
+        tools.addView(rubber, LinearLayout.LayoutParams((44 * d).toInt(), (44 * d).toInt()).apply { leftMargin = (4 * d).toInt() })
+        drawRow.addView(tools, Ui.lp(bottom = (10 * d).toInt()))
+        val colours = Ui.hbox(context)
+        colours.gravity = Gravity.CENTER_VERTICAL
+        for ((i, c) in Ink.COLORS.withIndex()) {
+            val chip = PenChip(context, null, c) { chooseInk(i) }
+            dots.add(chip)
+            colours.addView(chip, LinearLayout.LayoutParams((36 * d).toInt(), (36 * d).toInt()).apply { rightMargin = (4 * d).toInt() })
+        }
+        colours.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+        colours.addView(RoundButton(context, Glyphs.G.CHECK, filled = true) { endDraw() }.apply { size = 56 })
+        drawRow.addView(colours, Ui.lp())
+        drawRow.visibility = View.GONE
+        dock.addView(drawRow, Ui.lp())
+        syncPens()
+    }
+
+    /** One of the dock's rows in place of the others, rising in on the house spring. */
+    private fun showRow(row: View) {
+        for (r in listOf(toolsRow, photoRow, drawRow, recRow)) if (r !== row && r.visibility == View.VISIBLE) r.visibility = View.GONE
+        if (row.visibility != View.VISIBLE) Motion.show(row, true)
     }
 
     private fun formatPill(s: String, onTap: () -> Unit): TextView {
@@ -441,85 +489,101 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         t.setPadding((12 * d).toInt(), 0, (12 * d).toInt(), 0)
         Ui.paintPill(t, false)
         Ui.pressable(t)
-        // Pressing it mustn't take the focus (and so the selection) away from the text.
+        // Pressing it mustn't take the focus (and so the selection) away from the words.
         t.isFocusable = false
         t.setOnClickListener { Buzz.buzz(it, Buzz.Kind.TICK); onTap() }
         return t
     }
 
     private var formatShown = false
+    private var formatting: NoteEdit? = null
 
-    private fun selectionMoved(a: Int, b: Int) {
-        if (loading || note.isList) return
-        val show = a != b && bodyField.hasFocus()
+    private fun selectionMoved(e: NoteEdit, a: Int, b: Int) {
+        if (loading) return
+        val show = a != b && e.hasFocus()
         if (show) {
-            val on = Format.active(bodyField.text, minOf(a, b), maxOf(a, b))
+            formatting = e
+            val on = Format.active(e.text, minOf(a, b), maxOf(a, b))
             for ((k, t) in formatButtons) Ui.paintPill(t, k in on, Retro.MUSTARD)
-        }
+        } else if (formatting !== e && formatting?.hasFocus() == true) return
         if (show == formatShown) return
         formatShown = show
         Motion.show(formatRow, show, 12f)
     }
 
     private fun format(kind: Int) {
-        val e = bodyField.text
-        val a = minOf(bodyField.selectionStart, bodyField.selectionEnd)
-        val b = maxOf(bodyField.selectionStart, bodyField.selectionEnd)
+        val f = formatting ?: return
+        val e = f.text
+        val a = minOf(f.selectionStart, f.selectionEnd)
+        val b = maxOf(f.selectionStart, f.selectionEnd)
         if (a < 0 || a == b) return
         if (kind == Span.H1 || kind == Span.H2) Format.heading(e, a, b, kind) else Format.toggle(e, a, b, kind)
-        // Spans changing don't count as typing; count them here.
+        // Formatting doesn't change the words; count it here.
         changed()
-        typed()
-        selectionMoved(a, b)
-        bodyField.invalidate()
-        bodyField.requestLayout()
+        selectionMoved(f, a, b)
+        f.invalidate()
+        f.requestLayout()
     }
 
     private fun clearFormat() {
-        val a = minOf(bodyField.selectionStart, bodyField.selectionEnd)
-        val b = maxOf(bodyField.selectionStart, bodyField.selectionEnd)
+        val f = formatting ?: return
+        val a = minOf(f.selectionStart, f.selectionEnd)
+        val b = maxOf(f.selectionStart, f.selectionEnd)
         if (a < 0 || a == b) return
-        Format.clear(bodyField.text, a, b)
+        Format.clear(f.text, a, b)
         changed()
-        selectionMoved(a, b)
-        bodyField.requestLayout()
+        selectionMoved(f, a, b)
+        f.requestLayout()
     }
 
-    // ---- Tools ----
+    // ---- The options button: tap for the menu, hold for the ring ----
 
-    private fun toggleList() {
-        Buzz.buzz(this, Buzz.Kind.SOFT)
-        if (!note.isList) {
-            note.body = bodyField.text.toString()
-            note.spans = Format.read(bodyField.text)
-        }
-        val was = note.copy()
-        note.toggleList()
-        if (note.isList) showList() else showText()
-        changed()
-        if (!was.isList && was.spans.isNotEmpty()) host.undo.show("Made a list. Its formatting is set aside") { back(was) }
-        else host.undo.show(if (note.isList) "Now a list" else "Now text") { back(was) }
-    }
-
-    /** Puts the note back as it was before turning list/text. */
-    private fun back(was: Note) {
-        note.isList = was.isList
-        note.body = was.body
-        note.spans = was.spans
-        note.items = was.items
-        loading = true
-        if (note.isList) showList() else showText()
-        loading = false
-        changed()
-    }
-
-    private fun photoMenu(anchor: View) {
-        menu = MenuPop(context, anchor, listOf(
-            MenuPop.Row("Take a photo", Glyphs.G.CAMERA) { takePhoto() },
-            MenuPop.Row("Choose photos", Glyphs.G.IMAGE) { choosePhotos() },
-        ), { host.note(it) }, { menu = null })
+    private fun options(anchor: View) {
+        editor.current()
+        host.hideKeyboard()
+        val inList = editor.current()?.let { f -> note.blocks.firstOrNull { it.id == f.block }?.kind == Block.LIST } == true
+        val tiles = listOf(
+            MenuPop.Row(if (inList) "Words" else "List", if (inList) Glyphs.G.TEXT else Glyphs.G.CHECKLIST, Retro.TEAL) { editor.toggleList() },
+            MenuPop.Row("Photo", Glyphs.G.IMAGE, Retro.ORANGE) { choosePhotos() },
+            MenuPop.Row("Camera", Glyphs.G.CAMERA, Retro.MUSTARD) { takePhoto() },
+            MenuPop.Row("Draw", Glyphs.G.BRUSH, 0xFFC98BB0.toInt()) { draw() },
+            MenuPop.Row("Voice", Glyphs.G.MIC, Retro.AVOCADO) { record() },
+        )
+        val rows = ArrayList<MenuPop.Row>()
+        rows.add(MenuPop.Row(if (note.remindAt > 0) "Change the reminder" else "Remind me", Glyphs.G.BELL) { reminder() })
+        rows.add(MenuPop.Row("Colour", Glyphs.G.PALETTE) { colour() })
+        rows.add(MenuPop.Row("Labels", Glyphs.G.LABEL) { labels() })
+        rows.add(MenuPop.Row(if (note.pinned) "Unpin" else "Pin", if (note.pinned) Glyphs.G.PIN_FILLED else Glyphs.G.PIN) { pin(!note.pinned) })
+        rows.add(MenuPop.Row(if (note.archived) "Unarchive" else "Archive", if (note.archived) Glyphs.G.UNARCHIVE else Glyphs.G.ARCHIVE) { archive(!note.archived) })
+        rows.add(MenuPop.Row("Make a copy", Glyphs.G.COPY) { copyNote() })
+        rows.add(MenuPop.Row("Send", Glyphs.G.SHARE) { share() })
+        rows.add(MenuPop.Row("Move to trash", Glyphs.G.TRASH, Retro.BRICK, holdMs = 600L) { toTrash() })
+        menu = MenuPop(context, anchor, rows, { host.note(it) }, { menu = null }, tiles)
         menu?.open(this)
     }
+
+    private fun openRing(x: Float, y: Float): ThumbRing {
+        lateinit var r: ThumbRing
+        r = ThumbRing(context, "Add", listOf(
+            ThumbRing.Action("List", Glyphs.G.CHECKLIST, Retro.TEAL) { editor.toggleList() },
+            ThumbRing.Action("Photo", Glyphs.G.IMAGE, Retro.ORANGE) { choosePhotos() },
+            ThumbRing.Action("Draw", Glyphs.G.BRUSH, 0xFFC98BB0.toInt()) { draw() },
+            ThumbRing.Action("Voice note", Glyphs.G.MIC, Retro.AVOCADO) { record() },
+            ThumbRing.Action("Remind me", Glyphs.G.BELL, Retro.MUSTARD) { reminder() },
+            ThumbRing.Action("Colour", Glyphs.G.PALETTE, Retro.BRICK) { colour() },
+        )) { if (ring === r) { ring = null; Motion.blurBehind(page, false) } }
+        ring?.close()
+        editor.current()
+        host.hideKeyboard()
+        Buzz.buzz(this, Buzz.Kind.LONG)
+        ring = r
+        addView(r)
+        Motion.blurBehind(page, true)
+        r.openAt(x, y)
+        return r
+    }
+
+    // ---- Photos and GIFs ----
 
     private fun takePhoto() {
         host.takePhoto { f ->
@@ -529,32 +593,118 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     }
 
     private fun choosePhotos() {
-        host.pickPhotos { uris ->
-            if (uris.isEmpty()) return@pickPhotos
-            val got = ArrayList<Attachment>()
-            var left = uris.size
-            for (u in uris) Media.importImage(context, u) { a ->
-                if (a != null) got.add(a)
-                if (--left == 0) addPhotos(got)
-            }
+        host.pickPhotos { uris -> importPhotos(uris) }
+    }
+
+    private fun importPhotos(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val got = ArrayList<Attachment>()
+        var left = uris.size
+        for (u in uris) Media.importImage(context, u) { a ->
+            if (a != null) got.add(a)
+            if (--left == 0) addPhotos(got)
         }
     }
 
+    /** Photos (or GIFs) go on the canvas at the cursor, or a new one there. */
     private fun addPhotos(list: List<Attachment>) {
         if (list.isEmpty()) { host.note("Couldn't read that photo"); return }
+        commit()
         note.attachments.addAll(list)
-        refreshPhotos()
+        val c = editor.canvasHere(reuse = true)
+        for (a in list) Arrange.place(c, a, note)
+        editor.viewOf(c)?.let { v -> v.requestLayout(); v.invalidate(); post { reveal(v) } }
         dirty = true
         saveNow()
+        commit()
+        Buzz.buzz(this, Buzz.Kind.CONFIRM)
+    }
+
+    /** Scrolls so [v] is in view. */
+    private fun reveal(v: View) {
+        val r = android.graphics.Rect(0, 0, v.width, v.height)
+        page.scroll.offsetDescendantRectToMyCoords(v, r)
+        val sv = page.scroll
+        val top = r.top - (80 * d).toInt()
+        val bottom = r.bottom - sv.height + sv.paddingBottom + (40 * d).toInt()
+        if (r.top < sv.scrollY + 60 * d || r.bottom > sv.scrollY + sv.height - sv.paddingBottom) sv.smoothScrollTo(0, maxOf(0, minOf(top, maxOf(bottom, 0))))
+    }
+
+    private fun removePicked() {
+        val c = picked ?: return
+        val p = c.selected ?: return
+        val a = note.attachment(p.id) ?: return
+        val at = c.block.pics.indexOf(p)
+        val fileAt = note.attachments.indexOf(a)
+        commit()
+        c.block.pics.remove(p)
+        note.attachments.remove(a)
+        editor.unpick()
+        c.requestLayout()
+        dirty = true
+        saveNow()
+        commit()
+        host.undo.show("Photo taken out") {
+            note.attachments.add(fileAt.coerceIn(0, note.attachments.size), a)
+            c.block.pics.add(at.coerceIn(0, c.block.pics.size), p)
+            note.tidyPics()
+            c.requestLayout(); c.invalidate()
+            dirty = true
+            saveNow()
+            commit()
+        }
     }
 
     private fun openPhoto(a: Attachment) {
         host.hideKeyboard()
         saveNow()
+        photoOpen = true
         host.push(ImageScreen(host, note, a, readOnly = trash))
     }
 
-    // Voice notes.
+    // ---- Drawing ----
+
+    /** Draws on the canvas whose photo is picked, or on a new canvas at the cursor. */
+    private fun draw() {
+        host.hideKeyboard()
+        val c = picked ?: (editor.viewOf(editor.canvasHere(reuse = false)) as? CanvasView) ?: return
+        editor.unpick()
+        drawingOn = c
+        c.drawing = true
+        pensTo(c)
+        showRow(drawRow)
+        if (formatShown) { formatShown = false; Motion.show(formatRow, false) }
+        post { reveal(c) }
+        Buzz.buzz(this, Buzz.Kind.SOFT)
+    }
+
+    private fun endDraw() {
+        val c = drawingOn ?: return
+        drawingOn = null
+        c.drawing = false
+        if (c.block.isBlank) editor.remove(c.block)
+        showRow(toolsRow)
+        commit()
+    }
+
+    private fun pensTo(c: CanvasView) {
+        c.pen = Ink.PENS[penAt]
+        c.color = Ink.COLORS[inkAt]
+        c.erasing = erasing
+        syncPens()
+    }
+
+    private fun choosePen(i: Int) { penAt = i; erasing = false; drawingOn?.let { pensTo(it) } }
+    private fun chooseEraser() { erasing = !erasing; drawingOn?.let { pensTo(it) } }
+    private fun chooseInk(i: Int) { inkAt = i; erasing = false; drawingOn?.let { pensTo(it) } }
+
+    private fun syncPens() {
+        for ((i, p) in pens.withIndex()) { p.on = if (i < Ink.PENS.size) !erasing && i == penAt else erasing; p.ink = Ink.COLORS[inkAt] }
+        for ((i, p) in dots.withIndex()) p.on = i == inkAt && !erasing
+    }
+
+    // ---- Voice notes ----
+
     private fun record() {
         if (Voice.recording) return
         host.ask(android.Manifest.permission.RECORD_AUDIO) { ok ->
@@ -572,7 +722,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
                 recTime.text = Voice.duration(ms)
                 (recRow.tag as? View)?.alpha = if ((ms / 500) % 2 == 0L) 1f else 0.35f
             }
-            swapRow(toolsRow, recRow)
+            showRow(recRow)
         }
     }
 
@@ -591,12 +741,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             Voice.cancel()
             Buzz.buzz(this, Buzz.Kind.SOFT)
         }
-        swapRow(recRow, toolsRow)
-    }
-
-    private fun swapRow(out: View, inn: View) {
-        out.visibility = View.GONE
-        Motion.show(inn, true)
+        showRow(toolsRow)
     }
 
     private fun removeVoice(a: Attachment) {
@@ -614,6 +759,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         }
     }
 
+    // ---- Reminder, colour, labels and the rest ----
+
     private fun reminder() {
         host.hideKeyboard()
         host.ask(android.Manifest.permission.POST_NOTIFICATIONS) { ok ->
@@ -621,8 +768,6 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             sheet = Sheets.reminder(host, this, note) {
                 Reminders.cancel(context, note)
                 if (note.remindAt > 0) Reminders.schedule(context, note)
-                bellTool.tint = if (note.remindAt > 0) Retro.MUSTARD else null
-                bellTool.invalidate()
                 keepMeta()
             }
         }
@@ -642,19 +787,6 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private fun labels() {
         host.hideKeyboard()
         sheet = Sheets.labels(host, this, listOf(note)) { keepMeta() }
-    }
-
-    private fun more(anchor: View) {
-        host.hideKeyboard()
-        val rows = ArrayList<MenuPop.Row>()
-        rows.add(MenuPop.Row(if (note.pinned) "Unpin" else "Pin", if (note.pinned) Glyphs.G.PIN_FILLED else Glyphs.G.PIN) { pin(!note.pinned) })
-        rows.add(MenuPop.Row("Labels", Glyphs.G.LABEL) { labels() })
-        rows.add(MenuPop.Row(if (note.archived) "Unarchive" else "Archive", if (note.archived) Glyphs.G.UNARCHIVE else Glyphs.G.ARCHIVE) { archive(!note.archived) })
-        rows.add(MenuPop.Row("Make a copy", Glyphs.G.COPY) { copyNote() })
-        rows.add(MenuPop.Row("Send", Glyphs.G.SHARE) { share() })
-        rows.add(MenuPop.Row("Move to trash", Glyphs.G.TRASH, Retro.BRICK, holdMs = 600L) { toTrash() })
-        menu = MenuPop(context, anchor, rows, { host.note(it) }, { menu = null })
-        menu?.open(this)
     }
 
     private fun pin(on: Boolean) {
@@ -681,7 +813,6 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         c.pinned = false
         c.remindAt = 0
         c.repeat = Repeat.NONE
-        if (c.title.isNotBlank()) c.title = c.title
         Store.put(context, c)
         host.pop()
         host.undo.show("Copied") { Store.deleteForever(context, c) }
@@ -692,8 +823,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         val text = note.plain()
         val imgs = note.images.map { Media.shareUri(it) }
         val i = if (imgs.isEmpty()) Intent(Intent.ACTION_SEND).setType("text/plain")
-        else if (imgs.size == 1) Intent(Intent.ACTION_SEND).setType("image/jpeg").putExtra(Intent.EXTRA_STREAM, imgs[0])
-        else Intent(Intent.ACTION_SEND_MULTIPLE).setType("image/jpeg").putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(imgs))
+        else if (imgs.size == 1) Intent(Intent.ACTION_SEND).setType(Media.mime(note.images[0].file)).putExtra(Intent.EXTRA_STREAM, imgs[0])
+        else Intent(Intent.ACTION_SEND_MULTIPLE).setType("image/*").putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(imgs))
         if (text.isNotBlank()) i.putExtra(Intent.EXTRA_TEXT, text)
         if (note.title.isNotBlank()) i.putExtra(Intent.EXTRA_SUBJECT, note.title)
         if (imgs.isNotEmpty()) {
@@ -761,10 +892,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     }
 
     override fun onShown() {
-        if (sheet == null && menu == null) {
-            // Back from a photo, say: the note may have changed there.
-            if (!loading) refreshPhotos()
-        }
+        // Back from a photo: it may have been cropped or taken out there.
+        if (photoOpen) { photoOpen = false; reload() }
         if (opened) return
         opened = true
         val r = from
@@ -788,10 +917,10 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private fun landed() {
         if (!isNew || trash) return
         when (start) {
-            "list" -> checklist?.focusFirst()
             "voice" -> record()
             "photo" -> choosePhotos()
-            else -> host.showKeyboard(bodyField)
+            "draw" -> draw()
+            else -> editor.focusStart()
         }
     }
 
@@ -878,33 +1007,69 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     }
 
     override fun onBack(): Boolean {
+        ring?.let { if (!it.closing) { it.close(); return true } }
         menu?.let { if (!it.closing) { it.close(); return true } }
         sheet?.let { if (it.parent != null) { it.close(); sheet = null; return true } }
         if (Voice.recording) { stopRecording(keep = true); return true }
-        if (formatShown) { bodyField.setSelection(bodyField.selectionEnd); return true }
+        if (drawingOn != null) { endDraw(); return true }
+        if (picked != null) { editor.unpick(); return true }
+        val f = formatting
+        if (formatShown && f != null) { f.setSelection(f.selectionEnd); return true }
         return false
     }
 
     override fun onDetachedFromWindow() {
         removeCallbacks(saver)
+        editor.release()
         super.onDetachedFromWindow()
     }
 
     // For screenshots (debug builds only).
-    /** For screenshots: a few words typed, so undo shows beside Done. */
-    fun demoType() { bodyField.requestFocus(); bodyField.text.append(" Bring a jacket."); commit() }
-
-    fun demoSelect() { bodyField.requestFocus(); bodyField.setSelection(0, minOf(12, bodyField.text.length)) }
+    /** For screenshots: a few words typed, so undo lights up. */
+    fun demoType() {
+        val b = note.blocks.firstOrNull { it.kind == Block.TEXT } ?: return
+        (editor.viewOf(b) as? NoteEdit)?.let { it.requestFocus(); it.text.append(" Bring a jacket.") }
+        commit()
+    }
+    fun demoSelect() {
+        val b = note.blocks.firstOrNull { it.kind == Block.TEXT } ?: return
+        (editor.viewOf(b) as? NoteEdit)?.let { it.requestFocus(); it.setSelection(0, minOf(12, it.text.length)) }
+    }
     fun demoRecord() {
         recLevels.clear()
         for (i in 0 until 120) recLevels.add((0.25f + 0.6f * kotlin.math.abs(kotlin.math.sin(i * 0.37f)) * kotlin.math.abs(kotlin.math.cos(i * 0.11f))))
         recWave.bars = Voice.squash(recLevels, 40)
         recTime.text = "0:14"
-        swapRow(toolsRow, recRow)
+        showRow(recRow)
     }
     fun demoReminder() = reminder()
-    fun demoMore() = more(moreTool)
+    fun demoMore() = options(options)
     fun demoColour() = colour()
+    fun demoRing() {
+        val a = IntArray(2)
+        options.getLocationOnScreen(a)
+        val r = openRing(a[0] + options.width / 2f, a[1] + options.height / 2f)
+        r.postDelayed({ r.demoHover(2) }, 500)
+    }
+    /** For screenshots: the first photo picked, its frame and corners showing. */
+    fun demoPick() {
+        val b = note.blocks.firstOrNull { it.kind == Block.CANVAS && it.pics.isNotEmpty() } ?: return
+        (editor.viewOf(b) as? CanvasView)?.select(b.pics.last())
+    }
+    /** For screenshots: drawing, with a few strokes already down. */
+    fun demoDraw() {
+        draw()
+        val c = drawingOn ?: return
+        val k = c.block
+        fun wave(y: Float, amp: Float, col: Int, pen: Ink.Pen) {
+            val pts = FloatArray(80) { i -> if (i % 2 == 0) 0.08f + (i / 2) * 0.021f else y + amp * kotlin.math.sin((i / 2) * 0.35f) }
+            k.ink.add(Stroke(col, pen.width, pen.kind, pts))
+        }
+        wave(0.16f, 0.04f, Ink.COLORS[0], Ink.PENS[1])
+        wave(0.3f, 0.06f, Ink.COLORS[2], Ink.PENS[2])
+        wave(0.24f, 0.0f, Ink.COLORS[1], Ink.PENS[3])
+        c.requestLayout(); c.invalidate()
+    }
 }
 
 /** Where a view's laid out, after the next layout pass (or now, if it already is). */
@@ -919,257 +1084,3 @@ fun View.whenLaidOut(f: () -> Unit) {
     })
 }
 
-/**
- * A note's photos. Each is wide (the whole width, at its own shape) or small (2 or 3 to a row); the only
- * photo is wide unless you made it small. Hold one and drag it to move it; pinch one out to make it wide,
- * or in to make it small. Everything else slides to make room, on the house springs.
- */
-@SuppressLint("ViewConstructor")
-class PhotoGrid(ctx: Context, private val onTap: (Attachment) -> Unit) : ViewGroup(ctx) {
-    private val d = resources.displayMetrics.density
-    private var list: MutableList<Attachment> = ArrayList()
-    val count get() = list.size
-    /** Moving and resizing are off in the trash. */
-    var editable = true
-    /** The photos in their new order, or one has a new size. */
-    var onChanged: (List<Attachment>) -> Unit = {}
-
-    private val tiles = HashMap<String, PhotoTile>()
-    private val slots = ArrayList<android.graphics.Rect>()
-    private val was = HashMap<View, android.graphics.Rect>()
-    private val runs = HashMap<View, Motion.Runner>()
-    private val gap get() = (6 * d).toInt()
-
-    fun set(l: List<Attachment>) {
-        if (l.map { it.file + it.size } == list.map { it.file + it.size } && childCount == l.size) return
-        list = l.toMutableList()
-        val keep = l.map { it.id }.toSet()
-        for (id in tiles.keys.toList()) if (id !in keep) tiles.remove(id)?.let { removeView(it); was.remove(it) }
-        for ((i, a) in l.withIndex()) {
-            val t = tiles.getOrPut(a.id) {
-                PhotoTile(context, a, 16 * d).also { t ->
-                    Ui.pressable(t, 0.97f)
-                    t.setOnClickListener { onTap(a) }
-                }
-            }
-            if (t.parent == null) addView(t, i) else if (indexOfChild(t) != i) { removeView(t); addView(t, i) }
-        }
-        requestLayout()
-    }
-
-    private fun wide(a: Attachment) = a.size == Attachment.WIDE || (a.size == Attachment.AUTO && list.size == 1)
-
-    /** Where every photo goes in a grid [w] wide; the height it all takes. */
-    private fun place(w: Int): Int {
-        slots.clear()
-        var y = 0
-        var i = 0
-        while (i < list.size) {
-            val a = list[i]
-            if (wide(a)) {
-                val ratio = if (a.w > 0 && a.h > 0) a.h.toFloat() / a.w else 0.75f
-                val h = (w * ratio.coerceIn(0.42f, 1.3f)).toInt()
-                if (slots.isNotEmpty()) y += gap
-                slots.add(android.graphics.Rect(0, y, w, y + h))
-                y += h
-                i++
-                continue
-            }
-            // A run of small ones: 2 to a row (3 when there are 5 or more), and a lone one takes half.
-            var j = i
-            while (j < list.size && !wide(list[j])) j++
-            val run = j - i
-            val n = if (run >= 5) 3 else 2
-            val cw = (w - gap * (n - 1)) / n
-            val ch = (cw * 0.82f).toInt()
-            for (k in 0 until run) {
-                if (k % n == 0 && (slots.isNotEmpty())) y += gap
-                val x = (k % n) * (cw + gap)
-                slots.add(android.graphics.Rect(x, y, x + cw, y + ch))
-                if (k % n == n - 1 || k == run - 1) y += ch
-            }
-            i = j
-        }
-        return y
-    }
-
-    override fun onMeasure(wSpec: Int, hSpec: Int) {
-        val w = MeasureSpec.getSize(wSpec)
-        val h = place(w)
-        for (k in 0 until childCount) {
-            val r = slots.getOrNull(k) ?: continue
-            getChildAt(k).measure(MeasureSpec.makeMeasureSpec(r.width(), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(r.height(), MeasureSpec.EXACTLY))
-        }
-        setMeasuredDimension(w, h)
-    }
-
-    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-        for (k in 0 until childCount) {
-            val v = getChildAt(k)
-            val s = slots.getOrNull(k) ?: continue
-            v.layout(s.left, s.top, s.right, s.bottom)
-            val old = was[v]
-            was[v] = android.graphics.Rect(s)
-            if (v === dragged) { v.translationX = fingerX - grabX - s.left; v.translationY = fingerY - grabY - s.top; continue }
-            if (old == null || old == s || !Motion.on) continue
-            glide(v, old, s)
-        }
-    }
-
-    /** From where it was (and how big) to its new place, so nothing jumps. */
-    private fun glide(v: View, from: android.graphics.Rect, to: android.graphics.Rect) {
-        runs.remove(v)?.cancel()
-        val dx = (from.left - to.left).toFloat()
-        val dy = (from.top - to.top).toFloat()
-        val sx = from.width().toFloat() / to.width().coerceAtLeast(1)
-        val sy = from.height().toFloat() / to.height().coerceAtLeast(1)
-        v.pivotX = 0f; v.pivotY = 0f
-        val s = Motion.follow(0f)
-        s.to(1f)
-        val apply = { k: Float ->
-            v.translationX = dx * (1f - k); v.translationY = dy * (1f - k)
-            v.scaleX = sx + (1f - sx) * k; v.scaleY = sy + (1f - sy) * k
-        }
-        apply(0f)
-        runs[v] = Motion.run(v, s, apply) { runs.remove(v); v.pivotX = v.width / 2f; v.pivotY = v.height / 2f }
-    }
-
-    // ---- Holding to move, pinching to resize ----
-
-    private var dragged: View? = null
-    private var lifted = false
-    private var grabX = 0f
-    private var grabY = 0f
-    private var fingerX = 0f
-    private var fingerY = 0f
-    private var downX = 0f
-    private var downY = 0f
-    private var downOn: View? = null
-    private val slop = android.view.ViewConfiguration.get(ctx).scaledTouchSlop
-    private val lift = Runnable { downOn?.let { startDrag(it) } }
-
-    private var pinched: View? = null
-    private var pinch = 1f
-    private val scaler = android.view.ScaleGestureDetector(ctx, object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
-        override fun onScaleBegin(det: android.view.ScaleGestureDetector): Boolean {
-            if (!editable || dragged != null) return false
-            val v = childAt(det.focusX, det.focusY) ?: return false
-            removeCallbacks(lift)
-            pinched = v
-            pinch = 1f
-            runs.remove(v)?.cancel()
-            v.pivotX = det.focusX - v.left; v.pivotY = det.focusY - v.top
-            parent?.requestDisallowInterceptTouchEvent(true)
-            return true
-        }
-        override fun onScale(det: android.view.ScaleGestureDetector): Boolean {
-            val v = pinched ?: return false
-            pinch *= det.scaleFactor
-            // It follows your fingers a little, with give at the ends.
-            val shown = 1f + (pinch - 1f) * 0.45f
-            v.scaleX = shown.coerceIn(0.82f, 1.25f); v.scaleY = v.scaleX
-            return true
-        }
-        override fun onScaleEnd(det: android.view.ScaleGestureDetector) {
-            val v = pinched ?: return
-            pinched = null
-            val i = indexOfChild(v)
-            val a = list.getOrNull(i)
-            val want = when { pinch > 1.12f -> Attachment.WIDE; pinch < 0.9f -> Attachment.SMALL; else -> -1 }
-            if (a != null && want >= 0 && wide(a) != (want == Attachment.WIDE)) {
-                a.size = want
-                Buzz.buzz(v, Buzz.Kind.CONFIRM)
-                // Its new size grows from where your fingers left it.
-                was[v] = android.graphics.Rect(v.left + ((1 - v.scaleX) * v.pivotX).toInt(), v.top + ((1 - v.scaleY) * v.pivotY).toInt(),
-                    v.left + ((1 - v.scaleX) * v.pivotX + v.width * v.scaleX).toInt(), v.top + ((1 - v.scaleY) * v.pivotY + v.height * v.scaleY).toInt())
-                v.scaleX = 1f; v.scaleY = 1f
-                requestLayout()
-                onChanged(list)
-            } else Motion.squeeze(v, 1f)
-        }
-    })
-
-    private fun childAt(x: Float, y: Float): View? {
-        for (k in 0 until childCount) {
-            val v = getChildAt(k)
-            if (x >= v.left && x < v.right && y >= v.top && y < v.bottom) return v
-        }
-        return null
-    }
-
-    private fun startDrag(v: View) {
-        dragged = v
-        runs.remove(v)?.cancel()
-        grabX = downX - v.left; grabY = downY - v.top
-        fingerX = downX; fingerY = downY
-        v.pivotX = v.width / 2f; v.pivotY = v.height / 2f
-        // Raised above the others (drawn on top by its height), and it grows a touch once it moves.
-        v.elevation = 12 * d
-        lifted = false
-        Buzz.buzz(v, Buzz.Kind.LONG)
-        parent?.requestDisallowInterceptTouchEvent(true)
-    }
-
-    override fun dispatchTouchEvent(e: MotionEvent): Boolean {
-        if (editable) scaler.onTouchEvent(e)
-        return super.dispatchTouchEvent(e)
-    }
-
-    override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
-        when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                downX = e.x; downY = e.y
-                downOn = if (editable && list.size > 1) childAt(e.x, e.y) else null
-                if (downOn != null) postDelayed(lift, Motion.HOLD_MS + 120)
-            }
-            MotionEvent.ACTION_MOVE -> if (dragged == null && kotlin.math.hypot(e.x - downX, e.y - downY) > slop) removeCallbacks(lift)
-            MotionEvent.ACTION_POINTER_DOWN -> removeCallbacks(lift)
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                removeCallbacks(lift)
-                // Held and let go without moving: it just settles back.
-                if (dragged != null) { drop(); return true }
-            }
-        }
-        return dragged != null || pinched != null
-    }
-
-    @SuppressLint("ClickableViewAccessibility")
-    override fun onTouchEvent(e: MotionEvent): Boolean {
-        val v = dragged ?: return pinched != null
-        when (e.actionMasked) {
-            MotionEvent.ACTION_MOVE -> {
-                if (!lifted) { lifted = true; Motion.squeeze(v, 1.06f) }
-                fingerX = e.x; fingerY = e.y
-                v.translationX = fingerX - grabX - v.left
-                v.translationY = fingerY - grabY - v.top
-                // Over another photo's place: it moves into that place, the rest make room.
-                val cx = fingerX - grabX + v.width / 2f
-                val cy = fingerY - grabY + v.height / 2f
-                val to = slots.indices.minByOrNull { k -> val s = slots[k]; kotlin.math.hypot(s.exactCenterX() - cx, s.exactCenterY() - cy) } ?: return true
-                val from = indexOfChild(v)
-                if (to != from && slots[to].contains(cx.toInt(), cy.toInt())) {
-                    val a = list.removeAt(from)
-                    list.add(to, a)
-                    removeView(v); addView(v, to)
-                    Buzz.buzz(v, Buzz.Kind.TICK)
-                    requestLayout()
-                }
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> drop()
-        }
-        return true
-    }
-
-    /** Let go: it settles into its place. */
-    private fun drop() {
-        val v = dragged ?: return
-        dragged = null
-        v.elevation = 0f
-        Motion.squeeze(v, 1f)
-        val x0 = v.translationX; val y0 = v.translationY
-        val s = Motion.follow(0f)
-        s.to(1f)
-        runs[v] = Motion.run(v, s, { k -> v.translationX = x0 * (1f - k); v.translationY = y0 * (1f - k) }) { runs.remove(v) }
-        onChanged(list)
-    }
-}

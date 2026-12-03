@@ -77,6 +77,10 @@ object DebugHooks {
             "wall" -> board(a)
             "wall_look" -> { board(a); a.push(SettingsScreen(a)); a.push(SettingsPageScreen(a, SettingsPage.LOOK)) }
             "typing" -> open(a, "Sunday plan") { it.demoType() }
+            "mixed" -> open(a, "Weekend away")
+            "pick" -> open(a, "Coast walk") { it.demoPick() }
+            "draw" -> open(a, "Weekend away") { it.demoDraw() }
+            "ring_note" -> open(a, "Sunday plan") { it.demoRing() }
             "crop" -> open(a, "Coast walk") { n -> val i = ImageScreen(a, n.note, n.note.images.first(), false); a.push(i); i.postDelayed({ i.demoEdit() }, 900) }
             "pill" -> { val b = board(a); b.postDelayed({ a.undo.show("Archived") {} }, 700) }
             "quick" -> a.push(NoteScreen.fresh(a, "text"))
@@ -101,14 +105,14 @@ object DebugHooks {
         val now = System.currentTimeMillis()
         val h = 3600_000L
         for (l in listOf("Home", "Work", "Ideas", "Travel")) Store.addLabel(l)
-        fun add(n: Note, ago: Long) { n.created = now - ago - h; n.edited = now - ago; Store.put(a, n, touch = false) }
+        fun add(n: Note, ago: Long) { n.tidyPics(); n.created = now - ago - h; n.edited = now - ago; Store.put(a, n, touch = false) }
 
         add(Note(title = "Groceries", isList = true, color = 4, pinned = true, labels = mutableListOf("Home")).apply {
-            items = mutableListOf(Item(text = "Tomatoes"), Item(text = "Sourdough"), Item(text = "Oat milk"), Item(text = "Basil", indent = 1),
-                Item(text = "Coffee beans"), Item(text = "Lemons", checked = true), Item(text = "Eggs", checked = true))
+            blocks = arrayListOf(Block.list(listOf(Item(text = "Tomatoes"), Item(text = "Sourdough"), Item(text = "Oat milk"), Item(text = "Basil", indent = 1),
+                Item(text = "Coffee beans"), Item(text = "Lemons", checked = true), Item(text = "Eggs", checked = true))))
         }, 2 * h)
         add(Note(title = "Sunday plan", color = 2, pinned = true, body = "Farmers market at 9, then the long walk along the river.\n\nCall Mum about the birthday dinner. Book the table for 7 people.").apply {
-            spans = mutableListOf(Span(0, 14, Span.BOLD), Span(77, 92, Span.UNDERLINE))
+            blocks[0].spans = mutableListOf(Span(0, 14, Span.BOLD), Span(77, 92, Span.UNDERLINE))
         }, 5 * h)
         add(Note(title = "Coast walk", labels = mutableListOf("Travel"), body = "Start at the lighthouse, 14 km, bring water.").apply {
             attachments.add(picture(a, 0))
@@ -121,8 +125,21 @@ object DebugHooks {
         add(Note(title = "", body = "The best ideas arrive while walking. Keep a pen."), 70 * h)
         add(Note(title = "Tomato sauce", color = 9, labels = mutableListOf("Home"), body = "Olive oil, 2 cloves garlic, a tin of tomatoes, salt. 25 minutes, low heat. Basil at the end."), 90 * h)
         add(Note(title = "Book list", isList = true, color = 6, labels = mutableListOf("Ideas")).apply {
-            items = mutableListOf(Item(text = "The Overstory"), Item(text = "Piranesi", checked = true), Item(text = "A Psalm for the Wild-Built"))
+            blocks = arrayListOf(Block.list(listOf(Item(text = "The Overstory"), Item(text = "Piranesi", checked = true), Item(text = "A Psalm for the Wild-Built"))))
         }, 120 * h)
+        // Words, a list and more words in one note, and a little drawing.
+        add(Note(title = "Weekend away", color = 5, labels = mutableListOf("Travel")).apply {
+            blocks = arrayListOf(
+                Block.text("Train at 8:40 from platform 3. Pack light."),
+                Block.list(listOf(Item(text = "Boots"), Item(text = "Rain jacket"), Item(text = "Charger", checked = true))),
+                Block.text("Cabin key is under the blue pot."),
+                Block.canvas(0.4f).apply {
+                    val pts = FloatArray(60) { i -> if (i % 2 == 0) 0.1f + (i / 2) * 0.028f else 0.2f + 0.08f * kotlin.math.sin((i / 2) * 0.4f) }
+                    ink.add(Stroke(0xFF5FA8D3.toInt(), Ink.PENS[2].width, Stroke.MARKER, pts))
+                    ink.add(Stroke(Retro.INK, Ink.PENS[1].width, Stroke.PEN, floatArrayOf(0.7f, 0.1f, 0.75f, 0.05f, 0.82f, 0.08f, 0.86f, 0.16f, 0.8f, 0.24f, 0.72f, 0.2f, 0.7f, 0.1f)))
+                },
+            )
+        }, 10 * h)
         add(Note(title = "Q3 review", color = 12, labels = mutableListOf("Work"), body = "Launch went well. Next: fewer meetings, more shipping."), 150 * h)
         add(Note(title = "Wifi at the cabin", archived = true, body = "Network: pine-cabin"), 400 * h)
         add(Note(title = "Old shopping list", trashed = now - 30 * h, body = "Batteries, tape"), 500 * h)

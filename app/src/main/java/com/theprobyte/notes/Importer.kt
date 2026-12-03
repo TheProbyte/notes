@@ -25,13 +25,14 @@ object KeepImport {
         n.title = o.optString("title")
         val list = o.optJSONArray("listContent")
         if (list != null) {
-            n.isList = true
+            val b = Block.list(emptyList())
             for (i in 0 until list.length()) {
                 val j = list.getJSONObject(i)
-                n.items.add(Item(text = j.optString("text"), checked = j.optBoolean("isChecked")))
+                b.items.add(Item(text = j.optString("text"), checked = j.optBoolean("isChecked")))
             }
+            n.blocks = arrayListOf(b)
         } else {
-            n.body = o.optString("textContent")
+            n.blocks = arrayListOf(Block.text(o.optString("textContent")))
         }
         n.color = NoteColor.fromKeep(o.optString("color"))
         n.pinned = o.optBoolean("isPinned")
@@ -44,6 +45,7 @@ object KeepImport {
                 files[path]?.let { n.attachments.add(it) }
             }
         }
+        n.tidyPics()
         // Links Keep found in the note are already in its text; nothing else to bring.
         return if (n.isEmpty) null else n
     }
@@ -100,7 +102,7 @@ object KeepImport {
         return Result(out, skipped)
     }
 
-    private fun fingerprint(n: Note) = "${n.created / 1000}|${n.title}|${n.body.take(200)}|${n.items.joinToString { it.text }.take(200)}"
+    private fun fingerprint(n: Note) = "${n.created / 1000}|${n.title}|${n.text.take(200)}|${n.allItems.joinToString { it.text }.take(200)}"
 
     private fun audioMs(f: File): Long = try {
         val r = android.media.MediaMetadataRetriever()

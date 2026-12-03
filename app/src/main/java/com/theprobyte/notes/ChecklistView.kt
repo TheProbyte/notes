@@ -15,13 +15,22 @@ import android.widget.EditText
 import android.widget.LinearLayout
 
 /**
- * A list note: a row per item with a handle (drag it up or down to move the item, sideways to tuck it
+ * A checklist in a note: a row per item with a handle (drag it up or down to move the item, sideways to tuck it
  * under the one above), a circle to tick, and its words. Enter starts the next item; backspace in an
- * empty one removes it. Ticked items gather below, under "3 ticked", which folds away.
+ * empty one removes it. Ticked items gather below, under "3 ticked", which folds away. Enter in an
+ * empty item ends the list (words follow), and backspace at the start of the first item turns it
+ * back into words: see [Edges].
  */
 @SuppressLint("ViewConstructor")
-class ChecklistView(ctx: Context, private val note: Note, private val host: MainActivity, private val readOnly: Boolean,
-                    private val onChange: () -> Unit) : LinearLayout(ctx) {
+class ChecklistView(ctx: Context, val block: Block, private val host: MainActivity, private val readOnly: Boolean,
+                    private val onChange: () -> Unit, private val edges: Edges? = null) : LinearLayout(ctx) {
+    /** What happens at a list's ends, where it meets the words around it. */
+    interface Edges {
+        /** Enter in an empty item: the list stops there and words go on below. */
+        fun leave(list: ChecklistView, item: Item)
+        /** Backspace at the start of the first item: it becomes a line of words, joined to what's above. */
+        fun backOut(list: ChecklistView, item: Item)
+    }
     private val d = resources.displayMetrics.density
     private val open = Ui.vbox(ctx)
     private val done = Ui.vbox(ctx)
@@ -77,11 +86,11 @@ class ChecklistView(ctx: Context, private val note: Note, private val host: Main
         if (built && Motion.on) for (r in rows.values) { val y = yOf(r); if (!y.isNaN()) was[r] = y }
         building = true
         val below = ticksBelow
-        val openItems = if (below) note.items.filter { !it.checked } else note.items
-        val doneItems = if (below) note.items.filter { it.checked } else emptyList()
+        val openItems = if (below) block.items.filter { !it.checked } else block.items
+        val doneItems = if (below) block.items.filter { it.checked } else emptyList()
         place(open, openItems)
         place(done, doneItems)
-        rows.keys.retainAll(note.items.map { it.id }.toSet())
+        rows.keys.retainAll(block.items.map { it.id }.toSet())
         val n = doneItems.size
         tickedHead.visibility = if (n == 0) View.GONE else View.VISIBLE
         tickedWords.text = "$n ticked"
@@ -149,22 +158,33 @@ class ChecklistView(ctx: Context, private val note: Note, private val host: Main
     }
 
     fun focusFirst() {
-        if (note.items.isEmpty()) note.items.add(Item())
+        if (block.items.isEmpty()) block.items.add(Item())
         build()
-        val first = note.items.firstOrNull { !it.checked } ?: note.items.first()
+        val first = block.items.firstOrNull { !it.checked } ?: block.items.first()
         rows[first.id]?.focus(0)
     }
 
+    /** Puts the cursor in [id]'s item, [at] letters in. */
+    fun focusItem(id: String, at: Int) {
+        rows[id]?.focus(at)
+    }
+
+    /** The item and where in it the cursor is, if it's in this list. */
+    fun cursor(): Pair<String, Int>? {
+        for ((id, r) in rows) if (r.edit.hasFocus()) return id to r.edit.selectionStart
+        return null
+    }
+
     fun focusLast() {
-        val last = note.items.lastOrNull { !it.checked }
+        val last = block.items.lastOrNull { !it.checked }
         if (last == null || last.text.isNotEmpty()) addAtEnd() else rows[last.id]?.focus(last.text.length)
     }
 
     private fun addAtEnd() {
         if (readOnly) return
-        val lastOpen = note.items.indexOfLast { !it.checked }
+        val lastOpen = block.items.indexOfLast { !it.checked }
         val it = Item()
-        note.items.add(lastOpen + 1, it)
+        block.items.add(lastOpen + 1, it)
         build()
         rows[it.id]?.focus(0)
         onChange()
@@ -172,16 +192,18 @@ class ChecklistView(ctx: Context, private val note: Note, private val host: Main
 
     /** Enter: the words after the cursor move to a new item below (an empty item at the end of a run of them stays one). */
     private fun split(item: Item, at: Int) {
-        val i = note.items.indexOf(item)
+        val i = block.items.indexOf(item)
         if (i < 0) return
         val r = rows[item.id] ?: return
         val text = r.edit.text.toString()
         val cut = at.coerceIn(0, text.length)
         // Enter in an empty, tucked-in item: it comes back out instead (as in Keep).
         if (text.isEmpty() && item.indent > 0) { item.indent = 0; r.sync(); onChange(); return }
+        // Enter in an empty item: the list ends here.
+        if (text.isEmpty() && edges != null && !item.checked) { edges.leave(this, item); return }
         item.text = text.substring(0, cut)
         val next = Item(text = text.substring(cut), indent = item.indent)
-        note.items.add(i + 1, next)
+        block.items.add(i + 1, next)
         r.setText(item.text)
         build()
         rows[next.id]?.focus(0)
@@ -190,11 +212,12 @@ class ChecklistView(ctx: Context, private val note: Note, private val host: Main
 
     /** Backspace at the start: joins this item onto the one above (or, empty, simply removes it). */
     private fun joinUp(item: Item) {
-        val i = note.items.indexOf(item)
-        val above = (i - 1 downTo 0).map { note.items[it] }.firstOrNull { it.checked == item.checked || !ticksBelow }
+        val i = block.items.indexOf(item)
+        val above = (i - 1 downTo 0).map { block.items[it] }.firstOrNull { it.checked == item.checked || !ticksBelow }
         if (item.indent > 0 && rows[item.id]?.edit?.text.isNullOrEmpty()) { item.indent = 0; rows[item.id]?.sync(); onChange(); return }
         if (above == null) {
-            if (item.text.isEmpty() && note.items.size > 1) { note.items.remove(item); build(); onChange() }
+            if (edges != null && !item.checked) { item.text = rows[item.id]?.edit?.text?.toString() ?: item.text; edges.backOut(this, item); return }
+            if (item.text.isEmpty() && block.items.size > 1) { block.items.remove(item); build(); onChange() }
             return
         }
         val r = rows[item.id] ?: return
@@ -202,7 +225,7 @@ class ChecklistView(ctx: Context, private val note: Note, private val host: Main
         val ar = rows[above.id] ?: return
         val theirs = ar.edit.text.toString()
         above.text = theirs + mine
-        note.items.remove(item)
+        block.items.remove(item)
         ar.setText(above.text)
         build()
         ar.focus(theirs.length)
@@ -214,9 +237,9 @@ class ChecklistView(ctx: Context, private val note: Note, private val host: Main
         item.checked = on
         // A tucked-in item goes with the one it's under.
         if (item.indent == 0) {
-            val i = note.items.indexOf(item)
+            val i = block.items.indexOf(item)
             var j = i + 1
-            while (j < note.items.size && note.items[j].indent > 0) { note.items[j].checked = on; j++ }
+            while (j < block.items.size && block.items[j].indent > 0) { block.items[j].checked = on; j++ }
         }
         host.hideKeyboard()
         // The tick draws itself and a line runs through the words straight away...
@@ -227,12 +250,12 @@ class ChecklistView(ctx: Context, private val note: Note, private val host: Main
     }
 
     private fun remove(item: Item) {
-        val at = note.items.indexOf(item)
+        val at = block.items.indexOf(item)
         if (at < 0) return
-        note.items.removeAt(at)
+        block.items.removeAt(at)
         build()
         onChange()
-        host.undo.show("Item removed") { note.items.add(at.coerceIn(0, note.items.size), item); build(); onChange() }
+        host.undo.show("Item removed") { block.items.add(at.coerceIn(0, block.items.size), item); build(); onChange() }
     }
 
     // ---- Dragging a row ----
@@ -361,9 +384,9 @@ class ChecklistView(ctx: Context, private val note: Note, private val host: Main
         now.add(slot.coerceIn(0, now.size), r)
         val mine = now.map { it.item }.toHashSet()
         val it = now.iterator()
-        for (i in note.items.indices) if (note.items[i] in mine && it.hasNext()) note.items[i] = it.next().item
+        for (i in block.items.indices) if (block.items[i] in mine && it.hasNext()) block.items[i] = it.next().item
         // The first item can't be tucked under nothing.
-        val first = note.items.firstOrNull()
+        val first = block.items.firstOrNull()
         if (first != null && first.indent > 0) { first.indent = 0; rows[first.id]?.sync() }
         dragging = null
         dragBox = null
@@ -428,12 +451,12 @@ class ChecklistView(ctx: Context, private val note: Note, private val host: Main
             val parts = t.split('\n').map { it.trimEnd('\r') }
             item.text = parts.first()
             setText(item.text)
-            var at = note.items.indexOf(item)
+            var at = block.items.indexOf(item)
             var last = item
             for (p in parts.drop(1)) {
                 if (p.isBlank()) continue
                 last = Item(text = p, indent = item.indent)
-                note.items.add(++at, last)
+                block.items.add(++at, last)
             }
             build()
             rows[last.id]?.focus(last.text.length)

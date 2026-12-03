@@ -42,10 +42,10 @@ object Format {
         else -> HeadStyle(kind)
     }
 
-    /** A note's text with its formatting on, for the board's cards. */
-    fun styled(n: Note): CharSequence {
-        if (n.spans.isEmpty()) return n.body.trim()
-        val s = SpannableStringBuilder(n.body)
+    /** A block's words with their formatting on, for the board's cards. */
+    fun styled(n: Block): CharSequence {
+        if (n.spans.isEmpty()) return n.text.trim()
+        val s = SpannableStringBuilder(n.text)
         for (sp in n.spans) if (sp.end <= s.length && sp.start < sp.end) s.setSpan(span(sp.kind), sp.start, sp.end, Spanned.SPAN_EXCLUSIVE_INCLUSIVE)
         return s
     }
