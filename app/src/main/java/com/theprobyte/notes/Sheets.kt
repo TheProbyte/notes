@@ -1,0 +1,281 @@
+package com.theprobyte.notes
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.view.Gravity
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+
+/** The note's sheets: its colour, its labels, its reminder. Each rises from the bottom over a frosted page. */
+object Sheets {
+
+    private fun show(screen: Screen, s: Sheet): Sheet {
+        screen.addView(s, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
+        s.open()
+        return s
+    }
+
+    // ---- Colour ----
+
+    /** Thirteen swatches of lit glass; the current one ringed. Tapping one is the choice, at once. */
+    fun colour(host: MainActivity, screen: Screen, current: Int, pick: (Int) -> Unit): Sheet {
+        val ctx = host
+        val d = ctx.resources.displayMetrics.density
+        val s = Sheet(ctx)
+        s.body.addView(Ui.title(ctx, "Colour", 24f), Ui.lp(bottom = (6 * d).toInt()))
+        val name = Ui.text(ctx, NoteColor.NAMES[current.coerceIn(0, NoteColor.NAMES.size - 1)], 14f, Fonts.body, Retro.DIM)
+        s.body.addView(name, Ui.lp(bottom = (16 * d).toInt()))
+        val grid = Flow(ctx, (12 * d).toInt(), (12 * d).toInt())
+        val swatches = ArrayList<Swatch>()
+        for (i in NoteColor.ALL.indices) {
+            val sw = Swatch(ctx, NoteColor.ALL[i], i == current)
+            sw.setOnClickListener {
+                Buzz.buzz(it, Buzz.Kind.TICK)
+                for (o in swatches) o.on = o === sw
+                name.text = NoteColor.NAMES[i]
+                pick(i)
+                s.postDelayed({ s.close() }, 220)
+            }
+            Ui.pressable(sw, 0.9f)
+            swatches.add(sw)
+            grid.addView(sw)
+        }
+        s.body.addView(grid, Ui.lp(bottom = (8 * d).toInt()))
+        return show(screen, s)
+    }
+
+    /** A round of glass lit in a note colour (none: clear glass with a slash). */
+    private class Swatch(ctx: Context, private val color: Int, on: Boolean) : View(ctx) {
+        private val d = resources.displayMetrics.density
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        var on = on
+            set(v) { field = v; invalidate() }
+
+        override fun onMeasure(w: Int, h: Int) = setMeasuredDimension((48 * d).toInt(), (48 * d).toInt())
+
+        override fun onDraw(c: Canvas) {
+            val cx = width / 2f
+            val cy = height / 2f
+            val r = 19 * d
+            p.style = Paint.Style.FILL
+            if (color == 0) {
+                p.color = Retro.withAlpha(Retro.INK, 0.06f)
+                c.drawCircle(cx, cy, r, p)
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 1.5f * d
+                p.color = Retro.withAlpha(Retro.INK, 0.4f)
+                c.drawLine(cx - r * 0.55f, cy + r * 0.55f, cx + r * 0.55f, cy - r * 0.55f, p)
+            } else {
+                p.shader = android.graphics.RadialGradient(cx, cy - r * 0.4f, r * 1.4f,
+                    Retro.blend(color, android.graphics.Color.WHITE, 0.18f), Retro.blend(color, Retro.BG, 0.45f), android.graphics.Shader.TileMode.CLAMP)
+                c.drawCircle(cx, cy, r, p)
+                p.shader = null
+            }
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = d
+            p.color = Retro.withAlpha(Retro.INK, 0.16f)
+            c.drawCircle(cx, cy, r, p)
+            if (on) {
+                p.strokeWidth = 2.2f * d
+                p.color = Retro.INK
+                c.drawCircle(cx, cy, r + 3.5f * d, p)
+            }
+        }
+    }
+
+    // ---- Labels ----
+
+    /**
+     * Labels for [notes]: each one a row with a tick (ticked if every note has it); a new one is typed
+     * at the bottom. [done] once something changed, for the notes to be kept.
+     */
+    fun labels(host: MainActivity, screen: Screen, notes: List<Note>, done: () -> Unit): Sheet {
+        val ctx = host
+        val d = ctx.resources.displayMetrics.density
+        val s = Sheet(ctx)
+        s.body.addView(Ui.title(ctx, "Labels", 24f), Ui.lp(bottom = (12 * d).toInt()))
+        val list = Ui.vbox(ctx)
+        val scroll = Ui.scroller(ctx, list)
+        s.body.addView(scroll, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
+
+        fun row(name: String): View {
+            val r = Ui.hbox(ctx)
+            r.gravity = Gravity.CENTER_VERTICAL
+            r.setPadding((4 * d).toInt(), 0, (4 * d).toInt(), 0)
+            val check = CheckCircle(ctx)
+            check.set(notes.all { n -> n.labels.any { it.equals(name, true) } }, animate = false)
+            r.addView(check, LinearLayout.LayoutParams((40 * d).toInt(), (48 * d).toInt()))
+            r.addView(Ui.text(ctx, name, 16f), LinearLayout.LayoutParams(0, Ui.WRAP, 1f).apply { leftMargin = (8 * d).toInt() })
+            Ui.pressable(r, 0.98f)
+            r.setOnClickListener {
+                val on = !check.checked
+                check.set(on, animate = true)
+                Buzz.buzz(it, Buzz.Kind.TICK)
+                for (n in notes) {
+                    n.labels.removeAll { l -> l.equals(name, true) }
+                    if (on) n.labels.add(name)
+                }
+                done()
+            }
+            return r
+        }
+
+        fun fill() {
+            list.removeAllViews()
+            if (Store.labels.isEmpty()) list.addView(Ui.text(ctx, "No labels yet. Make one below", 14f, Fonts.body, Retro.DIM), Ui.lp(bottom = (8 * d).toInt()))
+            for (l in Store.labels) list.addView(row(l), Ui.lp())
+        }
+        fill()
+        // Long lists scroll; the sheet stays below two thirds of the screen.
+        scroll.post {
+            val most = (ctx.resources.displayMetrics.heightPixels * 0.45f).toInt()
+            if (scroll.height > most) scroll.layoutParams = scroll.layoutParams.apply { height = most }
+        }
+
+        val field = Ui.input(ctx, "New label")
+        field.imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE or android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
+        fun add() {
+            val name = field.text.toString().trim()
+            if (name.isEmpty()) return
+            val made = Store.addLabel(name) ?: name
+            for (n in notes) if (n.labels.none { it.equals(made, true) }) n.labels.add(made)
+            field.setText("")
+            fill()
+            done()
+            Buzz.buzz(field, Buzz.Kind.CONFIRM)
+        }
+        field.setOnEditorActionListener { _, _, _ -> add(); true }
+        val addBtn = RoundButton(ctx, Glyphs.G.PLUS, filled = true) { add() }.apply { size = 44 }
+        val pill = Ui.pill(ctx, null, field, addBtn)
+        pill.setPadding((16 * d).toInt(), (4 * d).toInt(), (4 * d).toInt(), (4 * d).toInt())
+        s.body.addView(pill, Ui.lp(top = (12 * d).toInt()))
+        return show(screen, s)
+    }
+
+    // ---- Reminder ----
+
+    /**
+     * When to be reminded: a few quick choices, or any day in the next year and any time (in 5 minute
+     * steps), and how often. [done] once it's set (or removed); the note's own [Note.remindAt] holds it.
+     */
+    fun reminder(host: MainActivity, screen: Screen, note: Note, done: () -> Unit): Sheet {
+        val ctx = host
+        val d = ctx.resources.displayMetrics.density
+        val s = Sheet(ctx)
+        val now = Calendar.getInstance()
+        val start = Calendar.getInstance().apply {
+            if (note.remindAt > 0) timeInMillis = note.remindAt
+            else { add(Calendar.HOUR_OF_DAY, 1); set(Calendar.MINUTE, 0) }
+        }
+        var day = Math.round((midnight(start) - midnight(now)) / 86_400_000.0).toInt().coerceIn(0, 365)
+        var minute = start.get(Calendar.HOUR_OF_DAY) * 60 + start.get(Calendar.MINUTE) / 5 * 5
+        var repeat = note.repeat
+
+        s.body.addView(Ui.title(ctx, "Remind me", 24f), Ui.lp(bottom = (4 * d).toInt()))
+        val when_ = Ui.text(ctx, "", 15f, Fonts.bodyMedium, Retro.MUSTARD)
+        s.body.addView(when_, Ui.lp(bottom = (12 * d).toInt()))
+
+        fun at(): Long = Calendar.getInstance().apply {
+            add(Calendar.DAY_OF_YEAR, day)
+            set(Calendar.HOUR_OF_DAY, minute / 60); set(Calendar.MINUTE, minute % 60); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        lateinit var daySlider: View
+        lateinit var timeSlider: View
+        fun say() {
+            val t = at()
+            when_.text = if (t < System.currentTimeMillis()) "That time has passed" else Reminders.describe(t, repeat)
+            when_.setTextColor(if (t < System.currentTimeMillis()) Retro.BRICK else Retro.MUSTARD)
+        }
+
+        // Quick picks.
+        val quick = Flow(ctx, (8 * d).toInt(), (8 * d).toInt())
+        fun pick(label: String, dd: Int, mm: Int) {
+            val c = Chip(ctx, label, Glyphs.G.CLOCK) {
+                day = dd; minute = mm
+                (daySlider.tag as GlassSlider).set(day)
+                (timeSlider.tag as GlassSlider).set(minute / 5)
+                say()
+            }
+            quick.addView(c)
+        }
+        val hour = now.get(Calendar.HOUR_OF_DAY)
+        if (hour < 17) pick("This evening", 0, 18 * 60)
+        pick("Tomorrow morning", 1, 8 * 60)
+        val toMonday = ((Calendar.MONDAY - now.get(Calendar.DAY_OF_WEEK) + 7) % 7).let { if (it == 0) 7 else it }
+        pick("Next week", toMonday, 8 * 60)
+        s.body.addView(quick, Ui.lp(bottom = (6 * d).toInt()))
+
+        daySlider = slider(ctx, "Day", 0, 365, day, { dayName(it) }) { v -> day = v; say() }
+        s.body.addView(daySlider, Ui.lp())
+        timeSlider = slider(ctx, "Time", 0, 287, minute / 5, { v -> timeName(v * 5) }) { v -> minute = v * 5; say() }
+        s.body.addView(timeSlider, Ui.lp())
+
+        s.body.addView(Ui.label(ctx, "Repeat"), Ui.lp(top = (16 * d).toInt(), bottom = (8 * d).toInt()))
+        s.body.addView(Ui.pills(ctx, Repeat.NAMES, repeat) { i -> repeat = i; say() }, Ui.lp(bottom = (18 * d).toInt()))
+
+        val row = Ui.hbox(ctx)
+        if (note.remindAt > 0) {
+            row.addView(Ui.button(ctx, "Remove", glyph = Glyphs.G.CLOSE) {
+                val was = note.remindAt
+                val wasRepeat = note.repeat
+                note.remindAt = 0
+                note.repeat = Repeat.NONE
+                done()
+                s.close()
+                host.undo.show("Reminder removed") { note.remindAt = was; note.repeat = wasRepeat; done() }
+            }, LinearLayout.LayoutParams(0, (52 * d).toInt(), 1f).apply { rightMargin = (10 * d).toInt() })
+        }
+        row.addView(Ui.button(ctx, "Save", filled = true, glyph = Glyphs.G.BELL) {
+            val t = at()
+            if (t < System.currentTimeMillis() && repeat == Repeat.NONE) { Ui.shake(when_); Buzz.buzz(when_, Buzz.Kind.REJECT); return@button }
+            note.remindAt = if (t < System.currentTimeMillis()) Repeat.next(t, repeat, System.currentTimeMillis()) else t
+            note.repeat = repeat
+            done()
+            s.close()
+        }, LinearLayout.LayoutParams(0, (52 * d).toInt(), 1f))
+        s.body.addView(row, Ui.lp())
+        say()
+        return show(screen, s)
+    }
+
+    /** A captioned slider whose [GlassSlider] is kept in its tag, so quick picks can move it. */
+    private fun slider(ctx: Context, name: String, min: Int, max: Int, current: Int, format: (Int) -> String, onChange: (Int) -> Unit): View {
+        val box = Ui.vbox(ctx)
+        val d = ctx.resources.displayMetrics.density
+        box.setPadding(0, (10 * d).toInt(), 0, 0)
+        val head = Ui.hbox(ctx)
+        head.addView(Ui.label(ctx, name), LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+        val value = Ui.text(ctx, format(current), 13f, Fonts.bodyMedium)
+        head.addView(value)
+        box.addView(head)
+        val sl = GlassSlider(ctx, min, max, current) { v, _ -> value.text = format(v); onChange(v) }
+        box.addView(sl, Ui.lp(h = (36 * d).toInt()))
+        box.tag = sl
+        return box
+    }
+
+    @SuppressLint("SimpleDateFormat")
+    private fun dayName(offset: Int): String = when (offset) {
+        0 -> "Today"
+        1 -> "Tomorrow"
+        else -> SimpleDateFormat("EEE d MMM", Locale.getDefault()).format(Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, offset) }.time)
+    }
+
+    private fun timeName(minutes: Int): String {
+        val h = minutes / 60
+        val m = minutes % 60
+        val h12 = if (h % 12 == 0) 12 else h % 12
+        return "$h12:${m.toString().padStart(2, '0')} ${if (h < 12) "am" else "pm"}"
+    }
+
+    private fun midnight(c: Calendar): Long = (c.clone() as Calendar).apply {
+        set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+}
