@@ -234,4 +234,86 @@ class CoreTest {
         assertEquals("hello there", back.voices[0].transcript)
         assertEquals(900L, back.voices[0].words[1])
     }
+
+    // ---- GIFs: Notes' own reader and writer ----
+
+    @Test fun lzwRoundTrips() {
+        val rnd = java.util.Random(7)
+        for ((minCode, n) in listOf(2 to 10, 2 to 5000, 4 to 1, 8 to 200_000)) {
+            // Runs and noise, so the table fills and starts again more than once.
+            val idx = ByteArray(n) { i -> (if ((i / 50) % 2 == 0) (i / 7) % (1 shl minCode) else rnd.nextInt(1 shl minCode)).toByte() }
+            val packed = Gif.lzwPack(idx, n, minCode)
+            val back = ByteArray(n)
+            assertEquals(n, Gif.lzwUnpack(packed, minCode, back, n))
+            assertTrue(idx.contentEquals(back))
+        }
+    }
+
+    @Test fun gifRoundTripsExactly() {
+        val w = 23; val h = 17
+        val colors = intArrayOf(0xFFE2702F.toInt(), 0xFF3E9E94.toInt(), 0xFF101010.toInt(), 0xFFFFFFFF.toInt())
+        val frames = List(4) { f -> IntArray(w * h) { i -> if ((i % w) == f * 3 || i / w == f) 0 else colors[(i + f) % colors.size] } }
+        val out = java.io.ByteArrayOutputStream()
+        val wr = Gif.Writer(out, w, h)
+        for ((k, f) in frames.withIndex()) wr.add(f, 40 + k * 30)
+        wr.finish()
+        val back = Gif.decode(out.toByteArray())
+        assertEquals(4, back.size)
+        for (k in 0 until 4) {
+            assertEquals(w, back[k].w)
+            assertEquals(h, back[k].h)
+            assertEquals(40 + k * 30, back[k].ms)
+            // See-through pixels stay see-through; the rest keep their exact colours.
+            for (i in 0 until w * h) {
+                val want = frames[k][i]
+                if (want == 0) assertEquals(0, back[k].px[i] ushr 24) else assertEquals(want, back[k].px[i])
+            }
+        }
+        assertEquals(4, Gif.count(out.toByteArray()))
+    }
+
+    @Test fun gifWithManyColoursComesBackClose() {
+        val w = 64; val h = 64
+        val px = IntArray(w * h) { i -> val x = i % w; val y = i / w; (0xFF shl 24) or ((x * 4) shl 16) or ((y * 4) shl 8) or ((x + y) * 2) }
+        for (dither in listOf(false, true)) {
+            val out = java.io.ByteArrayOutputStream()
+            Gif.Writer(out, w, h, dither = dither).apply { add(px, 100); finish() }
+            val back = Gif.decode(out.toByteArray())[0]
+            var err = 0L
+            for (i in px.indices) for (s in intArrayOf(0, 8, 16)) err += kotlin.math.abs(((px[i] shr s) and 0xFF) - ((back.px[i] shr s) and 0xFF))
+            assertTrue("mean error ${err / (px.size * 3.0)} dither $dither", err / (px.size * 3.0) < (if (dither) 12.0 else 6.0))
+        }
+    }
+
+    @Test fun gifTrimKeepsTheSpan() {
+        val w = 30; val h = 10
+        val out = java.io.ByteArrayOutputStream()
+        val wr = Gif.Writer(out, w, h)
+        // Frame k is all one colour, k*20 in red, so each one can be told apart.
+        for (k in 0 until 10) wr.add(IntArray(w * h) { (0xFF shl 24) or ((k * 20) shl 16) }, 100)
+        wr.finish()
+        val trimmed = java.io.ByteArrayOutputStream()
+        assertEquals(w to h, Gif.trim(out.toByteArray(), 3, 6, trimmed))
+        val back = Gif.decode(trimmed.toByteArray())
+        assertEquals(4, back.size)
+        assertEquals(60, (back[0].px[0] shr 16) and 0xFF)
+        assertEquals(120, (back[3].px[0] shr 16) and 0xFF)
+        // Too many frames: every other one is kept, with the time of both.
+        val few = java.io.ByteArrayOutputStream()
+        Gif.trim(out.toByteArray(), 0, 9, few, maxFrames = 5)
+        val b2 = Gif.decode(few.toByteArray())
+        assertEquals(5, b2.size)
+        assertEquals(200, b2[0].ms)
+        // Made smaller to fit.
+        val small = java.io.ByteArrayOutputStream()
+        assertEquals(15 to 5, Gif.trim(out.toByteArray(), 0, 0, small, maxSide = 15))
+    }
+
+    @Test fun gifInterlacedRowsAndScaling() {
+        assertTrue(intArrayOf(0, 8, 4, 2, 6, 1, 3, 5, 7, 9).contentEquals(Gif.rowOrder(10)))
+        assertEquals(480 to 270, Gif.fit(1920, 1080, 480))
+        assertEquals(100 to 50, Gif.fit(100, 50, 480))
+        val half = Gif.scale(IntArray(16) { if (it % 2 == 0) 0xFF000000.toInt() else 0xFFFFFFFF.toInt() }, 4, 4, 2, 2)
+        assertEquals(0x7F, half[0] and 0xFF)
+    }
 }
