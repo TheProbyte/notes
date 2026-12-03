@@ -122,22 +122,26 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private val selected = LinkedHashSet<String>()
     private var builtOnce = false
 
-    // The dock: places (or, while searching, kinds), then the gear on the left, a big + in the middle
-    // and a small search circle on the right, which opens into the search field.
+    // The dock: where you are on the left (tap for places and Settings, hold for the ring), a big + in
+    // the middle and a small search circle on the right, which opens into the search field. The kind
+    // pills float above it only while searching.
     private val placesHolder = FrameLayout(context)
     private var placesSig = ""
-    private var placesRow: HorizontalScrollView? = null
+    private var placesMenu: MenuPop? = null
     private val kindsRow = kindPills()
     private val normalRow = FrameLayout(context)
     private val searchField = Ui.input(context, "Search notes").apply {
         imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_FULLSCREEN
     }
     private val closeSearch = GlyphTap(context, Glyphs.G.CLOSE) { closeSearch() }
-    private val gear = RoundButton(context, Glyphs.G.GEAR) { host.hideKeyboard(); host.push(SettingsScreen(host)) }.apply { size = 50 }
+    // Where you are (all notes, a label, the archive...): tap for the list of places, hold for the ring.
+    private val placeButton = Ui.button(context, "All notes", glyph = Glyphs.G.NOTE) { openPlaces() }.apply {
+        ellipsize = android.text.TextUtils.TruncateAt.END
+    }
     private val plus = RoundButton(context, Glyphs.G.PLUS, filled = true) { newNote("text") }.apply { size = 66 }
     private val searchButton = RoundButton(context, Glyphs.G.SEARCH) { openSearch() }.apply { size = 50 }
     private val searchWell: LinearLayout = Ui.pill(context, null, searchField, closeSearch)
-    private val emptyTrash = HoldPill(context, "Hold to empty the trash", Retro.BRICK, 900L, { host.note(it) }) { emptyTrash() }
+    private val emptyTrash = HoldPill(context, "Hold to empty", Retro.BRICK, 900L, { host.note(it) }) { emptyTrash() }
         .apply { glyph = Glyphs.G.TRASH }
     private val selectRow = Ui.hbox(context)
     private val selectCount = Ui.text(context, "", 22f, Fonts.display).apply { isSingleLine = true; gravity = Gravity.CENTER }
@@ -175,13 +179,19 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         val dock = page.dock
         dock.addView(placesHolder, Ui.lp(bottom = (10 * d).toInt()))
         val mid = Gravity.CENTER_VERTICAL
-        normalRow.addView(gear, FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.START or mid))
+        normalRow.addView(placeButton, FrameLayout.LayoutParams(Ui.WRAP, (52 * d).toInt(), Gravity.START or mid))
         normalRow.addView(plus, FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.CENTER))
         normalRow.addView(emptyTrash, FrameLayout.LayoutParams(Ui.MATCH, (52 * d).toInt(), Gravity.CENTER).apply {
             leftMargin = (62 * d).toInt(); rightMargin = (62 * d).toInt()
         })
+        // In the trash, holding to empty it fills the room between the place button and search.
+        placeButton.addOnLayoutChangeListener { _, _, _, r, _, _, _, _, _ ->
+            val lp = emptyTrash.layoutParams as FrameLayout.LayoutParams
+            val want = r + (8 * d).toInt()
+            if (lp.leftMargin != want) { lp.leftMargin = want; post { emptyTrash.layoutParams = lp } }
+        }
         normalRow.addView(searchButton, FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.END or mid))
-        // The field grows out of the search circle (see searchFrame), over the gear and +.
+        // The field grows out of the search circle (see searchFrame), over the place button and +.
         searchWell.setPadding((16 * d).toInt(), (6 * d).toInt(), (6 * d).toInt(), (6 * d).toInt())
         searchWell.addView(GlyphTap(context, Glyphs.G.SEARCH, Retro.DIM) { host.showKeyboard(searchField) }, 0,
             LinearLayout.LayoutParams((30 * d).toInt(), (40 * d).toInt()))
@@ -198,6 +208,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         emptyTrash.visibility = View.GONE
         // Hold + and the ring blooms around your thumb: a list, a photo, a voice note; slide to one and let go.
         Hold.attach(plus) { x, y -> openNewRing(x, y) }
+        Hold.attach(placeButton) { x, y -> openPlaceRing(x, y) }
+        placesHolder.visibility = View.GONE
 
         // Selecting: what you can do to the chosen notes.
         selectRow.addView(RoundButton(context, Glyphs.G.CLOSE) { clearSelection() }.apply { size = 48 })
@@ -248,22 +260,80 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         return out
     }
 
+    private fun nameOf(f: Filter) = when (f.place) {
+        Filter.Place.ALL -> "All notes"
+        Filter.Place.LABEL -> f.label ?: "Label"
+        Filter.Place.REMINDERS -> "Reminders"
+        Filter.Place.ARCHIVE -> "Archive"
+        Filter.Place.TRASH -> "Trash"
+    }
+
+    private fun glyphOf(f: Filter) = when (f.place) {
+        Filter.Place.ALL -> Glyphs.G.NOTE
+        Filter.Place.LABEL -> Glyphs.G.LABEL
+        Filter.Place.REMINDERS -> Glyphs.G.BELL
+        Filter.Place.ARCHIVE -> Glyphs.G.ARCHIVE
+        Filter.Place.TRASH -> Glyphs.G.TRASH
+    }
+
+    private fun colourOf(f: Filter) = when (f.place) {
+        Filter.Place.ALL -> Retro.MUSTARD
+        Filter.Place.LABEL -> Retro.TEAL
+        Filter.Place.REMINDERS -> Retro.ORANGE
+        Filter.Place.ARCHIVE -> Retro.AVOCADO
+        Filter.Place.TRASH -> Retro.BRICK
+    }
+
+    /** The place button says where you are; changing place, the old name lifts away as the new one rises. */
     private fun buildPlaces() {
-        val list = places()
-        val sig = list.joinToString("|") { it.first } + "@" + filter.key()
-        if (sig == placesSig && placesRow != null) return
+        val sig = filter.key()
+        if (sig == placesSig) return
         placesSig = sig
-        val at = list.indexOfFirst { it.second.key() == filter.key() }.coerceAtLeast(0)
-        val row = Ui.pills(context, list.map { it.first }, at) { i ->
-            val f = list[i].second
-            go(f)
+        // Never wider than the room left of the +.
+        val room = ((resources.displayMetrics.widthPixels - 66 * d) / 2f - 30 * d).toInt()
+        placeButton.maxWidth = room
+        if (placeButton.text.isEmpty() || !isLaidOut) {
+            placeButton.text = nameOf(filter); placeButton.glyph = glyphOf(filter); placeButton.glyphColor = colourOf(filter)
+        } else placeButton.swap(nameOf(filter), glyphOf(filter), colourOf(filter))
+    }
+
+    /** Every place, with how many notes are in each; Settings at the foot. */
+    private fun openPlaces() {
+        if (placesMenu != null) return
+        host.hideKeyboard()
+        val all = Store.all()
+        val rows = places().map { (name, f) ->
+            val n = Search.board(all, f).size
+            MenuPop.Row(if (f.place == Filter.Place.ALL) "All notes" else name, glyphOf(f), colourOf(f),
+                detail = if (n == 0) null else "$n", on = f.key() == filter.key()) { go(f) }
+        } + MenuPop.Row("Settings", Glyphs.G.GEAR, gap = true) { host.push(SettingsScreen(host)) }
+        lateinit var m: MenuPop
+        m = MenuPop(context, placeButton, rows, { host.note(it) }, { if (placesMenu === m) placesMenu = null })
+        placesMenu = m
+        m.open(this)
+    }
+
+    /** Hold the place button: the places bloom around your thumb; slide to one and let go. */
+    private fun openPlaceRing(x: Float, y: Float): ThumbRing {
+        val pick = ArrayList<ThumbRing.Action>()
+        pick.add(ThumbRing.Action("All notes", glyphOf(Filter()), colourOf(Filter())) { go(Filter()) })
+        for (l in Store.labels.take(2)) {
+            val f = Filter(Filter.Place.LABEL, l)
+            pick.add(ThumbRing.Action(l, Glyphs.G.LABEL, Retro.TEAL) { go(f) })
         }
-        val keepScroll = placesRow?.scrollX ?: 0
-        placesRow = row
-        placesHolder.removeAllViews()
-        placesHolder.addView(row, FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
-        row.post { row.scrollTo(keepScroll, 0); (row.getChildAt(0) as? ViewGroup)?.getChildAt(at)?.let { c -> if (c.right > row.width + row.scrollX || c.left < row.scrollX) row.smoothScrollTo((c.left - 40 * d).toInt(), 0) } }
-        if (filter.searching || searchField.hasFocus()) showKinds(true)
+        for (f in listOf(Filter(Filter.Place.REMINDERS), Filter(Filter.Place.ARCHIVE), Filter(Filter.Place.TRASH)))
+            pick.add(ThumbRing.Action(nameOf(f), glyphOf(f), colourOf(f)) { go(f) })
+        lateinit var r: ThumbRing
+        r = ThumbRing(context, "Go to", pick) { ringClosed(r) }
+        ring?.close()
+        placesMenu?.close()
+        host.hideKeyboard()
+        Buzz.buzz(this, Buzz.Kind.LONG)
+        ring = r
+        addView(r)
+        Motion.blurBehind(page, true)
+        r.openAt(x, y)
+        return r
     }
 
     private fun go(f: Filter) {
@@ -302,17 +372,17 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         return hs
     }
 
+    /** The kind pills sit over the dock only while searching. */
     private fun showKinds(on: Boolean) {
-        val want = if (on) kindsRow else placesRow ?: return
-        if (want.parent === placesHolder) return
-        placesHolder.removeAllViews()
-        Ui.detach(want)
-        placesHolder.addView(want, FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
-        want.alpha = 0f
-        want.translationY = 8 * d
+        if (on == (placesHolder.visibility == View.VISIBLE)) return
+        if (kindsRow.parent == null) placesHolder.addView(kindsRow, FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
+        if (!on) { placesHolder.visibility = View.GONE; return }
+        placesHolder.visibility = View.VISIBLE
+        kindsRow.alpha = 0f
+        kindsRow.translationY = 8 * d
         val s = Motion.text(0f)
         s.to(1f)
-        Motion.run(want, s, { k -> want.alpha = k; want.translationY = 8 * d * (1f - k) })
+        Motion.run(kindsRow, s, { k -> kindsRow.alpha = k; kindsRow.translationY = 8 * d * (1f - k) })
     }
 
     // ---- Search: the small circle opens into the field ----
@@ -344,7 +414,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
 
     /**
      * Draws search [searchK] of the way open: the field's glass grows leftward out of the circle, its
-     * words fading in once there's room, while the gear and + sink away under it.
+     * words fading in once there's room, while the place button and + sink away under it.
      */
     private fun searchFrame() {
         val k = searchK.value
@@ -364,11 +434,11 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         for (i in 0 until searchWell.childCount) searchWell.getChildAt(i).alpha = words
         searchButton.alpha = (1f - k * 3f).coerceIn(0f, 1f)
         val rest = (1f - k * 1.6f).coerceIn(0f, 1f)
-        for (v in listOf(gear, plus, emptyTrash)) {
+        for (v in listOf(placeButton, plus, emptyTrash)) {
             v.alpha = rest
             v.translationY = 10 * d * (1f - rest)
         }
-        gear.isEnabled = rest > 0.5f; plus.isEnabled = rest > 0.5f; emptyTrash.isEnabled = rest > 0.5f
+        placeButton.isEnabled = rest > 0.5f; plus.isEnabled = rest > 0.5f; emptyTrash.isEnabled = rest > 0.5f
         searchButton.isEnabled = k < 0.5f
     }
 
@@ -558,9 +628,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         selectRun = Motion.run(showing, selectK, { k ->
             showing.alpha = k.coerceIn(0f, 1f)
             showing.translationY = 12 * d * (1f - k)
-            placesHolder.alpha = if (on) (1f - k).coerceIn(0f, 1f) else k.coerceIn(0f, 1f)
-        }, { selectRun = null; placesHolder.visibility = if (on) View.INVISIBLE else View.VISIBLE })
-        if (!on) placesHolder.visibility = View.VISIBLE
+        }, { selectRun = null })
     }
 
     private fun clearSelection() {
@@ -695,6 +763,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             refresh()
             return true
         }
+        placesMenu?.let { if (!it.closing) { it.close(); return true } }
         if (filter.place != Filter.Place.ALL) { go(Filter()); return true }
         return false
     }
@@ -707,6 +776,13 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         r.postDelayed({ r.demoHover(1) }, 500)
     }
     fun demoSearchOpen() { openSearch() }
+    fun demoPlaces() { openPlaces() }
+    fun demoPlaceRing() {
+        val a = IntArray(2)
+        placeButton.getLocationOnScreen(a)
+        val r = openPlaceRing(a[0] + placeButton.width / 2f, a[1] + placeButton.height / 2f)
+        r.postDelayed({ r.demoHover(2) }, 500)
+    }
     fun demoSelect(count: Int) { for (c in cards.values.take(count)) toggle(c) }
     fun demoSearch(q: String) { openSearch(); searchField.setText(q); searchField.setSelection(q.length); host.hideKeyboard() }
     /** Goes to a place by its key ("trash", "label:Home"); Settings' Trash tile uses it too. */

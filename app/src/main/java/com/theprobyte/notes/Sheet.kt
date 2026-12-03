@@ -677,7 +677,9 @@ class HoldPill(ctx: Context, text: String, private val accent: Int, private val 
  */
 class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private val note: (String) -> Unit,
               private val onClosed: () -> Unit = {}, tiles: List<Row> = emptyList()) : FrameLayout(ctx) {
-    class Row(val label: String, val glyph: Glyphs.G, val color: Int = Retro.INK, val holdMs: Long = 0L, val run: () -> Unit)
+    /** [detail] is said quietly on the right (a count); [on] is where you are now; [gap] draws a rule above it. */
+    class Row(val label: String, val glyph: Glyphs.G, val color: Int = Retro.INK, val holdMs: Long = 0L,
+              val detail: String? = null, val on: Boolean = false, val gap: Boolean = false, val run: () -> Unit)
 
     private val d = resources.displayMetrics.density
     private val card = Ui.vbox(ctx)
@@ -704,16 +706,27 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
                 topMargin = (4 * d).toInt(); bottomMargin = (4 * d).toInt(); leftMargin = (14 * d).toInt(); rightMargin = (14 * d).toInt()
             })
         }
+        // A long list (many labels) scrolls inside the card instead of running off the top.
+        val many = rows.size > 9
+        val into = if (many) Ui.vbox(ctx) else card
         for (r in rows) {
-            if (r.holdMs > 0 && card.childCount > 0) {
+            if ((r.holdMs > 0 || r.gap) && into.childCount > 0) {
                 val rule = View(ctx).apply { setBackgroundColor(Retro.withAlpha(Retro.INK, 0.08f)) }
-                card.addView(rule, LinearLayout.LayoutParams(Ui.MATCH, d.toInt().coerceAtLeast(1)).apply {
+                into.addView(rule, LinearLayout.LayoutParams(Ui.MATCH, d.toInt().coerceAtLeast(1)).apply {
                     topMargin = (4 * d).toInt(); bottomMargin = (4 * d).toInt(); leftMargin = (14 * d).toInt(); rightMargin = (14 * d).toInt()
                 })
             }
             val v = MenuRow(ctx, r, note) { close(); r.run() }
-            card.addView(v, LinearLayout.LayoutParams(Ui.MATCH, ((if (tiles.isEmpty()) 50 else 46) * d).toInt()))
-            lines.add(v)
+            into.addView(v, LinearLayout.LayoutParams(Ui.MATCH, ((if (tiles.isEmpty()) 50 else 46) * d).toInt()))
+            if (!many) lines.add(v)
+        }
+        if (many) {
+            val sv = ScrollView(ctx)
+            sv.isVerticalScrollBarEnabled = false
+            sv.overScrollMode = View.OVER_SCROLL_NEVER
+            sv.addView(into)
+            card.addView(sv, LinearLayout.LayoutParams(Ui.MATCH, (9 * 50 * d).toInt()))
+            lines.add(sv)
         }
         card.alpha = 0f
         addView(card, LayoutParams(((if (tiles.isEmpty()) 232 else 292) * d).toInt(), Ui.WRAP))
@@ -814,8 +827,8 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
         override fun onDraw(c: Canvas) {
             rf.set(0f, 0f, width.toFloat(), height.toFloat())
             val r = 18 * d
-            if (press > 0f) {
-                wash.color = Retro.withAlpha(Retro.INK, 0.07f * press)
+            if (press > 0f || row.on) {
+                wash.color = Retro.withAlpha(if (row.on) row.color else Retro.INK, if (row.on) 0.16f + 0.06f * press else 0.07f * press)
                 c.drawRoundRect(rf, r, r, wash)
             }
             if (k > 0.002f) {
@@ -830,6 +843,12 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
             text.color = if (row.holdMs > 0) Retro.blend(Retro.INK, row.color, 0.35f) else Retro.INK
             val words = if (row.holdMs > 0 && k > 0.02f && !done) "Keep holding" else row.label
             c.drawText(words, 50 * d, cy + 5.5f * d, text)
+            row.detail?.let { t ->
+                val was = text.color
+                text.color = Retro.DIM
+                c.drawText(t, width - 18 * d - text.measureText(t), cy + 5.5f * d, text)
+                text.color = was
+            }
         }
 
         @SuppressLint("ClickableViewAccessibility")
