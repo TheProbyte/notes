@@ -876,19 +876,95 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         }
     }
 
+    // The card, as it looked, carried on the glass while it grows and fading into the page.
+    private val ghost = android.graphics.RenderNode("card")
+    private var ghostW = 0f
+    private var ghostA = 0f
+    private var rimA = 0f
+    private val rim = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.STROKE
+        shader = android.graphics.LinearGradient(0f, 0f, 0f, 1f, intArrayOf(0x66FFFFFF, 0x14FFFFFF, 0x0AFFFFFF), floatArrayOf(0f, 0.35f, 1f), android.graphics.Shader.TileMode.CLAMP)
+    }
+    private val rimM = android.graphics.Matrix()
+    private val tint = android.graphics.Paint()
+
+    /** Remembers how [c] looks, to grow out of (or shrink back into). */
+    private fun keep(c: NoteCard?) {
+        if (c == null || c.width == 0) { ghostW = 0f; return }
+        ghostW = c.width.toFloat()
+        ghost.setPosition(0, 0, c.width, c.height)
+        val rc = ghost.beginRecording()
+        c.draw(rc)
+        ghost.endRecording()
+    }
+
     /** [k] 0 is the card (or the + button), 1 the whole screen. */
     private fun frame(k: Float, r: RectF) {
         val kk = k.coerceIn(-0.05f, 1.05f)
+        val q = kk.coerceIn(0f, 1f)
         full.set(0f, 0f, width.toFloat(), height.toFloat())
         clip.set(r.left + (full.left - r.left) * kk, r.top + (full.top - r.top) * kk, r.right + (full.right - r.right) * kk, r.bottom + (full.bottom - r.bottom) * kk)
-        clipR = 22 * d * (1f - kk).coerceIn(0f, 1f) + 2 * d
+        clipR = 22 * d * (1f - q) + 2 * d
         clipToOutline = kk < 1f
         invalidateOutline()
-        // The page's words come in once there's room for them, rising from where the card was.
-        val a = ((kk - 0.25f) / 0.6f).coerceIn(0f, 1f)
-        page.alpha = a
-        page.translationY = (1f - a) * 24 * d
-        under?.let { Motion.frost(it, k.coerceIn(0f, 1f)) }
+        // The page is the card grown up: it starts the card's width, where the card was, and opens out to the screen.
+        if (width > 0) {
+            val s = (clip.width() / width).coerceAtLeast(0.05f)
+            page.pivotX = 0f; page.pivotY = 0f
+            page.scaleX = s; page.scaleY = s
+            page.translationX = clip.left
+            page.translationY = clip.top
+        }
+        page.alpha = ((kk - 0.06f) / 0.5f).coerceIn(0f, 1f)
+        ghostA = if (ghostW > 0f) (1f - kk / 0.45f).coerceIn(0f, 1f) else 0f
+        rimA = 1f - q
+        // A pane of glass lifting off the board: a shadow while it travels, gone once it fills the screen.
+        translationZ = 16 * d * 4f * q * (1f - q)
+        under?.let {
+            Motion.frost(it, q)
+            // The board steps back as the note comes forward.
+            val sb = 1f - 0.07f * q
+            it.scaleX = sb; it.scaleY = sb
+        }
+        invalidate()
+    }
+
+    /** Puts the page back to plain once it's in place (or the gesture takes over). */
+    private fun settled() {
+        page.scaleX = 1f; page.scaleY = 1f
+        page.translationX = 0f; page.translationY = 0f
+        page.alpha = 1f
+        ghostA = 0f; rimA = 0f
+        translationZ = 0f
+        ghost.discardDisplayList()
+        invalidate()
+    }
+
+    override fun dispatchDraw(c: android.graphics.Canvas) {
+        if (rimA > 0f && !clip.isEmpty) {
+            // A little light caught in the glass while it moves, so it reads apart from the board behind.
+            tint.color = Retro.withAlpha(Retro.INK, 0.05f * rimA)
+            c.drawRoundRect(clip, clipR, clipR, tint)
+        }
+        super.dispatchDraw(c)
+        if (ghostA > 0f && ghostW > 0f && !clip.isEmpty && c.isHardwareAccelerated) {
+            ghost.alpha = ghostA
+            val g = clip.width() / ghostW
+            c.save()
+            c.translate(clip.left, clip.top)
+            c.scale(g, g)
+            c.drawRenderNode(ghost)
+            c.restore()
+        }
+        if (rimA > 0f && !clip.isEmpty) {
+            rim.strokeWidth = 1.2f * d
+            rimM.setScale(1f, clip.height().coerceAtLeast(1f))
+            rimM.postTranslate(0f, clip.top)
+            rim.shader.setLocalMatrix(rimM)
+            rim.alpha = (255 * rimA).toInt()
+            val h = rim.strokeWidth / 2
+            c.drawRoundRect(clip.left + h, clip.top + h, clip.right - h, clip.bottom - h, clipR, clipR, rim)
+        }
     }
 
     override fun onShown() {
@@ -898,6 +974,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         opened = true
         val r = from
         if (r != null) {
+            keep(card)
             card?.alpha = 0f
             page.alpha = 0f
             whenLaidOut {
@@ -906,7 +983,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
                 grow.to(1f)
                 // Drawn once into a layer while it grows, so each frame only moves pictures around.
                 page.setLayerType(LAYER_TYPE_HARDWARE, null)
-                growing = Motion.run(this, grow, { k -> frame(k, r) }, { page.setLayerType(LAYER_TYPE_NONE, null); clip.setEmpty(); clipToOutline = false; landed() })
+                growing = Motion.run(this, grow, { k -> frame(k, r) }, { page.setLayerType(LAYER_TYPE_NONE, null); clip.setEmpty(); clipToOutline = false; settled(); landed() })
             }
         } else post { landed() }
     }
@@ -942,7 +1019,10 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         val fin = { card?.alpha = 1f; board?.cardRect(note.id)?.second?.alpha = 1f; done() }
         board?.whenLaidOut {
             val gone = kept && note.isEmpty
-            val r = if (gone) null else board.cardRect(note.id)?.also { it.second.alpha = 0f }?.first ?: from?.takeIf { !kept }
+            val found = if (gone) null else board.cardRect(note.id)
+            keep(found?.second ?: card.takeIf { !kept })
+            found?.second?.alpha = 0f
+            val r = found?.first ?: from?.takeIf { !kept && !gone }
             if (r == null) {
                 // No card to go back to (archived, trashed, or off screen): it sinks away instead.
                 val s = Motion.leave(0f)
@@ -963,7 +1043,16 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             back.to(0f)
             host.hideKeyboard()
             page.setLayerType(LAYER_TYPE_HARDWARE, null)
-            growing = Motion.run(this, back, { k -> frame(k, r) }, fin)
+            // After a back swipe it's still pulled aside a little: it straightens up on the way down.
+            val s0 = scaleX
+            val x0 = translationX
+            growing = Motion.run(this, back, { k ->
+                val t = 1f - k.coerceIn(0f, 1f)
+                val sc = s0 + (1f - s0) * t
+                scaleX = sc; scaleY = sc
+                translationX = x0 * (1f - t)
+                frame(k, r)
+            }, fin)
         } ?: fin()
     }
 
@@ -978,6 +1067,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     override fun backPull(p: Float, fromLeft: Boolean) {
         growing?.cancel()
         page.setLayerType(LAYER_TYPE_NONE, null)
+        if (rimA > 0f || page.scaleX != 1f) settled()
         val s = 1f - 0.09f * p
         pivotX = width / 2f
         pivotY = height * 0.6f
