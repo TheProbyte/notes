@@ -705,13 +705,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     // ---- Opening notes ----
 
     /** Where [v] is, in this screen's own coordinates. */
-    private fun rectOf(v: View): RectF {
-        val a = IntArray(2)
-        val b = IntArray(2)
-        v.getLocationInWindow(a)
-        getLocationInWindow(b)
-        return RectF((a[0] - b[0]).toFloat(), (a[1] - b[1]).toFloat(), (a[0] - b[0] + v.width).toFloat(), (a[1] - b[1] + v.height).toFloat())
-    }
+    /** Where [v] shows on the board, as drawn (a card pressed small is as small as it looks), not counting the board's own step back. */
+    private fun rectOf(v: View): RectF = Ui.rectIn(v, this)
 
     /** Opens [n]: it grows out of its card if the card is on screen; otherwise it rises. */
     fun open(n: Note) {

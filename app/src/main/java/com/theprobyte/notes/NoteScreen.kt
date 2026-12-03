@@ -901,10 +901,25 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         ghost.endRecording()
     }
 
-    /** [k] 0 is the card (or the + button), 1 the whole screen. */
-    private fun frame(k: Float, r: RectF) {
+    private val seen = RectF()
+    private val boardM = android.graphics.Matrix()
+
+    /**
+     * [k] 0 is the card (or the + button), 1 the whole screen. [rb] is where the card sits on the board;
+     * as the board steps back and forward again the card goes with it, so the pane follows it there
+     * every frame and lands exactly on it.
+     */
+    private fun frame(k: Float, rb: RectF) {
         val kk = k.coerceIn(-0.05f, 1.05f)
         val q = kk.coerceIn(0f, 1f)
+        val b = under
+        if (b != null) {
+            boardAt(q)
+            boardM.set(b.matrix)
+            boardM.mapRect(seen, rb)
+            seen.offset((b.left - left).toFloat(), (b.top - top).toFloat())
+        } else seen.set(rb)
+        val r = seen
         full.set(0f, 0f, width.toFloat(), height.toFloat())
         clip.set(r.left + (full.left - r.left) * kk, r.top + (full.top - r.top) * kk, r.right + (full.right - r.right) * kk, r.bottom + (full.bottom - r.bottom) * kk)
         clipR = 22 * d * (1f - q) + 2 * d
@@ -920,16 +935,19 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         }
         page.alpha = ((kk - 0.06f) / 0.5f).coerceIn(0f, 1f)
         ghostA = if (ghostW > 0f) (1f - kk / 0.45f).coerceIn(0f, 1f) else 0f
-        rimA = 1f - q
+        // The glass's light comes in as it lifts off, so the first frame is the card exactly as it was.
+        rimA = (q / 0.12f).coerceAtMost(1f) * (1f - q)
         // A pane of glass lifting off the board: a shadow while it travels, gone once it fills the screen.
         translationZ = 16 * d * 4f * q * (1f - q)
-        under?.let {
-            Motion.frost(it, q)
-            // The board steps back as the note comes forward.
-            val sb = 1f - 0.07f * q
-            it.scaleX = sb; it.scaleY = sb
-        }
         invalidate()
+    }
+
+    /** The board behind, [q] of the way back: frosted and stepped back as the note comes forward. */
+    private fun boardAt(q: Float) {
+        val b = under ?: return
+        Motion.frost(b, q)
+        val sb = 1f - 0.07f * q.coerceIn(0f, 1f)
+        b.scaleX = sb; b.scaleY = sb
     }
 
     /** Puts the page back to plain once it's in place (or the gesture takes over). */
@@ -984,9 +1002,13 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
                 frame(0f, r)
                 grow.snap(0f)
                 grow.to(1f)
-                // Drawn once into a layer while it grows, so each frame only moves pictures around.
+                // Drawn once into a layer while it grows, so each frame only moves pictures around. The
+                // first frame (laying the note out, filling the layer) is the slow one: it shows the card
+                // just as it was, and the growing starts on the frame after, so it can't jump ahead.
                 page.setLayerType(LAYER_TYPE_HARDWARE, null)
-                growing = Motion.run(this, grow, { k -> frame(k, r) }, { page.setLayerType(LAYER_TYPE_NONE, null); clip.setEmpty(); clipToOutline = false; settled(); landed() })
+                postOnAnimation {
+                    growing = Motion.run(this, grow, { k -> frame(k, r) }, { page.setLayerType(LAYER_TYPE_NONE, null); clip.setEmpty(); clipToOutline = false; settled(); landed() })
+                }
             }
         } else post { landed() }
     }
@@ -1036,7 +1058,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
                 Motion.run(this, s, { k ->
                     alpha = 1f - k
                     translationY = y0 + k * 80 * d
-                    under?.let { Motion.frost(it, 1f - k) }
+                    boardAt(1f - k)
                 }, fin)
                 return@whenLaidOut
             }
@@ -1080,7 +1102,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         clipR = 30 * d * p
         clipToOutline = p > 0f
         invalidateOutline()
-        under?.let { Motion.frost(it, 1f - 0.4f * p) }
+        boardAt(1f - 0.4f * p)
     }
 
     override fun backSettle() {
@@ -1095,7 +1117,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             translationX = x0 * (1f - k)
             clipR = r0 * (1f - k)
             invalidateOutline()
-            under?.let { Motion.frost(it, 0.6f + 0.4f * k) }
+            boardAt(0.6f + 0.4f * k)
         }, { clip.setEmpty(); clipToOutline = false })
     }
 

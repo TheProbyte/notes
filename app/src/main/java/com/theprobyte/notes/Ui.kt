@@ -24,6 +24,26 @@ import kotlin.math.roundToInt
 
 /** Small builders for Notes' views, so every screen reads like a list of what's on it. */
 object Ui {
+    private val walkM = android.graphics.Matrix()
+
+    /**
+     * Where [v] shows inside [ancestor], as drawn: its own scale and every parent's scale and offset on
+     * the way up count (a card pressed small is as small as it looks), but not [ancestor]'s own.
+     */
+    fun rectIn(v: View, ancestor: View): android.graphics.RectF {
+        val r = android.graphics.RectF(0f, 0f, v.width.toFloat(), v.height.toFloat())
+        var x: View = v
+        while (x !== ancestor) {
+            walkM.set(x.matrix)
+            walkM.mapRect(r)
+            r.offset(x.left.toFloat(), x.top.toFloat())
+            val p = x.parent as? View ?: break
+            r.offset(-p.scrollX.toFloat(), -p.scrollY.toFloat())
+            x = p
+        }
+        return r
+    }
+
     const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
     const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 
