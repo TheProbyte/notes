@@ -161,8 +161,8 @@ object Sheets {
     // ---- Reminder ----
 
     /**
-     * When to be reminded: a few quick choices, or any day in the next year and any time (in 5 minute
-     * steps), and how often. [done] once it's set (or removed); the note's own [Note.remindAt] holds it.
+     * When to be reminded: a few quick choices, or a day from the row of the next 2 months, an hour on the
+     * slider and a quarter past, half past or quarter to; and how often. [done] once it's set (or removed); the note's own [Note.remindAt] holds it.
      */
     fun reminder(host: MainActivity, screen: Screen, note: Note, done: () -> Unit): Sheet {
         val ctx = host
@@ -174,7 +174,7 @@ object Sheets {
             else { add(Calendar.HOUR_OF_DAY, 1); set(Calendar.MINUTE, 0) }
         }
         var day = Math.round((midnight(start) - midnight(now)) / 86_400_000.0).toInt().coerceIn(0, 365)
-        var minute = start.get(Calendar.HOUR_OF_DAY) * 60 + start.get(Calendar.MINUTE) / 5 * 5
+        var minute = start.get(Calendar.HOUR_OF_DAY) * 60 + start.get(Calendar.MINUTE)
         var repeat = note.repeat
 
         s.body.addView(Ui.title(ctx, "Remind me", 24f), Ui.lp(bottom = (4 * d).toInt()))
@@ -186,21 +186,37 @@ object Sheets {
             set(Calendar.HOUR_OF_DAY, minute / 60); set(Calendar.MINUTE, minute % 60); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
         }.timeInMillis
 
-        lateinit var daySlider: View
-        lateinit var timeSlider: View
         fun say() {
             val t = at()
             when_.text = if (t < System.currentTimeMillis()) "That time has passed" else Reminders.describe(t, repeat)
             when_.setTextColor(if (t < System.currentTimeMillis()) Retro.BRICK else Retro.MUSTARD)
         }
 
+        // Days: the next 2 months (further, if the reminder is already set further out), one pill each.
+        val days = maxOf(60, day + 1)
+        val dayRow = Ui.pills(ctx, (0 until days).map { dayName(it) }, day) { v -> day = v; say() }
+        // Minutes: on the quarter hours, plus the minute it's set to now if that's in between.
+        val quarters = (listOf(0, 15, 30, 45) + listOf(minute % 60)).distinct().sorted()
+        lateinit var minuteRow: android.widget.HorizontalScrollView
+        lateinit var hourSlider: View
+        fun pillsOf(v: android.widget.HorizontalScrollView) = v.getChildAt(0) as PillRow
+        fun showDay() {
+            pillsOf(dayRow).choose(day)
+            dayRow.post { pillsOf(dayRow).getChildAt(day)?.let { c -> dayRow.smoothScrollTo((c.left - 40 * d).toInt().coerceAtLeast(0), 0) } }
+        }
+        fun showTime() {
+            val sl = hourSlider.tag as GlassSlider
+            sl.set(minute / 60)
+            (sl.tag as android.widget.TextView).text = timeName(minute)
+        }
         // Quick picks.
         val quick = Flow(ctx, (8 * d).toInt(), (8 * d).toInt())
         fun pick(label: String, dd: Int, mm: Int) {
             val c = Chip(ctx, label, Glyphs.G.CLOCK) {
                 day = dd; minute = mm
-                (daySlider.tag as GlassSlider).set(day)
-                (timeSlider.tag as GlassSlider).set(minute / 5)
+                showDay()
+                showTime()
+                pillsOf(minuteRow).choose(quarters.indexOf(minute % 60).coerceAtLeast(0))
                 say()
             }
             quick.addView(c)
@@ -212,10 +228,18 @@ object Sheets {
         pick("Next week", toMonday, 8 * 60)
         s.body.addView(quick, Ui.lp(bottom = (6 * d).toInt()))
 
-        daySlider = slider(ctx, "Day", 0, 365, day, { dayName(it) }) { v -> day = v; say() }
-        s.body.addView(daySlider, Ui.lp())
-        timeSlider = slider(ctx, "Time", 0, 287, minute / 5, { v -> timeName(v * 5) }) { v -> minute = v * 5; say() }
-        s.body.addView(timeSlider, Ui.lp())
+        s.body.addView(Ui.label(ctx, "Day"), Ui.lp(top = (10 * d).toInt(), bottom = (8 * d).toInt()))
+        s.body.addView(dayRow, Ui.lp())
+        dayRow.post { showDay() }
+        hourSlider = slider(ctx, "Time", 0, 23, minute / 60, { h -> timeName(h * 60 + minute % 60) }) { h -> minute = h * 60 + minute % 60; say() }
+        s.body.addView(hourSlider, Ui.lp())
+        minuteRow = Ui.pills(ctx, quarters.map { ":" + it.toString().padStart(2, '0') }, quarters.indexOf(minute % 60)) { i ->
+            minute = minute / 60 * 60 + quarters[i]
+            // The time over the slider follows.
+            showTime()
+            say()
+        }
+        s.body.addView(minuteRow, Ui.lp(top = (4 * d).toInt()))
 
         s.body.addView(Ui.label(ctx, "Repeat"), Ui.lp(top = (16 * d).toInt(), bottom = (8 * d).toInt()))
         s.body.addView(Ui.pills(ctx, Repeat.NAMES, repeat) { i -> repeat = i; say() }, Ui.lp(bottom = (18 * d).toInt()))
@@ -258,6 +282,7 @@ object Sheets {
         val sl = GlassSlider(ctx, min, max, current) { v, _ -> value.text = format(v); onChange(v) }
         box.addView(sl, Ui.lp(h = (36 * d).toInt()))
         box.tag = sl
+        sl.tag = value
         return box
     }
 
