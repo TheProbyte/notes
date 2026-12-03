@@ -236,79 +236,139 @@ class ChecklistView(ctx: Context, private val note: Note, private val host: Main
     }
 
     // ---- Dragging a row ----
+    // The row follows your finger; the others slide aside to make a gap where it would land. Nothing
+    // moves between boxes until you let go (taking a view out mid-drag would end the drag).
 
     private var dragging: Row? = null
+    private var dragBox: LinearLayout? = null
     private var dragY0 = 0f
     private var dragX0 = 0f
     private var indentAt0 = 0
+    private var from = 0
+    private var slot = 0
+    private var scrolled = 0f
+    private var lastRawY = 0f
+    private val gaps = HashMap<Row, Spring>()
+    private val gapRuns = HashMap<Row, Motion.Runner>()
+    private val scroller get() = generateSequence(parent) { it.parent }.firstOrNull { it is android.widget.ScrollView } as? android.widget.ScrollView
 
     private fun startDrag(r: Row, e: MotionEvent) {
-        if (readOnly) return
+        if (readOnly || dragging != null) return
+        val box = r.parent as? LinearLayout ?: return
         host.hideKeyboard()
         dragging = r
+        dragBox = box
         dragY0 = e.rawY
         dragX0 = e.rawX
+        lastRawY = e.rawY
+        scrolled = 0f
         indentAt0 = r.item.indent
+        from = box.indexOfChild(r)
+        slot = from
+        for (s in slides.values) s.cancel()
+        slides.clear()
+        for (i in 0 until box.childCount) (box.getChildAt(i) as? Row)?.let { if (it !== r) it.translationY = 0f }
+        r.translationY = 0f
         r.elevation = 8 * d
-        slides.remove(r)?.cancel()
-        Motion.squeeze(r, 1.02f)
-        r.background = Glass(18 * d, d, Retro.withAlpha(Retro.SHEET, 0.9f), Glass.Depth.FLOAT)
+        Motion.squeeze(r, 1.025f)
+        r.background = Glass(18 * d, d, Retro.withAlpha(Retro.SHEET, 0.92f), Glass.Depth.FLOAT)
         Buzz.buzz(r, Buzz.Kind.LONG)
         parent?.requestDisallowInterceptTouchEvent(true)
+        postOnAnimation(edgeScroll)
     }
 
     private fun dragMove(e: MotionEvent) {
         val r = dragging ?: return
-        val box = r.parent as? LinearLayout ?: return
-        r.translationY = e.rawY - dragY0
+        lastRawY = e.rawY
+        follow(r)
         // Sideways: tuck under the item above, or bring back out.
         val dx = e.rawX - dragX0
         val want = when { dx > 36 * d -> 1; dx < -36 * d -> 0; else -> indentAt0 }
-        val idx = box.indexOfChild(r)
-        if (want != r.item.indent && !(want == 1 && idx == 0)) { r.item.indent = want; r.sync(); Buzz.buzz(r, Buzz.Kind.TICK) }
-        // Past the middle of a neighbour: they swap places.
-        val mid = r.top + r.translationY + r.height / 2f
-        val up = if (idx > 0) box.getChildAt(idx - 1) else null
-        val down = if (idx < box.childCount - 1) box.getChildAt(idx + 1) else null
-        if (up != null && mid < up.top + up.height / 2f) swap(box, r, up as Row, -1)
-        else if (down != null && mid > down.top + down.height / 2f) swap(box, r, down as Row, 1)
+        if (want != r.item.indent && !(want == 1 && slot == 0)) { r.item.indent = want; r.sync(); Buzz.buzz(r, Buzz.Kind.TICK) }
     }
 
-    private fun swap(box: LinearLayout, r: Row, other: Row, dir: Int) {
-        val a = note.items.indexOf(r.item)
-        val b = note.items.indexOf(other.item)
-        if (a < 0 || b < 0) return
-        note.items[a] = other.item
-        note.items[b] = r.item
-        val shift = other.height * dir
-        val oldTop = r.top
-        box.removeView(r)
-        box.addView(r, box.indexOfChild(other) + (if (dir > 0) 1 else 0), Ui.lp())
-        // Keep the dragged row under the finger as it changes slots; the other one slides out of the way.
-        dragY0 += shift
-        r.translationY -= shift.toFloat()
-        other.translationY = -shift.toFloat()
-        slides.remove(other)?.cancel()
-        val from = other.translationY
-        val s = Motion.follow(0f)
-        s.to(1f)
-        slides[other] = Motion.run(other, s, { k -> other.translationY = from * (1f - k) }, { slides.remove(other) })
-        if (oldTop != r.top) Buzz.buzz(r, Buzz.Kind.TICK)
+    /** Puts the row under the finger and works out where it would land. */
+    private fun follow(r: Row) {
+        val box = dragBox ?: return
+        r.translationY = lastRawY - dragY0 + scrolled
+        val mid = r.top + r.translationY + r.height / 2f
+        // Its new place: after every other row whose middle is above its middle.
+        var to = 0
+        for (i in 0 until box.childCount) {
+            val o = box.getChildAt(i)
+            if (o === r) continue
+            if (o.top + o.height / 2f < mid) to++
+        }
+        if (to == slot) return
+        slot = to
+        Buzz.buzz(r, Buzz.Kind.TICK)
+        val h = r.height.toFloat()
+        for (i in 0 until box.childCount) {
+            val o = box.getChildAt(i) as? Row ?: continue
+            if (o === r) continue
+            val want = when {
+                from < slot && i in (from + 1)..slot -> -h
+                from > slot && i in slot until from -> h
+                else -> 0f
+            }
+            val s = gaps.getOrPut(o) { Motion.follow(o.translationY) }
+            if (s.target == want) continue
+            s.to(want)
+            gapRuns.remove(o)?.cancel()
+            gapRuns[o] = Motion.run(o, s, { v -> o.translationY = v }, { gapRuns.remove(o) })
+        }
+    }
+
+    /** Held near the top or bottom of what you can see, the page scrolls along. */
+    private val edgeScroll = object : Runnable {
+        override fun run() {
+            val r = dragging ?: return
+            val sv = scroller
+            if (sv != null) {
+                val at = IntArray(2)
+                sv.getLocationOnScreen(at)
+                val top = at[1] + 90 * d
+                val bottom = at[1] + sv.height - sv.paddingBottom - 40 * d
+                val speed = when {
+                    lastRawY < top -> -((top - lastRawY) / (90 * d)).coerceAtMost(1f)
+                    lastRawY > bottom -> ((lastRawY - bottom) / (90 * d)).coerceAtMost(1f)
+                    else -> 0f
+                }
+                if (speed != 0f) {
+                    val y0 = sv.scrollY
+                    sv.scrollBy(0, (speed * 18 * d).toInt())
+                    val moved = sv.scrollY - y0
+                    if (moved != 0) { scrolled += moved; follow(r) }
+                }
+            }
+            postOnAnimation(this)
+        }
     }
 
     private fun endDrag() {
         val r = dragging ?: return
-        dragging = null
+        val box = dragBox ?: return
+        removeCallbacks(edgeScroll)
+        for (g in gapRuns.values) g.cancel()
+        gapRuns.clear()
+        gaps.clear()
         r.elevation = 0f
         r.background = null
         Motion.squeeze(r, 1f)
-        val from = r.translationY
-        val s = Motion.settle(0f)
-        s.to(1f)
-        slides[r] = Motion.run(r, s, { k -> r.translationY = from * (1f - k) }, { slides.remove(r) })
+        // The rows of this box in their new order; the note's items take it, in the places they had.
+        val now = (0 until box.childCount).mapNotNull { box.getChildAt(it) as? Row }.toMutableList()
+        now.remove(r)
+        now.add(slot.coerceIn(0, now.size), r)
+        val mine = now.map { it.item }.toHashSet()
+        val it = now.iterator()
+        for (i in note.items.indices) if (note.items[i] in mine && it.hasNext()) note.items[i] = it.next().item
         // The first item can't be tucked under nothing.
         val first = note.items.firstOrNull()
         if (first != null && first.indent > 0) { first.indent = 0; rows[first.id]?.sync() }
+        dragging = null
+        dragBox = null
+        // Everything slides from where it shows now to its new place.
+        build()
         onChange()
     }
 
@@ -327,7 +387,7 @@ class ChecklistView(ctx: Context, private val note: Note, private val host: Main
         init {
             orientation = HORIZONTAL
             gravity = Gravity.TOP
-            addView(handle, LayoutParams((22 * d).toInt(), (40 * d).toInt()))
+            addView(handle, LayoutParams((30 * d).toInt(), (40 * d).toInt()))
             addView(check, LayoutParams((36 * d).toInt(), (40 * d).toInt()))
             noteField(edit, "", 16.5f, multiline = false)
             edit.setPadding(0, (9 * d).toInt(), 0, (9 * d).toInt())
@@ -431,7 +491,7 @@ class ChecklistView(ctx: Context, private val note: Note, private val host: Main
             host.showKeyboard(edit)
         }
 
-        /** Six dots: hold and drag. */
+        /** Six dots: press and drag. */
         inner class Handle : View(context) {
             private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Retro.withAlpha(Retro.INK, 0.3f) }
             override fun onDraw(c: Canvas) {
