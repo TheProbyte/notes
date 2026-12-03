@@ -1,0 +1,79 @@
+package com.theprobyte.notes
+
+import android.content.Context
+import android.content.SharedPreferences
+
+/** Notes' settings: how it looks and feels, where backups go, how it updates. No notes live here. */
+class Prefs(ctx: Context) {
+    private val sp: SharedPreferences = ctx.getSharedPreferences("notes_settings", Context.MODE_PRIVATE)
+
+    private fun int(k: String, d: Int) = sp.getInt(k, d)
+    private fun bool(k: String, d: Boolean) = sp.getBoolean(k, d)
+    private fun long(k: String, d: Long) = sp.getLong(k, d)
+    private fun put(k: String, v: Int) = sp.edit().putInt(k, v).apply()
+    private fun put(k: String, v: Boolean) = sp.edit().putBoolean(k, v).apply()
+    private fun put(k: String, v: Long) = sp.edit().putLong(k, v).apply()
+
+    /** 0 = off, 1 = one buzz, 2 = stronger. */
+    var haptics: Int
+        get() = int("haptics", 1)
+        set(v) = put("haptics", v)
+
+    /** Pure black behind everything instead of Bloom's warm near-black. */
+    var pureBlack: Boolean
+        get() = bool("pureBlack", false)
+        set(v) = put("pureBlack", v)
+
+    /** The titles' font: one of [Fonts.NAMES]. */
+    var appFont: Int
+        get() = int("appFont", 0)
+        set(v) = put("appFont", v)
+
+    /** Colours from a photo you picked (Settings › Look), instead of Bloom's. */
+    var wallColors: Boolean
+        get() = bool("wallColors", false)
+        set(v) = put("wallColors", v)
+
+    var wallPhotoColors: IntArray?
+        get() = sp.getString("wallPhoto", null)?.split(',')?.mapNotNull { it.toLongOrNull(16)?.toInt() }
+            ?.takeIf { it.size >= 4 }?.toIntArray()
+        set(v) = sp.edit().putString("wallPhoto", v?.joinToString(",") { Integer.toHexString(it) }).apply()
+
+    /** Things scroll under a frosted dock (on), or a plain one (off, a little lighter to draw). */
+    var frostedDock: Boolean
+        get() = bool("frostedDock", true)
+        set(v) = put("frostedDock", v)
+
+    /** The board in 2 columns of cards, or 1 (a list). */
+    var columns: Int
+        get() = int("columns", 2)
+        set(v) = put("columns", v)
+
+    /** Ticked items move to the bottom of a list (as in Keep). */
+    var tickedToBottom: Boolean
+        get() = bool("tickedToBottom", true)
+        set(v) = put("tickedToBottom", v)
+
+    /** The folder backups go to (a tree Uri from the system picker), or null for none. */
+    var backupFolder: String?
+        get() = sp.getString("backupFolder", null)
+        set(v) = sp.edit().putString("backupFolder", v).apply()
+
+    var lastBackup: Long
+        get() = long("lastBackup", 0L)
+        set(v) = put("lastBackup", v)
+
+    /** Looks for a newer build on its own every few hours (only when Notes is open). */
+    var autoCheckUpdates: Boolean
+        get() = bool("autoUpdates", true)
+        set(v) = put("autoUpdates", v)
+
+    var lastUpdateCheck: Long
+        get() = long("lastUpdateCheck", 0L)
+        set(v) = put("lastUpdateCheck", v)
+
+    /** The filter the board was last left on ("" = all notes). */
+    var boardFilter: String
+        get() = sp.getString("boardFilter", "") ?: ""
+        set(v) = sp.edit().putString("boardFilter", v).apply()
+}
