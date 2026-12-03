@@ -122,22 +122,34 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private val selected = LinkedHashSet<String>()
     private var builtOnce = false
 
-    // The dock: places (or, while searching, kinds), then gear, search and new.
+    // The dock: places (or, while searching, kinds), then the gear on the left, a big + in the middle
+    // and a small search circle on the right, which opens into the search field.
     private val placesHolder = FrameLayout(context)
     private var placesSig = ""
     private var placesRow: HorizontalScrollView? = null
     private val kindsRow = kindPills()
-    private val normalRow = Ui.hbox(context)
+    private val normalRow = FrameLayout(context)
     private val searchField = Ui.input(context, "Search notes").apply {
         imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_FULLSCREEN
     }
-    private val clearSearch = GlyphTap(context, Glyphs.G.CLOSE) { searchField.setText(""); host.hideKeyboard() }
-    private val plus = RoundButton(context, Glyphs.G.PLUS, filled = true) { newNote("text") }
+    private val closeSearch = GlyphTap(context, Glyphs.G.CLOSE) { closeSearch() }
+    private val gear = RoundButton(context, Glyphs.G.GEAR) { host.hideKeyboard(); host.push(SettingsScreen(host)) }.apply { size = 50 }
+    private val plus = RoundButton(context, Glyphs.G.PLUS, filled = true) { newNote("text") }.apply { size = 66 }
+    private val searchButton = RoundButton(context, Glyphs.G.SEARCH) { openSearch() }.apply { size = 50 }
+    private val searchWell: LinearLayout = Ui.pill(context, null, searchField, closeSearch)
     private val emptyTrash = HoldPill(context, "Hold to empty the trash", Retro.BRICK, 900L, { host.note(it) }) { emptyTrash() }
         .apply { glyph = Glyphs.G.TRASH }
     private val selectRow = Ui.hbox(context)
     private val selectCount = Ui.text(context, "", 22f, Fonts.display).apply { isSingleLine = true; gravity = Gravity.CENTER }
-    private var searchWell: View? = null
+    // How open search is: 0 is the small circle, 1 the whole field.
+    private val searchK = Motion.sheet(0f)
+    private var searchRun: Motion.Runner? = null
+    private var searchOpen = false
+    private val revealRect = android.graphics.Rect()
+    // The dock swapping between its usual buttons and the tools for what's selected.
+    private val selectK = Motion.sheet(0f)
+    private var selectRun: Motion.Runner? = null
+    private var ring: ThumbRing? = null
     // Covered by a note, the board waits (it would only be blurred); it catches up when it's back on top.
     private var stale = false
     private val listen: () -> Unit = { if (host.top() === this) refreshSoon() else stale = true }
@@ -162,29 +174,30 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         // Dock.
         val dock = page.dock
         dock.addView(placesHolder, Ui.lp(bottom = (10 * d).toInt()))
-        normalRow.addView(RoundButton(context, Glyphs.G.GEAR) { host.push(SettingsScreen(host)) }.apply { size = 52 })
-        val well = Ui.pill(context, null, searchField, clearSearch)
-        searchWell = well
-        well.setPadding((16 * d).toInt(), (6 * d).toInt(), (6 * d).toInt(), (6 * d).toInt())
-        val lead = GlyphTap(context, Glyphs.G.SEARCH, Retro.DIM) { host.showKeyboard(searchField) }
-        well.addView(lead, 0, LinearLayout.LayoutParams((30 * d).toInt(), (40 * d).toInt()))
-        normalRow.addView(well, LinearLayout.LayoutParams(0, (52 * d).toInt(), 1f).apply { leftMargin = (8 * d).toInt(); rightMargin = (8 * d).toInt() })
-        normalRow.addView(plus)
-        normalRow.addView(emptyTrash, LinearLayout.LayoutParams(Ui.WRAP, (52 * d).toInt()))
-        dock.addView(normalRow, Ui.lp())
-        clearSearch.visibility = View.GONE
-        emptyTrash.visibility = View.GONE
-        // Hold + for a list, a photo or a voice note.
-        plus.setOnLongClickListener { v ->
-            Buzz.buzz(v, Buzz.Kind.LONG)
-            MenuPop(context, v, listOf(
-                MenuPop.Row("New list", Glyphs.G.CHECKLIST) { newNote("list") },
-                MenuPop.Row("Photo note", Glyphs.G.IMAGE) { newNote("photo") },
-                MenuPop.Row("Voice note", Glyphs.G.MIC) { newNote("voice") },
-                MenuPop.Row("New note", Glyphs.G.TEXT) { newNote("text") },
-            ), { host.note(it) }).open(this)
-            true
+        val mid = Gravity.CENTER_VERTICAL
+        normalRow.addView(gear, FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.START or mid))
+        normalRow.addView(plus, FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.CENTER))
+        normalRow.addView(emptyTrash, FrameLayout.LayoutParams(Ui.MATCH, (52 * d).toInt(), Gravity.CENTER).apply {
+            leftMargin = (62 * d).toInt(); rightMargin = (62 * d).toInt()
+        })
+        normalRow.addView(searchButton, FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.END or mid))
+        // The field grows out of the search circle (see searchFrame), over the gear and +.
+        searchWell.setPadding((16 * d).toInt(), (6 * d).toInt(), (6 * d).toInt(), (6 * d).toInt())
+        searchWell.addView(GlyphTap(context, Glyphs.G.SEARCH, Retro.DIM) { host.showKeyboard(searchField) }, 0,
+            LinearLayout.LayoutParams((30 * d).toInt(), (40 * d).toInt()))
+        searchWell.clipToOutline = true
+        searchWell.outlineProvider = object : android.view.ViewOutlineProvider() {
+            override fun getOutline(v: View, o: android.graphics.Outline) {
+                o.setRoundRect(revealRect, revealRect.height() / 2f)
+            }
         }
+        normalRow.addView(searchWell, FrameLayout.LayoutParams(Ui.MATCH, (54 * d).toInt(), mid))
+        searchWell.visibility = View.INVISIBLE
+        normalRow.minimumHeight = (66 * d).toInt()
+        dock.addView(normalRow, Ui.lp())
+        emptyTrash.visibility = View.GONE
+        // Hold + and the ring blooms around your thumb: a list, a photo, a voice note; slide to one and let go.
+        Hold.attach(plus) { x, y -> openNewRing(x, y) }
 
         // Selecting: what you can do to the chosen notes.
         selectRow.addView(RoundButton(context, Glyphs.G.CLOSE) { clearSelection() }.apply { size = 48 })
@@ -192,17 +205,17 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         selectRow.addView(selectCount, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
         dock.addView(selectRow, Ui.lp())
         selectRow.visibility = View.GONE
+        searchWell.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> searchFrame() }
 
         searchField.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun afterTextChanged(s: Editable?) {
-                clearSearch.visibility = if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
                 filter = filter.copy(query = s?.toString().orEmpty())
                 refresh()
             }
         })
-        searchField.setOnFocusChangeListener { _, has -> showKinds(has || filter.searching) }
+        searchField.setOnFocusChangeListener { _, has -> if (has && !searchOpen) openSearch(); showKinds(has || filter.searching) }
         searchField.setOnEditorActionListener { _, _, _ -> host.hideKeyboard(); true }
 
         Store.whenLoaded {
@@ -296,7 +309,93 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         Ui.detach(want)
         placesHolder.addView(want, FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
         want.alpha = 0f
-        want.animate().alpha(1f).setDuration(160).setStartDelay(0).start()
+        want.translationY = 8 * d
+        val s = Motion.text(0f)
+        s.to(1f)
+        Motion.run(want, s, { k -> want.alpha = k; want.translationY = 8 * d * (1f - k) })
+    }
+
+    // ---- Search: the small circle opens into the field ----
+
+    private fun openSearch() {
+        if (selecting) return
+        searchOpen = true
+        animateSearch(1f)
+        searchWell.visibility = View.VISIBLE
+        host.showKeyboard(searchField)
+        showKinds(true)
+    }
+
+    /** Closes search: what you typed goes, the field draws back into its circle and the places come back. */
+    private fun closeSearch() {
+        searchOpen = false
+        host.hideKeyboard()
+        if (searchField.text.isNotEmpty()) searchField.setText("")
+        if (filter.kinds.isNotEmpty()) { filter = filter.copy(kinds = emptySet()); placesSig = ""; refresh() }
+        showKinds(false)
+        animateSearch(0f)
+    }
+
+    private fun animateSearch(to: Float) {
+        searchRun?.cancel()
+        searchK.to(to)
+        searchRun = Motion.run(this, searchK, { searchFrame() }, { searchRun = null; searchFrame() })
+    }
+
+    /**
+     * Draws search [searchK] of the way open: the field's glass grows leftward out of the circle, its
+     * words fading in once there's room, while the gear and + sink away under it.
+     */
+    private fun searchFrame() {
+        val k = searchK.value
+        val w = searchWell.width
+        val h = searchWell.height
+        if (w == 0) return
+        val open = k.coerceIn(0f, 1.05f)
+        val c = searchButton.width.toFloat()
+        val inset = ((h - c) / 2f * (1f - open.coerceIn(0f, 1f))).toInt()
+        val left = (w - c - (w - c) * open).toInt().coerceIn(0, w)
+        revealRect.set(left, inset, w, h - inset)
+        searchWell.invalidateOutline()
+        val shown = k > 0.003f || searchOpen
+        searchWell.visibility = if (shown) View.VISIBLE else View.INVISIBLE
+        searchWell.alpha = (k * 4f).coerceIn(0f, 1f)
+        val words = ((k - 0.45f) / 0.55f).coerceIn(0f, 1f)
+        for (i in 0 until searchWell.childCount) searchWell.getChildAt(i).alpha = words
+        searchButton.alpha = (1f - k * 3f).coerceIn(0f, 1f)
+        val rest = (1f - k * 1.6f).coerceIn(0f, 1f)
+        for (v in listOf(gear, plus, emptyTrash)) {
+            v.alpha = rest
+            v.translationY = 10 * d * (1f - rest)
+        }
+        gear.isEnabled = rest > 0.5f; plus.isEnabled = rest > 0.5f; emptyTrash.isEnabled = rest > 0.5f
+        searchButton.isEnabled = k < 0.5f
+    }
+
+    // ---- The ring around your thumb (hold +) ----
+
+    private fun openNewRing(x: Float, y: Float): ThumbRing {
+        lateinit var r: ThumbRing
+        r = ThumbRing(context, "New", listOf(
+            ThumbRing.Action("Note", Glyphs.G.TEXT) { newNote("text") },
+            ThumbRing.Action("List", Glyphs.G.CHECKLIST, Retro.TEAL) { newNote("list") },
+            ThumbRing.Action("Photo", Glyphs.G.IMAGE, Retro.ORANGE) { newNote("photo") },
+            ThumbRing.Action("Voice note", Glyphs.G.MIC, Retro.AVOCADO) { newNote("voice") },
+        )) { ringClosed(r) }
+        ring?.close()
+        host.hideKeyboard()
+        Buzz.buzz(this, Buzz.Kind.LONG)
+        ring = r
+        addView(r)
+        Motion.blurBehind(page, true)
+        r.openAt(x, y)
+        return r
+    }
+
+    private fun ringClosed(r: ThumbRing) {
+        if (ring !== r) return
+        ring = null
+        Motion.blurBehind(page, false)
     }
 
     // ---- Filling the board ----
@@ -352,12 +451,10 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             filter.place == Filter.Place.LABEL -> "Nothing labelled ${filter.label} yet"
             else -> "No notes yet. Tap + to write one, or hold it for a list, a photo or a voice note"
         }
+        // In the trash, holding to empty it takes the +'s place in the middle.
         val trash = filter.place == Filter.Place.TRASH
         plus.visibility = if (trash) View.GONE else View.VISIBLE
         emptyTrash.visibility = if (trash && count > 0) View.VISIBLE else View.GONE
-        // In the trash, Empty takes the search field's place (there's little to search there).
-        searchWell?.visibility = if (emptyTrash.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-        emptyTrash.layoutParams = (emptyTrash.layoutParams as LinearLayout.LayoutParams).apply { width = 0; weight = 1f; leftMargin = (8 * d).toInt() }
         syncSelection()
         if (!builtOnce) {
             builtOnce = true
@@ -449,13 +546,20 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             }
         }
         if (on == (selectRow.visibility == View.VISIBLE)) return
+        if (on && searchOpen && filter.query.isEmpty()) closeSearch()
         selectRow.visibility = if (on) View.VISIBLE else View.GONE
         normalRow.visibility = if (on) View.GONE else View.VISIBLE
-        placesHolder.visibility = if (on) View.INVISIBLE else View.VISIBLE
+        // The places fade rather than vanish, so the dock keeps its height.
         val showing = if (on) selectRow else normalRow
-        showing.alpha = 0f
-        showing.translationY = 10 * d
-        showing.animate().alpha(1f).translationY(0f).setDuration(180).setStartDelay(0).start()
+        selectRun?.cancel()
+        selectK.snap(0f)
+        selectK.to(1f)
+        selectRun = Motion.run(showing, selectK, { k ->
+            showing.alpha = k.coerceIn(0f, 1f)
+            showing.translationY = 12 * d * (1f - k)
+            placesHolder.alpha = if (on) (1f - k).coerceIn(0f, 1f) else k.coerceIn(0f, 1f)
+        }, { selectRun = null; placesHolder.visibility = if (on) View.INVISIBLE else View.VISIBLE })
+        if (!on) placesHolder.visibility = View.VISIBLE
     }
 
     private fun clearSelection() {
@@ -584,11 +688,9 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
 
     override fun onBack(): Boolean {
         if (selected.isNotEmpty()) { clearSelection(); return true }
-        if (filter.query.isNotEmpty() || filter.kinds.isNotEmpty() || searchField.hasFocus()) {
-            searchField.setText("")
+        if (searchOpen || filter.query.isNotEmpty() || filter.kinds.isNotEmpty()) {
             filter = filter.copy(query = "", kinds = emptySet())
-            host.hideKeyboard()
-            showKinds(false)
+            closeSearch()
             placesSig = ""
             refresh()
             return true
@@ -598,9 +700,16 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     }
 
     // For screenshots (debug builds only).
-    fun demoPlus() { plus.performLongClick() }
+    fun demoPlus() {
+        val a = IntArray(2)
+        plus.getLocationOnScreen(a)
+        val r = openNewRing(a[0] + plus.width / 2f, a[1] + plus.height / 2f)
+        r.postDelayed({ r.demoHover(1) }, 500)
+    }
+    fun demoSearchOpen() { openSearch() }
     fun demoSelect(count: Int) { for (c in cards.values.take(count)) toggle(c) }
-    fun demoSearch(q: String) { searchField.setText(q); searchField.setSelection(q.length) }
+    fun demoSearch(q: String) { openSearch(); searchField.setText(q); searchField.setSelection(q.length); host.hideKeyboard() }
+    /** Goes to a place by its key ("trash", "label:Home"); Settings' Trash tile uses it too. */
     fun demoPlace(key: String) { go(Filter.fromKey(key, Store.labels)) }
     fun firstCard(): NoteCard? = (0 until grid.childCount).map { grid.getChildAt(it) }.firstOrNull { it is NoteCard } as? NoteCard
 }

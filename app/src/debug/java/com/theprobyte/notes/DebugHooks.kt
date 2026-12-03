@@ -42,6 +42,11 @@ object DebugHooks {
     private fun go(a: MainActivity, shot: String) {
         val p = NotesApp.prefs(a)
         p.columns = if (shot == "board_one") 1 else 2
+        // Colours from a made-up wallpaper (a blue sea) for "wall" only; Bloom's for the rest.
+        val wall = shot == "wall" || shot == "wall_look"
+        p.wallColors = wall
+        if (wall) p.wallPhotoColors = intArrayOf(0xFF4F8FD6.toInt(), 0xFF5CC8B4.toInt(), 0xFFE9A35B.toInt(), 0xFFB9C96A.toInt(), 0xFFD9584A.toInt())
+        Retro.applyRing(if (wall) p.wallPhotoColors else null)
         when (shot) {
             "board", "board_one" -> board(a)
             "select" -> { val b = board(a); b.postDelayed({ b.demoSelect(2) }, 700) }
@@ -63,7 +68,13 @@ object DebugHooks {
             "new" -> { val b = board(a); b.postDelayed({ b.newNote("text") }, 700) }
             "image" -> open(a, "Coast walk") { n -> a.push(ImageScreen(a, n.note, n.note.images.first(), false)) }
             "settings" -> { board(a); a.push(SettingsScreen(a)) }
-            "settings_updates" -> { board(a); a.push(SettingsScreen(a, scrollTo = "backups")) }
+            "settings_updates" -> { board(a); a.push(SettingsScreen(a)); a.push(SettingsPageScreen(a, SettingsPage.UPDATES)) }
+            "settings_look" -> { board(a); a.push(SettingsScreen(a)); a.push(SettingsPageScreen(a, SettingsPage.LOOK)) }
+            "settings_backup" -> { board(a); a.push(SettingsScreen(a)); a.push(SettingsPageScreen(a, SettingsPage.BACKUP)) }
+            "settings_search" -> { board(a); val s = SettingsScreen(a); a.push(s); s.postDelayed({ s.demoSearch("colour") }, 600) }
+            "search_open" -> { val b = board(a); b.postDelayed({ b.demoSearchOpen() }, 700) }
+            "wall" -> board(a)
+            "wall_look" -> { board(a); a.push(SettingsScreen(a)); a.push(SettingsPageScreen(a, SettingsPage.LOOK)) }
             "quick" -> a.push(NoteScreen.fresh(a, "text"))
             // For measuring smoothness: a note grown out of its card and shrunk back, 3 times.
             "motion_open" -> {
