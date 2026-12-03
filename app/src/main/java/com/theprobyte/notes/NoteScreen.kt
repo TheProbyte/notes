@@ -666,6 +666,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         rows.add(MenuPop.Row("Make a copy", Glyphs.G.COPY) { copyNote() })
         rows.add(MenuPop.Row("Send", Glyphs.G.SHARE) { share() })
         rows.add(MenuPop.Row("Find in note", Glyphs.G.FIND) { openFind() })
+        rows.add(MenuPop.Row(if (note.locked) "Take the lock off" else "Lock", if (note.locked) Glyphs.G.LOCK_OPEN else Glyphs.G.LOCK) { saveNow(); Locks.setLocked(host, note, !note.locked) })
         rows.add(MenuPop.Row("History", Glyphs.G.HISTORY) { history() })
         rows.add(MenuPop.Row("Save as PDF", Glyphs.G.DOWNLOAD) { saveOut(pdf = true) })
         rows.add(MenuPop.Row("Save as Markdown", Glyphs.G.DOWNLOAD) { saveOut(pdf = false) })
