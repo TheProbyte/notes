@@ -104,6 +104,7 @@ class CheckCircle(ctx: Context) : View(ctx) {
         private set
 
     fun set(on: Boolean, animate: Boolean) {
+        if (on == checked && animate && spring.value == (if (on) 1f else 0f)) return
         checked = on
         run?.cancel()
         if (!animate || !Motion.on) { spring.snap(if (on) 1f else 0f); invalidate(); return }

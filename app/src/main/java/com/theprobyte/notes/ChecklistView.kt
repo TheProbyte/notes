@@ -56,8 +56,25 @@ class ChecklistView(ctx: Context, private val note: Note, private val host: Main
 
     private val ticksBelow get() = NotesApp.prefs(context).tickedToBottom
 
-    /** Lays the rows out from the note's items, reusing the rows that stay (so the keyboard stays put). */
+    private val was = HashMap<Row, Float>()
+    private val slides = HashMap<Row, Motion.Runner>()
+    private var built = false
+
+    /** Where [r] sits now, in this view's own coordinates (its slide included). */
+    private fun yOf(r: Row): Float {
+        val box = r.parent as? View ?: return Float.NaN
+        if (box.visibility != View.VISIBLE || r.height == 0) return Float.NaN
+        return box.top + r.top + r.translationY
+    }
+
+    /**
+     * Lays the rows out from the note's items, reusing the rows that stay (so the keyboard stays put).
+     * Rows that move (a ticked item going down, a new one pushing the rest along) slide there on the
+     * settle spring; new ones rise in.
+     */
     fun build() {
+        was.clear()
+        if (built && Motion.on) for (r in rows.values) { val y = yOf(r); if (!y.isNaN()) was[r] = y }
         building = true
         val below = ticksBelow
         val openItems = if (below) note.items.filter { !it.checked } else note.items
@@ -70,6 +87,40 @@ class ChecklistView(ctx: Context, private val note: Note, private val host: Main
         tickedWords.text = "$n ticked"
         done.visibility = if (n > 0 && showTicked) View.VISIBLE else View.GONE
         building = false
+        if (built && Motion.on && dragging == null) slideAfterLayout()
+        built = true
+    }
+
+    private fun slideAfterLayout() {
+        val before = HashMap(was)
+        viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                viewTreeObserver.removeOnPreDrawListener(this)
+                for (r in rows.values) {
+                    if (r.parent == null || (r.parent as View).visibility != View.VISIBLE) continue
+                    val old = before[r]
+                    slides.remove(r)?.cancel()
+                    val now = (r.parent as View).top + r.top.toFloat()
+                    if (old == null) {
+                        // A new item: it rises into its place.
+                        r.alpha = 0f
+                        r.translationY = 10 * d
+                        val s = Motion.sheet(0f)
+                        s.to(1f)
+                        slides[r] = Motion.run(r, s, { k -> r.alpha = k.coerceIn(0f, 1f); r.translationY = 10 * d * (1f - k) }, { slides.remove(r) })
+                        continue
+                    }
+                    val dy = old - now
+                    if (kotlin.math.abs(dy) < 1f) { r.translationY = 0f; continue }
+                    r.translationY = dy
+                    r.alpha = 1f
+                    val s = Motion.settle(0f)
+                    s.to(1f)
+                    slides[r] = Motion.run(r, s, { k -> r.translationY = dy * (1f - k) }, { slides.remove(r) })
+                }
+                return true
+            }
+        })
     }
 
     private fun place(box: LinearLayout, items: List<Item>) {
@@ -88,12 +139,13 @@ class ChecklistView(ctx: Context, private val note: Note, private val host: Main
     private fun foldTicked() {
         showTicked = !showTicked
         Buzz.buzz(this, Buzz.Kind.TICK)
-        fold.animate().rotation(if (showTicked) -90f else 180f).setDuration(200).setStartDelay(0).start()
-        if (showTicked) {
-            done.visibility = View.VISIBLE
-            done.alpha = 0f
-            done.animate().alpha(1f).setDuration(200).setStartDelay(0).start()
-        } else done.visibility = View.GONE
+        // The arrow turns on the pop spring; the ticked items rise in under it, or sink away.
+        val from = fold.rotation
+        val to = if (showTicked) -90f else 180f
+        val s = Motion.pop(0f)
+        s.to(1f)
+        Motion.run(fold, s, { k -> fold.rotation = from + (to - from) * k })
+        Motion.show(done, showTicked, 6f)
     }
 
     fun focusFirst() {
@@ -167,7 +219,9 @@ class ChecklistView(ctx: Context, private val note: Note, private val host: Main
             while (j < note.items.size && note.items[j].indent > 0) { note.items[j].checked = on; j++ }
         }
         host.hideKeyboard()
-        // A beat for the tick to draw itself, then it moves down (or back up).
+        // The tick draws itself and a line runs through the words straight away...
+        for (r in rows.values) r.sync()
+        // ...then, a beat later, it moves down (or back up).
         postDelayed({ build(); onChange() }, if (ticksBelow) 260L else 0L)
         if (!ticksBelow) onChange()
     }
@@ -196,7 +250,8 @@ class ChecklistView(ctx: Context, private val note: Note, private val host: Main
         dragX0 = e.rawX
         indentAt0 = r.item.indent
         r.elevation = 8 * d
-        r.animate().scaleX(1.02f).scaleY(1.02f).setDuration(120).setStartDelay(0).start()
+        slides.remove(r)?.cancel()
+        Motion.squeeze(r, 1.02f)
         r.background = Glass(18 * d, d, Retro.withAlpha(Retro.SHEET, 0.9f), Glass.Depth.FLOAT)
         Buzz.buzz(r, Buzz.Kind.LONG)
         parent?.requestDisallowInterceptTouchEvent(true)
@@ -233,7 +288,11 @@ class ChecklistView(ctx: Context, private val note: Note, private val host: Main
         dragY0 += shift
         r.translationY -= shift.toFloat()
         other.translationY = -shift.toFloat()
-        other.animate().translationY(0f).setDuration(160).setStartDelay(0).start()
+        slides.remove(other)?.cancel()
+        val from = other.translationY
+        val s = Motion.follow(0f)
+        s.to(1f)
+        slides[other] = Motion.run(other, s, { k -> other.translationY = from * (1f - k) }, { slides.remove(other) })
         if (oldTop != r.top) Buzz.buzz(r, Buzz.Kind.TICK)
     }
 
@@ -242,7 +301,11 @@ class ChecklistView(ctx: Context, private val note: Note, private val host: Main
         dragging = null
         r.elevation = 0f
         r.background = null
-        r.animate().translationY(0f).scaleX(1f).scaleY(1f).setDuration(180).setStartDelay(0).start()
+        Motion.squeeze(r, 1f)
+        val from = r.translationY
+        val s = Motion.settle(0f)
+        s.to(1f)
+        slides[r] = Motion.run(r, s, { k -> r.translationY = from * (1f - k) }, { slides.remove(r) })
         // The first item can't be tucked under nothing.
         val first = note.items.firstOrNull()
         if (first != null && first.indent > 0) { first.indent = 0; rows[first.id]?.sync() }
@@ -256,6 +319,10 @@ class ChecklistView(ctx: Context, private val note: Note, private val host: Main
         val edit = EditText(context)
         val cross = GlyphTap(context, Glyphs.G.CLOSE, Retro.DIM) { remove(item) }
         private var setting = false
+        // Ticking draws a line through the words, left to right; unticking draws it back.
+        private val strike = Motion.text(if (item.checked) 1f else 0f)
+        private var strikeRun: Motion.Runner? = null
+        private val strikePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
 
         init {
             orientation = HORIZONTAL
@@ -322,9 +389,40 @@ class ChecklistView(ctx: Context, private val note: Note, private val host: Main
         fun sync() {
             if (edit.text.toString() != item.text) setText(item.text)
             check.set(item.checked, animate = isAttachedToWindow)
-            edit.setTextColor(if (item.checked) Retro.DIM else Retro.INK)
-            edit.paintFlags = if (item.checked) edit.paintFlags or Paint.STRIKE_THRU_TEXT_FLAG else edit.paintFlags and Paint.STRIKE_THRU_TEXT_FLAG.inv()
+            val to = if (item.checked) 1f else 0f
+            if (strike.value != to) {
+                strikeRun?.cancel()
+                if (isAttachedToWindow && Motion.on) {
+                    strike.to(to)
+                    strikeRun = Motion.run(this, strike, { inked() }, { strikeRun = null })
+                } else { strike.snap(to); inked() }
+            } else inked()
             setPadding((item.indent * 26 * d).toInt(), 0, 0, 0)
+        }
+
+        private fun inked() {
+            edit.setTextColor(Retro.blend(Retro.INK, Retro.DIM, strike.value.coerceIn(0f, 1f)))
+            invalidate()
+        }
+
+        override fun dispatchDraw(c: Canvas) {
+            super.dispatchDraw(c)
+            val k = strike.value.coerceIn(0f, 1f)
+            val l = edit.layout ?: return
+            if (k <= 0.01f || edit.text.isEmpty()) return
+            strikePaint.color = Retro.withAlpha(Retro.DIM, 0.9f)
+            strikePaint.strokeWidth = 1.4f * d
+            // Through every line of the words, one after the other.
+            val total = (0 until l.lineCount).sumOf { l.getLineWidth(it).toDouble() }.toFloat()
+            var left = total * k
+            for (i in 0 until l.lineCount) {
+                if (left <= 0f) break
+                val w = minOf(l.getLineWidth(i), left)
+                left -= w
+                val x0 = edit.left + edit.paddingLeft + l.getLineLeft(i)
+                val y = edit.top + edit.paddingTop + (l.getLineTop(i) + l.getLineBottom(i)) / 2f + 1 * d
+                c.drawLine(x0, y, x0 + w, y, strikePaint)
+            }
         }
 
         fun focus(at: Int) {

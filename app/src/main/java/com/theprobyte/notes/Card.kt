@@ -160,6 +160,10 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         if (b != null) photo = b
     }
 
+    private var shaderFor: android.graphics.Bitmap? = null
+    private var shaderW = 0
+    private var shaderH = 0
+
     override fun onDraw(c: Canvas) {
         glass.setBounds(0, 0, width, height)
         glass.draw(c)
@@ -170,12 +174,16 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
             c.clipPath(clip)
             val b = photo
             if (b != null) {
-                val sh = android.graphics.BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-                val k = maxOf(width.toFloat() / b.width, photoH.toFloat() / b.height)
-                m.setScale(k, k)
-                m.postTranslate((width - b.width * k) / 2f, (photoH - b.height * k) / 2f)
-                sh.setLocalMatrix(m)
-                img.shader = sh
+                // The photo's shader is made once per photo and size, not every frame.
+                if (shaderFor !== b || shaderW != width || shaderH != photoH) {
+                    val sh = android.graphics.BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+                    val k = maxOf(width.toFloat() / b.width, photoH.toFloat() / b.height)
+                    m.setScale(k, k)
+                    m.postTranslate((width - b.width * k) / 2f, (photoH - b.height * k) / 2f)
+                    sh.setLocalMatrix(m)
+                    img.shader = sh
+                    shaderFor = b; shaderW = width; shaderH = photoH
+                }
                 c.drawRect(0f, 0f, width.toFloat(), photoH.toFloat(), img)
             } else {
                 ink.style = Paint.Style.FILL

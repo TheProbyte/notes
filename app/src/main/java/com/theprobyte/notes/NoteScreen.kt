@@ -365,15 +365,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         }
         if (show == formatShown) return
         formatShown = show
-        formatRow.animate().cancel()
-        if (show) {
-            formatRow.visibility = View.VISIBLE
-            formatRow.alpha = 0f
-            formatRow.translationY = 12 * d
-            formatRow.animate().alpha(1f).translationY(0f).setDuration(170).setStartDelay(0).withEndAction(null).start()
-        } else {
-            formatRow.animate().alpha(0f).translationY(8 * d).setDuration(120).setStartDelay(0).withEndAction { if (!formatShown) formatRow.visibility = View.GONE }.start()
-        }
+        Motion.show(formatRow, show, 12f)
     }
 
     private fun format(kind: Int) {
@@ -510,10 +502,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
 
     private fun swapRow(out: View, inn: View) {
         out.visibility = View.GONE
-        inn.visibility = View.VISIBLE
-        inn.alpha = 0f
-        inn.translationY = 10 * d
-        inn.animate().alpha(1f).translationY(0f).setDuration(180).setStartDelay(0).start()
+        Motion.show(inn, true)
     }
 
     private fun removeVoice(a: Attachment) {
@@ -692,7 +681,9 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
                 frame(0f, r)
                 grow.snap(0f)
                 grow.to(1f)
-                growing = Motion.run(this, grow, { k -> frame(k, r) }, { clip.setEmpty(); clipToOutline = false; landed() })
+                // Drawn once into a layer while it grows, so each frame only moves pictures around.
+                page.setLayerType(LAYER_TYPE_HARDWARE, null)
+                growing = Motion.run(this, grow, { k -> frame(k, r) }, { page.setLayerType(LAYER_TYPE_NONE, null); clip.setEmpty(); clipToOutline = false; landed() })
             }
         } else post { landed() }
     }
@@ -735,6 +726,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
                 s.to(1f)
                 growing?.cancel()
                 val y0 = translationY
+                setLayerType(LAYER_TYPE_HARDWARE, null)
                 Motion.run(this, s, { k ->
                     alpha = 1f - k
                     translationY = y0 + k * 80 * d
@@ -746,6 +738,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             grow.snap(grow.value.coerceAtMost(1f))
             val back = Motion.sheet(1f)
             back.to(0f)
+            host.hideKeyboard()
+            page.setLayerType(LAYER_TYPE_HARDWARE, null)
             growing = Motion.run(this, back, { k -> frame(k, r) }, fin)
         } ?: fin()
     }
@@ -760,6 +754,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
 
     override fun backPull(p: Float, fromLeft: Boolean) {
         growing?.cancel()
+        page.setLayerType(LAYER_TYPE_NONE, null)
         val s = 1f - 0.09f * p
         pivotX = width / 2f
         pivotY = height * 0.6f

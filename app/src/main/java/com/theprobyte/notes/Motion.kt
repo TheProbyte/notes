@@ -57,6 +57,30 @@ object Motion {
         return r
     }
 
+    private class Shown(val s: Spring) { var run: Runner? = null }
+    private val showing = java.util.WeakHashMap<View, Shown>()
+
+    /**
+     * Shows or hides [v] on the house springs, carrying on from wherever it is: it rises [lift] into
+     * place as it fades in, and sinks a little as it fades out, then is GONE. A quick show-hide-show
+     * never jumps.
+     */
+    fun show(v: View, on: Boolean, lift: Float = 10f) {
+        val d = v.resources.displayMetrics.density
+        val q = showing.getOrPut(v) { Shown(text(if (v.visibility == View.VISIBLE) v.alpha else 0f)) }
+        q.run?.cancel()
+        if (on && v.visibility != View.VISIBLE) q.s.snap(0f)
+        if (on) v.visibility = View.VISIBLE
+        q.s.to(if (on) 1f else 0f)
+        val frame: (Float) -> Unit = { k ->
+            val c = k.coerceIn(0f, 1f)
+            v.alpha = c
+            v.translationY = lift * d * (1f - c) * (if (on) 1f else 0.7f)
+        }
+        if (!this.on) { q.s.snap(if (on) 1f else 0f); frame(q.s.value); if (!on) v.visibility = View.GONE; return }
+        q.run = run(v, q.s, frame) { q.run = null; if (!on) v.visibility = View.GONE }
+    }
+
     /**
      * Frame timing for Canvas views: seconds since the last frame, kept sane after a pause, and
      * following the phone's animation speed, so springs slow down, speed up or land at once with it.
