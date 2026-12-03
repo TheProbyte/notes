@@ -1,0 +1,914 @@
+package com.theprobyte.notes
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.drawable.GradientDrawable
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.VelocityTracker
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import kotlin.math.abs
+
+/**
+ * A page laid out for one thumb: what you read scrolls in the middle (and sits low when there's not
+ * much of it), and everything you press lives in [dock] at the bottom, above the keyboard. Content
+ * scrolls under the dock and fades into it. With [frosted] on (Settings, the default), it shows
+ * through the dock softly blurred, as through frosted glass; off, the dock is solid behind its buttons.
+ */
+class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
+    companion object {
+        /** Settings › Frosted dock. */
+        var frosted = true
+
+        /** Redraws every page under [root] (after Frosted dock is switched). */
+        fun refreshAll(root: View) {
+            if (root is Page) { root.invalidate(); root.dock.background?.invalidateSelf() }
+            if (root is ViewGroup) for (i in 0 until root.childCount) refreshAll(root.getChildAt(i))
+        }
+    }
+
+    private val d = resources.displayMetrics.density
+    val scroll: SpringScroll = object : SpringScroll(ctx) {
+        // Only the top edge fades here. At the bottom the dock fades what scrolls under it; a second
+        // fade here stopped at the dock's top edge and the rows came back under it, as a seam.
+        override fun getBottomFadingEdgeStrength(): Float = 0f
+    }
+    private val holder = LinearLayout(ctx)
+    /** Drawn behind the content, the whole height of the page (the item page's glow). */
+    var backdrop: android.graphics.drawable.Drawable?
+        get() = holder.background
+        set(v) { holder.background = v }
+    val content = Ui.vbox(ctx)
+    val dock = Ui.vbox(ctx)
+
+    /** Where the middle of [v] (somewhere in the content) sits in the backdrop's own coordinates. */
+    fun centreOf(v: View): Pair<Float, Float> {
+        val a = IntArray(2)
+        val b = IntArray(2)
+        v.getLocationInWindow(a)
+        holder.getLocationInWindow(b)
+        return (a[0] - b[0] + v.width / 2f) to (a[1] - b[1] + v.height / 2f)
+    }
+
+    init {
+        holder.orientation = LinearLayout.VERTICAL
+        holder.gravity = if (bottomAlign) Gravity.BOTTOM else Gravity.TOP
+        holder.addView(content, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
+        scroll.isVerticalScrollBarEnabled = false
+        // What scrolls out at the top fades away softly instead of being cut off (the dock does the bottom).
+        scroll.isVerticalFadingEdgeEnabled = true
+        scroll.setFadingEdgeLength((48 * d).toInt())
+        scroll.isFillViewport = true
+        scroll.clipToPadding = false
+        scroll.addView(holder, LayoutParams(Ui.MATCH, Ui.WRAP))
+        addView(scroll, LayoutParams(Ui.MATCH, Ui.MATCH))
+        content.setPadding((16 * d).toInt(), (12 * d).toInt(), (16 * d).toInt(), (12 * d).toInt())
+        dock.setPadding((14 * d).toInt(), (26 * d).toInt(), (14 * d).toInt(), (12 * d).toInt())
+        dock.background = DockFade(26 * d)
+        dock.isClickable = true
+        addView(dock, LayoutParams(Ui.MATCH, Ui.WRAP, Gravity.BOTTOM))
+        dock.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
+            val want = bottom - top
+            if (scroll.paddingBottom != want) scroll.setPadding(0, 0, 0, want)
+        }
+        // The frost is redrawn as the content moves under it.
+        scroll.viewTreeObserver.addOnScrollChangedListener { if (frosted) invalidate() }
+    }
+
+    // ---- The frosted dock ----
+    // The scrolling content is drawn once into [contentNode]; the strip under the dock draws it again
+    // through a blur (on the screen's own colour, so it covers the sharp copy), fading in over the
+    // dock's clear top edge. Both are references to the same drawing, so nothing is drawn twice over.
+    private val contentNode = android.graphics.RenderNode("page")
+    private val frostNode = android.graphics.RenderNode("frost")
+    private var frostFor = -1
+    /** The dock's shadow on what scrolls toward it: rows dim a little as they slide under. */
+    private val shade = Paint()
+    private var shadeTop = Int.MIN_VALUE
+    private var shadeBg = 0
+    private val fade = 26 * d
+
+    private fun frostEffect(): android.graphics.RenderEffect {
+        val r = 22 * d
+        var glass = android.graphics.RenderEffect.createBlurEffect(r, r, android.graphics.Shader.TileMode.CLAMP)
+        // Liquid glass: each button bends the frost at its edges (see [LiquidGlass]).
+        LiquidGlass.shader()?.let { sh ->
+            for (i in 0 until LiquidGlass.MAX) sh.setFloatUniform("rect$i", shapes[i * 4], shapes[i * 4 + 1], shapes[i * 4 + 2], shapes[i * 4 + 3])
+            sh.setFloatUniform("band", 11 * d)
+            sh.setFloatUniform("bend", 16 * d)
+            glass = android.graphics.RenderEffect.createChainEffect(android.graphics.RenderEffect.createRuntimeShaderEffect(sh, "content"), glass)
+        }
+        val mask = android.graphics.RenderEffect.createShaderEffect(android.graphics.LinearGradient(0f, 0f, 0f, fade,
+            0x00000000, -0x1000000, android.graphics.Shader.TileMode.CLAMP))
+        return android.graphics.RenderEffect.createBlendModeEffect(glass, mask, android.graphics.BlendMode.DST_IN)
+    }
+
+    // Where the dock's glass buttons are, in the frost's own pixels (left, top, right, bottom each).
+    private val shapes = FloatArray(LiquidGlass.MAX * 4)
+    private val shapesWere = FloatArray(LiquidGlass.MAX * 4)
+    private val at = android.graphics.Rect()
+    private var found = 0
+
+    /** Finds the dock's glass buttons ([off] down from the frost's top); true if any moved since last time. */
+    private fun findShapes(off: Int): Boolean {
+        if (LiquidGlass.shader() == null) return false
+        java.util.Arrays.fill(shapes, 0f)
+        found = 0
+        look(dock, off)
+        val moved = !shapes.contentEquals(shapesWere)
+        if (moved) shapes.copyInto(shapesWere)
+        return moved
+    }
+
+    private fun look(v: View, off: Int) {
+        if (found >= LiquidGlass.MAX || v.visibility != View.VISIBLE) return
+        if ((v is Lit && v !is ViewGroup) || v.background is Lens) {
+            if (v.width > 0 && v.height > 0) {
+                at.set(0, 0, v.width, v.height)
+                if (v !== dock) dock.offsetDescendantRectToMyCoords(v, at)
+                shapes[found * 4] = at.left.toFloat()
+                shapes[found * 4 + 1] = (at.top + off).toFloat()
+                shapes[found * 4 + 2] = at.right.toFloat()
+                shapes[found * 4 + 3] = (at.bottom + off).toFloat()
+                found++
+            }
+            return
+        }
+        if (v is ViewGroup) for (i in 0 until v.childCount) look(v.getChildAt(i), off)
+    }
+
+    /** How much of the frost under the dock shows (a glass page fades it in and out with its dock). */
+    fun frostAlpha(a: Float) {
+        if (frostNode.alpha == a) return
+        frostNode.alpha = a
+        invalidate()
+    }
+
+    /** With nothing scrolled under the dock, its glass covers only the screen's colour: no blur needed. */
+    private val plain = Paint()
+    private var plainTop = Int.MIN_VALUE
+    private var plainBg = 0
+
+    /** Is any of what scrolls under the dock right now (rows past its top edge)? */
+    private fun anythingUnder(top: Int): Boolean {
+        val h = scroll.getChildAt(0) ?: return false
+        val bottom = scroll.top + scroll.translationY + h.bottom + h.translationY - scroll.scrollY
+        return bottom > top + 1
+    }
+
+    override fun dispatchDraw(c: Canvas) {
+        val top = (dock.top + dock.translationY).toInt()
+        if (!frosted || !c.isHardwareAccelerated || dock.visibility != View.VISIBLE || top >= height || width == 0) {
+            super.dispatchDraw(c)
+            return
+        }
+        if (!anythingUnder(top)) {
+            // The same as the frost would look over nothing: the screen's colour, coming in over the dock's top edge.
+            drawChild(c, scroll, drawingTime)
+            if (plainTop != top || plainBg != Retro.BG) {
+                plainTop = top
+                plainBg = Retro.BG
+                plain.shader = android.graphics.LinearGradient(0f, top.toFloat(), 0f, top + fade,
+                    Retro.withAlpha(Retro.BG, 0f), Retro.BG, android.graphics.Shader.TileMode.CLAMP)
+            }
+            plain.alpha = (255 * frostNode.alpha).toInt()
+            c.drawRect(0f, top.toFloat(), width.toFloat(), height.toFloat(), plain)
+            for (i in 0 until childCount) getChildAt(i).let { v -> if (v !== scroll && v !== dock) drawChild(c, v, drawingTime) }
+            drawChild(c, dock, drawingTime)
+            return
+        }
+        contentNode.setPosition(0, 0, width, height)
+        val rc = contentNode.beginRecording()
+        drawChild(rc, scroll, drawingTime)
+        contentNode.endRecording()
+        c.drawRenderNode(contentNode)
+        // Only while there's more below to scroll to; it eases in over the last 40dp.
+        val more = (scroll.getChildAt(0)?.height ?: 0) - scroll.height - scroll.scrollY
+        val k = (more / (40 * d)).coerceIn(0f, 1f)
+        if (k > 0.01f) {
+            val st = top - (44 * d).toInt()
+            if (shadeTop != st || shadeBg != Retro.BG) {
+                shadeTop = st
+                shadeBg = Retro.BG
+                shade.shader = android.graphics.LinearGradient(0f, st.toFloat(), 0f, top.toFloat(),
+                    Retro.withAlpha(Retro.BG, 0f), Retro.withAlpha(Retro.BG, 0.34f), android.graphics.Shader.TileMode.CLAMP)
+            }
+            shade.alpha = (255 * k).toInt()
+            c.drawRect(0f, st.toFloat(), width.toFloat(), top.toFloat(), shade)
+        }
+
+        val y = top.coerceAtLeast(0)
+        frostNode.setPosition(0, y, width, height)
+        val moved = findShapes(top - y)
+        if (frostFor != height - y || moved) { frostFor = height - y; frostNode.setRenderEffect(frostEffect()) }
+        val fc = frostNode.beginRecording()
+        fc.drawColor(Retro.BG)
+        fc.translate(0f, -y.toFloat())
+        fc.drawRenderNode(contentNode)
+        frostNode.endRecording()
+        c.drawRenderNode(frostNode)
+
+        for (i in 0 until childCount) getChildAt(i).let { v -> if (v !== scroll && v !== dock) drawChild(c, v, drawingTime) }
+        drawChild(c, dock, drawingTime)
+    }
+}
+
+/**
+ * A scrolling column whose ends give like rubber: pulled past the top or bottom, what's in it follows
+ * the thumb (less and less the further it goes) and springs back when let go, and a fling that hits
+ * an end bounces a little. [onPull] hears how far past the top it's pulled, and when it's let go.
+ */
+open class SpringScroll(ctx: Context) : ScrollView(ctx) {
+    private val d = resources.displayMetrics.density
+    private val slop = android.view.ViewConfiguration.get(ctx).scaledTouchSlop
+    private var downX = 0f
+    private var downY = 0f
+    private var lastY = 0f
+    private var pulling = false
+    private var touching = false
+    /** How far the thumb has gone past the end (+ past the top, - past the bottom), before the give. */
+    private var raw = 0f
+    /** How far what's in it sits from where it belongs. */
+    var over = 0f
+        private set
+    private var back: Motion.Runner? = null
+    private var flingV = 0f
+    private var lastT = 0L
+    private var lastScroll = 0
+    /** Past the top: how far ([over], in pixels) and whether it was just let go. */
+    var onPull: ((Float, Boolean) -> Unit)? = null
+
+    init { overScrollMode = OVER_SCROLL_NEVER }
+
+    private fun put(v: Float) {
+        over = v
+        getChildAt(0)?.translationY = v
+        if (v >= 0f) onPull?.invoke(v, false)
+    }
+
+    /** The give: half the thumb's distance at first, less the further it goes. */
+    private fun give(r: Float): Float {
+        val h = height.coerceAtLeast(1).toFloat()
+        val a = abs(r)
+        return Math.signum(r) * a * 0.5f / (1f + a / h)
+    }
+
+    /** The thumb distance that gives [o] (to carry on from a page still springing back). */
+    private fun ungive(o: Float): Float {
+        val h = height.coerceAtLeast(1).toFloat()
+        val a = abs(o).coerceAtMost(h * 0.49f)
+        return Math.signum(o) * a / (0.5f - a / h)
+    }
+
+    private fun canMove() = canScrollVertically(-1) || canScrollVertically(1)
+
+    override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) { downX = e.x; downY = e.y; lastY = e.y; touching = true }
+        // Something that can't scroll still gives when it's dragged.
+        if (!canMove() && e.actionMasked == MotionEvent.ACTION_MOVE) {
+            val dy = e.y - downY
+            if (abs(dy) > slop && abs(dy) > abs(e.x - downX)) { lastY = e.y; return true }
+        }
+        if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) touching = false
+        return super.onInterceptTouchEvent(e)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                touching = true
+                lastY = e.y
+                back?.cancel()
+                back = null
+                if (over != 0f) { pulling = true; raw = ungive(over) }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dy = e.y - lastY
+                lastY = e.y
+                if (pulling) {
+                    val was = raw
+                    raw += dy
+                    if (was != 0f && Math.signum(raw) != Math.signum(was) || raw == 0f) {
+                        // Back past where it belongs: it scrolls normally again from here.
+                        pulling = false
+                        put(0f)
+                        val down = MotionEvent.obtain(e)
+                        down.action = MotionEvent.ACTION_DOWN
+                        super.onTouchEvent(down)
+                        down.recycle()
+                    } else put(give(raw))
+                    return true
+                }
+                if ((dy > 0f && !canScrollVertically(-1)) || (dy < 0f && !canScrollVertically(1))) {
+                    pulling = true
+                    raw = dy
+                    put(give(raw))
+                    return true
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                touching = false
+                pulling = false
+                if (over != 0f) {
+                    if (over > 0f) onPull?.invoke(over, true)
+                    springBack(0f)
+                }
+            }
+        }
+        return super.onTouchEvent(e)
+    }
+
+    private fun springBack(speed: Float) {
+        back?.cancel()
+        val s = if (speed == 0f) Motion.sheet(over) else Motion.arrive(over)
+        if (speed != 0f) s.snap(over, speed)
+        s.to(0f)
+        back = Motion.run(this, s, { v -> put(v) }, { back = null })
+    }
+
+    // A fling that reaches an end bounces off it a little, as fast as it was going.
+    override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
+        super.onScrollChanged(l, t, oldl, oldt)
+        val now = System.nanoTime()
+        val dt = (now - lastT) / 1e9f
+        if (dt in 0.001f..0.1f) flingV = (t - lastScroll) / dt
+        lastT = now
+        lastScroll = t
+        if (touching || back != null) return
+        val atTop = t <= 0 && flingV < -1500 * d
+        val atBottom = !canScrollVertically(1) && flingV > 1500 * d
+        if (atTop || atBottom) {
+            springBack(-flingV * 0.1f)
+            flingV = 0f
+        }
+    }
+}
+
+/**
+ * The dock's background: the screen's own backdrop (near-black with its film grain, see [Backdrop]),
+ * clear at the dock's very top and solid [fade] pixels down, so the list melts into it with no edge.
+ */
+private class DockFade(private val fade: Float) : android.graphics.drawable.Drawable() {
+    private val p = Paint()
+    private val grain = Paint().apply { alpha = 10 }
+    private var shaderFor = -1
+    private var bgFor = 0
+    private var frostFor: Boolean? = null
+    override fun draw(c: Canvas) {
+        val b = bounds
+        if (shaderFor != b.top || bgFor != Retro.BG || frostFor != Page.frosted) {
+            shaderFor = b.top
+            bgFor = Retro.BG
+            frostFor = Page.frosted
+            val clear = Retro.withAlpha(Retro.BG, 0f)
+            // Frosted, it's tinted glass the blurred list shows through; otherwise solid.
+            val solid = if (Page.frosted) Retro.withAlpha(Retro.BG, 0.62f) else Retro.BG
+            p.shader = android.graphics.LinearGradient(0f, b.top.toFloat(), 0f, b.top + fade,
+                clear, solid, android.graphics.Shader.TileMode.CLAMP)
+            // The grain comes in with the colour, so the solid part looks exactly like the screen.
+            val mask = android.graphics.LinearGradient(0f, b.top.toFloat(), 0f, b.top + fade,
+                0x00FFFFFF, -0x1, android.graphics.Shader.TileMode.CLAMP)
+            grain.shader = android.graphics.ComposeShader(Glass.noise(), mask, android.graphics.PorterDuff.Mode.DST_IN)
+        }
+        c.drawRect(b, p)
+        c.drawRect(b, grain)
+    }
+    override fun setAlpha(alpha: Int) { p.alpha = alpha }
+    override fun setColorFilter(cf: android.graphics.ColorFilter?) { p.colorFilter = cf }
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity() = android.graphics.PixelFormat.TRANSLUCENT
+}
+
+/**
+ * A sheet that rises from the bottom on a spring, like Bloom's picker: a handle at the top, and the
+ * screen behind it softly blurred and dimmed, so the sheet reads as a pane of frosted glass. Pull it
+ * down to close (past 100dp, or flicked), otherwise it springs back.
+ */
+@SuppressLint("ViewConstructor")
+open class Sheet(ctx: Context, private val onClosed: () -> Unit = {}) : FrameLayout(ctx) {
+    protected val d = resources.displayMetrics.density
+    val panel = Ui.vbox(ctx)
+    val body = Ui.vbox(ctx)
+    private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
+    var closing = false
+        private set
+    /** How far up the panel is: 0 = below the screen, 1 = in place. */
+    private val rise = Motion.sheet(0f)
+    private var riser: Motion.Runner? = null
+    private var travel = 600 * d
+    private var behind: List<View> = emptyList()
+
+    init {
+        setBackgroundColor(Retro.withAlpha(Retro.BG, 0.42f))
+        isClickable = true
+        setOnClickListener { close() }
+        panel.isClickable = true
+        panel.background = Glass(28 * d, d, Retro.withAlpha(Retro.SHEET, 0.86f)).apply { flatBottom = true }
+        panel.setPadding((20 * d).toInt(), (10 * d).toInt(), (20 * d).toInt(), (20 * d).toInt())
+        val handle = View(ctx)
+        handle.background = GradientDrawable().apply { cornerRadius = 2 * d; setColor(Retro.withAlpha(Retro.INK, 0.25f)) }
+        panel.addView(handle, LinearLayout.LayoutParams((44 * d).toInt(), (4 * d).toInt()).apply {
+            gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = (12 * d).toInt()
+        })
+        panel.addView(body, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
+        addView(panel, LayoutParams(Ui.MATCH, Ui.WRAP, Gravity.BOTTOM))
+    }
+
+    fun open() {
+        alpha = 0f
+        animate().alpha(1f).setDuration(200).setStartDelay(0).start()
+        panel.translationY = 600 * d
+        rise.snap(0f)
+        springUp()
+        blurBehind(true)
+    }
+
+    /** Up into place on the sheet spring, from wherever the panel is now. */
+    private fun springUp() {
+        riser?.cancel()
+        travel = maxOf(panel.height.toFloat(), 600 * d)
+        rise.snap((1f - panel.translationY / travel).coerceIn(0f, 1f))
+        rise.to(1f)
+        riser = Motion.run(panel, rise, { v -> panel.translationY = (1f - v) * travel })
+    }
+
+    fun close() {
+        if (closing) return
+        closing = true
+        riser?.cancel()
+        onClosed()
+        blurBehind(false)
+        // Down and away on the leave spring, from wherever it is (mid-pull, say); taken out once it's gone.
+        animate().cancel()
+        val from = alpha
+        val travelOut = panel.height.toFloat() + 40 * d
+        val startY = panel.translationY
+        val out = Motion.leave(0f)
+        out.to(1f)
+        var gone = false
+        val remove = { if (!gone) { gone = true; (parent as? ViewGroup)?.removeView(this) } }
+        Motion.run(this, out, { k ->
+            panel.translationY = startY + (travelOut - startY) * k
+            alpha = from * (1f - k)
+        }, remove)
+        postDelayed(remove, 600)
+    }
+
+    /** The screen under the sheet goes soft as it rises, and sharp again as it leaves. */
+    private fun blurBehind(on: Boolean) {
+        val p = parent as? ViewGroup ?: return
+        if (on) behind = (0 until p.childCount).map { p.getChildAt(it) }.filter { it !== this && it !is Sheet && it.visibility == View.VISIBLE }
+        val views = behind
+        if (views.isEmpty()) return
+        val a = android.animation.ValueAnimator.ofFloat(if (on) 0f else 1f, if (on) 1f else 0f)
+        a.duration = if (on) 320L else 220L
+        a.interpolator = DecelerateInterpolator(1.6f)
+        a.addUpdateListener {
+            val r = 14f * d * (it.animatedValue as Float)
+            val fx = if (r < 0.5f) null else android.graphics.RenderEffect.createBlurEffect(r, r, android.graphics.Shader.TileMode.CLAMP)
+            for (v in views) v.setRenderEffect(fx)
+        }
+        if (!on) a.addListener(object : android.animation.AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: android.animation.Animator) { for (v in views) v.setRenderEffect(null) }
+        })
+        a.start()
+    }
+
+    // ---- Pull down to close ----
+    private var downY = 0f
+    private var downX = 0f
+    private var dragging = false
+    private var inList = false
+    private var vt: VelocityTracker? = null
+    private val spot = IntArray(2)
+
+    /** Is the finger on a list inside the sheet that's scrolled down? Then pulling down scrolls it back first. */
+    private fun scrolledUnder(v: View, x: Float, y: Float): Boolean {
+        if (v.visibility != View.VISIBLE) return false
+        v.getLocationOnScreen(spot)
+        if (x < spot[0] || x > spot[0] + v.width || y < spot[1] || y > spot[1] + v.height) return false
+        if (v is ScrollView && v.canScrollVertically(-1)) return true
+        if (v is ViewGroup) for (i in 0 until v.childCount) if (scrolledUnder(v.getChildAt(i), x, y)) return true
+        return false
+    }
+
+    override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; dragging = false; inList = scrolledUnder(panel, e.rawX, e.rawY) }
+            MotionEvent.ACTION_MOVE -> {
+                val dy = e.rawY - downY
+                val dx = abs(e.rawX - downX)
+                if (!dragging && !inList && dy > slop + 4 * d && dy > dx * 1.4f && e.y > panel.top) {
+                    dragging = true
+                    vt = VelocityTracker.obtain()
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (!dragging) return super.onTouchEvent(e)
+        vt?.addMovement(e)
+        when (e.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                riser?.cancel()
+                val dy = (e.rawY - downY).coerceAtLeast(0f)
+                panel.translationY = dy
+                background?.alpha = (255 * (1f - dy / (panel.height.coerceAtLeast(1)))).toInt().coerceIn(0, 255)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                vt?.computeCurrentVelocity(1000)
+                val v = (vt?.yVelocity ?: 0f) / d
+                vt?.recycle(); vt = null
+                dragging = false
+                if (panel.translationY > 100 * d || v > 900) close()
+                else {
+                    springUp()
+                    background?.alpha = 255
+                }
+            }
+        }
+        return true
+    }
+}
+
+/**
+ * A pill that needs a hold, for things that can't be taken back in one tap (Move to Trash): glass
+ * tinted [accent], with [glyph] beside the words. Held, it fills from the left like coloured light,
+ * a bright edge leading and the glass glowing as it goes; the action runs when it's full. Let go
+ * early and it drains back where it came from, and says to hold.
+ */
+@SuppressLint("ViewConstructor")
+class HoldPill(ctx: Context, text: String, private val accent: Int, private val ms: Long, private val note: (String) -> Unit,
+               private val onArmed: () -> Unit) : TextView(ctx) {
+    private val d = resources.displayMetrics.density
+    private val lens = Lens(d, accent).apply { tint = 0.32f }
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val edge = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val ink = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val shape = android.graphics.Path()
+    private val rf = RectF()
+    /** How full it looks (0 to 1): the hold's progress, or draining back after an early let-go. */
+    private var k = 0f
+    private var drain: Motion.Runner? = null
+    private var start = 0L
+    private var holding = false
+    private var done = false
+    /** A line drawing beside the words (the bin for Trash). */
+    var glyph: Glyphs.G? = null
+        set(v) { field = v; pad(); invalidate() }
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!holding) return
+            val held = System.currentTimeMillis() - start - 160L
+            show((held.toFloat() / ms).coerceIn(0f, 1f))
+            if (k >= 1f) {
+                holding = false; done = true
+                Buzz.buzz(this@HoldPill, Buzz.Kind.LONG)
+                onArmed()
+            } else postOnAnimation(this)
+        }
+    }
+
+    init {
+        this.text = text
+        typeface = Fonts.bodyMedium
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        setTextColor(Lens.on(accent))
+        gravity = Gravity.CENTER
+        pad()
+        background = lens
+        edge.style = Paint.Style.STROKE
+        edge.strokeWidth = 2f * d
+        edge.strokeCap = Paint.Cap.ROUND
+    }
+
+    private fun pad() {
+        val g = if (glyph != null) 26 * d else 0f
+        setPadding((20 * d + g).toInt(), (14 * d).toInt(), (20 * d).toInt(), (14 * d).toInt())
+    }
+
+    /** For the screenshots: as if held [v] of the way. */
+    fun demoHold(v: Float) = show(v)
+
+    private fun show(v: Float) {
+        k = v
+        lens.lit = v
+        lens.tint = 0.32f + 0.68f * v
+        invalidate()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+        shape.reset()
+        rf.set(d / 2f, d / 2f, w - d / 2f, h - d / 2f)
+        shape.addRoundRect(rf, h / 2f, h / 2f, android.graphics.Path.Direction.CW)
+        fill.shader = android.graphics.LinearGradient(0f, 0f, 0f, h.toFloat(),
+            Retro.withAlpha(accent, 0.5f), Retro.withAlpha(accent, 0.3f), android.graphics.Shader.TileMode.CLAMP)
+        edge.shader = android.graphics.LinearGradient(0f, 0f, 0f, h.toFloat(),
+            intArrayOf(0, Retro.withAlpha(Lens.on(accent), 0.9f), 0), null, android.graphics.Shader.TileMode.CLAMP)
+    }
+
+    override fun onDraw(c: Canvas) {
+        if (k > 0.002f) {
+            val x = width * k
+            c.save()
+            c.clipPath(shape)
+            c.drawRect(0f, 0f, x, height.toFloat(), fill)
+            if (k < 0.998f) c.drawLine(x, 3 * d, x, height - 3 * d, edge)
+            c.restore()
+        }
+        glyph?.let { g ->
+            val tw = paint.measureText(text, 0, text.length)
+            val left = paddingLeft + (width - paddingLeft - paddingRight - tw) / 2f
+            ink.color = currentTextColor
+            ink.strokeWidth = 1.9f * d
+            Glyphs.draw(c, g, left - 15 * d, height / 2f, 18 * d, ink)
+        }
+        super.onDraw(c)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (done) return true
+                drain?.cancel()
+                holding = true; start = System.currentTimeMillis() - (k * ms).toLong() - 160L
+                Buzz.buzz(this, Buzz.Kind.SOFT)
+                Motion.squeeze(this, 0.96f)
+                postOnAnimation(tick)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                Motion.squeeze(this, 1f)
+                if (holding && !done) {
+                    holding = false
+                    if (e.actionMasked == MotionEvent.ACTION_UP && k < 0.15f) note("Hold to ${text.toString().lowercase().removePrefix("hold to ")}")
+                    val s = Motion.settle(k)
+                    s.to(0f)
+                    drain = Motion.run(this, s, { v -> show(v.coerceAtLeast(0f)) })
+                }
+            }
+        }
+        return true
+    }
+}
+
+/**
+ * A small frosted menu that grows out of the button that opened it (the item page's More), with
+ * rows you tap. A row with a hold time is held instead (it fills as you hold), for Trash. A tap
+ * outside, Back, or picking a row closes it.
+ */
+class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private val note: (String) -> Unit,
+              private val onClosed: () -> Unit = {}) : FrameLayout(ctx) {
+    class Row(val label: String, val glyph: Glyphs.G, val color: Int = Retro.INK, val holdMs: Long = 0L, val run: () -> Unit)
+
+    private val d = resources.displayMetrics.density
+    private val card = Ui.vbox(ctx)
+    private val lines = ArrayList<View>()
+    private val grow = Motion.pop(0f)
+    private var runner: Motion.Runner? = null
+    var closing = false
+        private set
+
+    init {
+        isClickable = true
+        setOnClickListener { close() }
+        card.isClickable = true
+        card.background = Glass(24 * d, d, Retro.withAlpha(Retro.SHEET, 0.94f), Glass.Depth.FLOAT)
+        card.setPadding((6 * d).toInt(), (6 * d).toInt(), (6 * d).toInt(), (6 * d).toInt())
+        for (r in rows) {
+            if (r.holdMs > 0 && card.childCount > 0) {
+                val rule = View(ctx).apply { setBackgroundColor(Retro.withAlpha(Retro.INK, 0.08f)) }
+                card.addView(rule, LinearLayout.LayoutParams(Ui.MATCH, d.toInt().coerceAtLeast(1)).apply {
+                    topMargin = (4 * d).toInt(); bottomMargin = (4 * d).toInt(); leftMargin = (14 * d).toInt(); rightMargin = (14 * d).toInt()
+                })
+            }
+            val v = MenuRow(ctx, r, note) { close(); r.run() }
+            card.addView(v, LinearLayout.LayoutParams(Ui.MATCH, (50 * d).toInt()))
+            lines.add(v)
+        }
+        card.alpha = 0f
+        addView(card, LayoutParams((232 * d).toInt(), Ui.WRAP))
+    }
+
+    /** Opens over [parent] (a full-screen layer), springing out of the anchor. */
+    fun open(parent: ViewGroup) {
+        parent.addView(this, ViewGroup.LayoutParams(Ui.MATCH, Ui.MATCH))
+        Buzz.buzz(anchor, Buzz.Kind.TICK)
+        post {
+            place()
+            runner = Motion.run(card, grow.also { it.to(1f) }, { v -> frame(v) })
+        }
+    }
+
+    private fun place() {
+        val me = IntArray(2)
+        val at = IntArray(2)
+        getLocationInWindow(me)
+        anchor.getLocationInWindow(at)
+        val right = (at[0] - me[0] + anchor.width).toFloat()
+        val top = (at[1] - me[1]).toFloat()
+        card.x = (right - card.width).coerceIn(12 * d, width - card.width - 12 * d)
+        card.y = (top - 10 * d - card.height).coerceAtLeast(12 * d)
+        // It grows from the button's middle.
+        card.pivotX = right - anchor.width / 2f - card.x
+        card.pivotY = top + anchor.height / 2f - card.y
+    }
+
+    private fun frame(v: Float) {
+        val k = v.coerceAtLeast(0f)
+        card.scaleX = 0.35f + 0.65f * v
+        card.scaleY = 0.35f + 0.65f * v
+        card.alpha = (k * 2.5f).coerceAtMost(1f)
+        // The rows come in from the bottom up, nearest the thumb first.
+        for ((i, row) in lines.asReversed().withIndex()) {
+            val r = ((k - 0.12f - i * 0.07f) / 0.5f).coerceIn(0f, 1f)
+            row.alpha = r
+            row.translationY = 8 * d * (1f - r)
+        }
+    }
+
+    /** For the screenshots: the held row as if held [v] of the way. */
+    fun demoHold(v: Float) { lines.filterIsInstance<MenuRow>().lastOrNull { it.held }?.demo(v) }
+
+    fun close() {
+        if (closing) return
+        closing = true
+        runner?.cancel()
+        onClosed()
+        card.animate().scaleX(0.9f).scaleY(0.9f).alpha(0f).setDuration(140).setStartDelay(0)
+            .withEndAction { (parent as? ViewGroup)?.removeView(this) }.start()
+    }
+
+    /** One row: a coloured line drawing and words; held rows fill with their colour as you hold. */
+    private class MenuRow(ctx: Context, private val row: Row, private val note: (String) -> Unit, private val picked: () -> Unit) : View(ctx) {
+        private val d = resources.displayMetrics.density
+        private val text = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Fonts.body; textSize = 15.5f * d; color = Retro.INK
+        }
+        private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = row.color; strokeWidth = 1.9f * d }
+        private val wash = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val rf = RectF()
+        private var press = 0f
+        private var k = 0f
+        private var start = 0L
+        private var holding = false
+        private var done = false
+        private var drain: Motion.Runner? = null
+        val held get() = row.holdMs > 0
+        fun demo(v: Float) { k = v; invalidate() }
+        private val tick = object : Runnable {
+            override fun run() {
+                if (!holding) return
+                k = ((System.currentTimeMillis() - start - 120L).toFloat() / row.holdMs).coerceIn(0f, 1f)
+                invalidate()
+                if (k >= 1f) {
+                    holding = false; done = true
+                    Buzz.buzz(this@MenuRow, Buzz.Kind.LONG)
+                    picked()
+                } else postOnAnimation(this)
+            }
+        }
+
+        override fun onDraw(c: Canvas) {
+            rf.set(0f, 0f, width.toFloat(), height.toFloat())
+            val r = 18 * d
+            if (press > 0f) {
+                wash.color = Retro.withAlpha(Retro.INK, 0.07f * press)
+                c.drawRoundRect(rf, r, r, wash)
+            }
+            if (k > 0.002f) {
+                c.save()
+                c.clipRect(0f, 0f, width * k, height.toFloat())
+                wash.color = Retro.withAlpha(row.color, 0.34f)
+                c.drawRoundRect(rf, r, r, wash)
+                c.restore()
+            }
+            val cy = height / 2f
+            Glyphs.draw(c, row.glyph, 26 * d, cy, 18 * d, ink)
+            text.color = if (row.holdMs > 0) Retro.blend(Retro.INK, row.color, 0.35f) else Retro.INK
+            val words = if (row.holdMs > 0 && k > 0.02f && !done) "Keep holding" else row.label
+            c.drawText(words, 50 * d, cy + 5.5f * d, text)
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    if (done) return true
+                    press = 1f; invalidate()
+                    if (row.holdMs > 0) {
+                        drain?.cancel()
+                        holding = true
+                        start = System.currentTimeMillis() - (k * row.holdMs).toLong() - 120L
+                        Buzz.buzz(this, Buzz.Kind.SOFT)
+                        postOnAnimation(tick)
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    press = 0f
+                    val inside = e.x in 0f..width.toFloat() && e.y in 0f..height.toFloat()
+                    if (row.holdMs > 0) {
+                        if (holding && !done) {
+                            holding = false
+                            if (e.actionMasked == MotionEvent.ACTION_UP && k < 0.15f) note("Hold to ${row.label.lowercase()}")
+                            val s = Motion.settle(k)
+                            s.to(0f)
+                            drain = Motion.run(this, s, { v -> k = v.coerceAtLeast(0f); invalidate() })
+                        }
+                    } else if (e.actionMasked == MotionEvent.ACTION_UP && inside && !done) {
+                        done = true
+                        Buzz.buzz(this, Buzz.Kind.TICK)
+                        picked()
+                    }
+                    invalidate()
+                }
+            }
+            return true
+        }
+    }
+}
+
+/**
+ * The dock's liquid glass: within a few dp of each button's edge, what's under it is bent, pulled in
+ * from just outside the edge (most right at the edge), with its colours parted a little and a touch of
+ * light, as a curved pane of glass would. A shader on the phone's GPU, made once; if the phone can't
+ * make it, the dock is simply frosted as before.
+ */
+object LiquidGlass {
+    const val MAX = 6
+    private var made = false
+    private var shader: android.graphics.RuntimeShader? = null
+    /** Off only for a measurement in CI (a build's debug hooks), to compare with it on. */
+    var enabled = true
+
+    fun shader(): android.graphics.RuntimeShader? {
+        if (!enabled) return null
+        if (!made) {
+            made = true
+            shader = try { android.graphics.RuntimeShader(AGSL) } catch (e: RuntimeException) {
+                android.util.Log.w("VaultGlass", "No liquid glass: ${e.message}")
+                null
+            }
+        }
+        return shader
+    }
+
+    private val AGSL = """
+        uniform shader content;
+        uniform float4 rect0;
+        uniform float4 rect1;
+        uniform float4 rect2;
+        uniform float4 rect3;
+        uniform float4 rect4;
+        uniform float4 rect5;
+        uniform float band;
+        uniform float bend;
+
+        // How far, and which way, light is pulled from at p by one button (a rounded rect).
+        float2 pull(float2 p, float4 r) {
+            if (r.z <= r.x) return float2(0.0);
+            float2 c = (r.xy + r.zw) * 0.5;
+            float2 h = (r.zw - r.xy) * 0.5;
+            float rad = min(h.x, h.y);
+            float2 q = abs(p - c) - h + rad;
+            float d = length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - rad;
+            if (d >= 0.0 || d <= -band) return float2(0.0);
+            float2 s = sign(p - c);
+            float2 n = float2(0.0, s.y);
+            if (q.x > 0.0 && q.y > 0.0) {
+                n = normalize(q) * s;
+            } else if (q.x > q.y) {
+                n = float2(s.x, 0.0);
+            }
+            float t = 1.0 + d / band;
+            return n * (bend * t * t);
+        }
+
+        half4 main(float2 p) {
+            float2 off = pull(p, rect0) + pull(p, rect1) + pull(p, rect2) + pull(p, rect3) + pull(p, rect4) + pull(p, rect5);
+            if (off.x == 0.0 && off.y == 0.0) return content.eval(p);
+            half4 g = content.eval(p + off);
+            half r = content.eval(p + off * 1.35).r;
+            half b = content.eval(p + off * 0.65).b;
+            float k = length(off) / bend;
+            half3 lit = half3(r, g.g, b) * half(1.0 + 0.5 * k) + half3(0.13 * k * k);
+            return half4(min(lit, half3(g.a)), g.a);
+        }
+    """.trimIndent()
+}

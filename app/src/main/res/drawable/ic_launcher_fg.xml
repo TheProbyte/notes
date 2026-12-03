@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- The card behind, tilted: teal. -->
+    <path android:fillColor="#3E9E94" android:pathData="M45,33 L73,37 A4,4 0 0,1 76.4,41.5 L72.5,70 A4,4 0 0,1 68,73.4 L40,69.5 A4,4 0 0,1 36.6,65 L40.5,36.4 A4,4 0 0,1 45,33 Z" />
+    <!-- The note on top: mustard, with three lines written on it. -->
+    <path android:fillColor="#E8B53A" android:pathData="M38,38 H64 A4,4 0 0,1 68,42 V72 A4,4 0 0,1 64,76 H38 A4,4 0 0,1 34,72 V42 A4,4 0 0,1 38,38 Z" />
+    <path android:strokeColor="#0D0B09" android:strokeWidth="3" android:strokeLineCap="round" android:fillColor="#00000000" android:pathData="M41,49 H61 M41,57 H61 M41,65 H53" />
+</vector>
