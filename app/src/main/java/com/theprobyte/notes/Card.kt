@@ -67,8 +67,13 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
     private var photoH = 0
     private var art: Block? = null
     private val painter = CanvasArt(ctx) { invalidate() }
-    private var meta = ArrayList<Pair<Glyphs.G?, String>>()
-    private var metaDots = ArrayList<Int>()
+    /** A chip in the card's footer: a line drawing or a ring ([ring] of the way round, for a list's ticks), and words. */
+    private class Meta(val glyph: Glyphs.G?, val text: String, val ring: Float = -1f)
+    private val meta = ArrayList<Meta>()
+    private val arc = RectF()
+    /** How many of the list items are ticked, and how many there are (0 of 0: no list). */
+    private var ticks = 0
+    private var items = 0
     private val wave = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
     private var laidFor = -1
 
@@ -172,18 +177,37 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
                     }
                     shownItems += show.size
                     lines -= show.size
+                    // How many are ticked is told by the ring in the footer.
                     val left = open.size - show.size
-                    val done = b.items.count { it.checked }
-                    val more = listOfNotNull(if (left > 0) "+ $left more" else null, if (ticked && done > 0) "$done ticked" else null).joinToString(" · ")
-                    if (more.isNotEmpty()) rows.add(Row(null, null, 0, more = more, gap = 4 * d))
+                    if (left > 0) rows.add(Row(null, null, 0, more = "+ $left more", gap = 4 * d))
                 }
             }
         }
         meta.clear()
-        metaDots.clear()
-        if (n.remindAt > 0) meta.add(Glyphs.G.BELL to Reminders.describe(n.remindAt, n.repeat).substringBefore(" ·"))
-        for (l in n.labels.take(2)) meta.add(null to l)
-        if (n.labels.size > 2) meta.add(null to "+${n.labels.size - 2}")
+        countTicks()
+        if (items > 0) meta.add(Meta(null, "$ticks of $items", ticks.toFloat() / items))
+        if (n.remindAt > 0) meta.add(Meta(Glyphs.G.BELL, Reminders.describe(n.remindAt, n.repeat).substringBefore(" ·")))
+        for (l in n.labels.take(2)) meta.add(Meta(null, l))
+        if (n.labels.size > 2) meta.add(Meta(null, "+${n.labels.size - 2}"))
+    }
+
+    private fun countTicks() {
+        val all = note.allItems.filter { it.text.isNotBlank() }
+        items = all.size
+        ticks = all.count { it.checked }
+    }
+
+    /** A small ring, [k] of the way round in teal from the top (all the way: every item ticked). */
+    private fun ring(c: Canvas, cx: Float, cy: Float, r: Float, k: Float) {
+        ink.style = Paint.Style.STROKE
+        ink.strokeWidth = 2f * d
+        ink.strokeCap = Paint.Cap.ROUND
+        ink.color = Retro.withAlpha(Retro.INK, 0.16f)
+        c.drawCircle(cx, cy, r, ink)
+        if (k <= 0f) return
+        ink.color = Retro.TEAL
+        arc.set(cx - r, cy - r, cx + r, cy + r)
+        c.drawArc(arc, -90f, 360f * k.coerceAtMost(1f), false, ink)
     }
 
     /** The compact line: what it's called, and small marks for a list, photos, a drawing, a voice note and a reminder. */
@@ -192,7 +216,9 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         lineTitled = n.title.isNotBlank()
         line = Sort.name(n).ifEmpty { if (n.images.isNotEmpty()) "Photo" else if (n.drawn) "Drawing" else if (n.voices.isNotEmpty()) "Voice note" else "Empty note" }
         marks.clear()
-        if (n.hasList) marks.add(Glyphs.G.CHECKLIST)
+        countTicks()
+        // A list with items says how far along it is instead (its ring).
+        if (n.hasList && items == 0) marks.add(Glyphs.G.CHECKLIST)
         if (n.images.isNotEmpty()) marks.add(Glyphs.G.IMAGE)
         if (n.drawn) marks.add(Glyphs.G.BRUSH)
         if (n.voices.isNotEmpty()) marks.add(Glyphs.G.MIC)
@@ -245,6 +271,13 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
             right -= 22 * d
         }
         if (marks.isNotEmpty()) right -= 4 * d
+        if (items > 0) {
+            val t = "$ticks/$items"
+            val tw = chipPaint.measureText(t)
+            c.drawText(t, right - tw, cy + 4 * d, chipPaint)
+            ring(c, right - tw - 11 * d, cy, 5.5f * d, ticks.toFloat() / items)
+            right -= tw + 24 * d
+        }
         // Labels, as many as fit while the name keeps at least half the row.
         val keep = pad + (width - 2 * pad) * 0.5f
         for (l in note.labels.asReversed()) {
@@ -367,9 +400,11 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         if (meta.isNotEmpty()) {
             y += 10 * d
             var x = pad
-            for ((g, s) in meta) {
+            for (m in meta) {
+                val s = m.text
+                val g = m.glyph
                 val tw = metaPaint.measureText(s)
-                val w = tw + 18 * d + (if (g != null) 18 * d else 0f)
+                val w = tw + 18 * d + (if (g != null || m.ring >= 0f) 18 * d else 0f)
                 if (x + w > width - pad && x > pad) break
                 rf.set(x, y, x + w, y + 26 * d)
                 ink.style = Paint.Style.FILL
@@ -380,6 +415,9 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
                     ink.color = Retro.DIM
                     ink.strokeWidth = 1.5f * d
                     Glyphs.draw(c, g, tx + 6 * d, rf.centerY(), 13 * d, ink)
+                    tx += 18 * d
+                } else if (m.ring >= 0f) {
+                    ring(c, tx + 6 * d, rf.centerY(), 5.5f * d, m.ring)
                     tx += 18 * d
                 }
                 c.drawText(s, tx, rf.centerY() + 4.3f * d, metaPaint)
