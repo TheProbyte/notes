@@ -66,6 +66,34 @@ object Media {
         return a
     }
 
+    /**
+     * A cropped and turned copy of the photo [a], saved as a new file (the original is kept, so it can
+     * be undone): [turns] quarter turns clockwise, then [crop] as parts of the turned photo. [done]
+     * gets the new photo, with the same size in its note, on the main thread (null if it failed).
+     */
+    fun edit(ctx: Context, a: Attachment, turns: Int, crop: android.graphics.RectF, done: (Attachment?) -> Unit) {
+        val app = ctx.applicationContext
+        work.execute {
+            val got = try {
+                val src = ImageDecoder.decodeBitmap(ImageDecoder.createSource(file(app, a.file))) { dec, _, _ -> dec.allocator = ImageDecoder.ALLOCATOR_SOFTWARE }
+                val m = android.graphics.Matrix().apply { postRotate(turns * 90f) }
+                val turned = if (turns % 4 == 0) src else Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
+                val x = (crop.left * turned.width).toInt().coerceIn(0, turned.width - 1)
+                val y = (crop.top * turned.height).toInt().coerceIn(0, turned.height - 1)
+                val w = (crop.width() * turned.width).toInt().coerceIn(1, turned.width - x)
+                val h = (crop.height() * turned.height).toInt().coerceIn(1, turned.height - y)
+                val out = Bitmap.createBitmap(turned, x, y, w, h)
+                val name = newId() + ".jpg"
+                val f = file(app, name)
+                val tmp = File(f.parentFile, "$name.part")
+                tmp.outputStream().use { out.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+                if (!tmp.renameTo(f)) throw java.io.IOException("rename")
+                Attachment(kind = Attachment.IMAGE, file = name, w = out.width, h = out.height, size = a.size)
+            } catch (e: Exception) { null }
+            main.post { done(got) }
+        }
+    }
+
     /** A copy of [a] about [px] wide, from memory if it's there; otherwise made in the background and handed to [got]. */
     fun thumb(ctx: Context, a: Attachment, px: Int, got: (Bitmap?) -> Unit): Bitmap? {
         val key = "${a.file}@${bucket(px)}"

@@ -13,30 +13,143 @@ import android.view.ScaleGestureDetector
 import android.view.View
 import android.widget.LinearLayout
 
-/** A photo, filling the screen: pinch or double-tap to look closer. Send it, or hold to take it out of the note. */
+/**
+ * A photo, filling the screen: pinch or double-tap to look closer. Make it wide or small in its note,
+ * crop and turn it, send it, or hold to take it out of the note.
+ */
 @SuppressLint("ViewConstructor")
-class ImageScreen(host: MainActivity, private val note: Note, private val a: Attachment, readOnly: Boolean) : Screen(host) {
+class ImageScreen(host: MainActivity, private val note: Note, private var a: Attachment, private val readOnly: Boolean) : Screen(host) {
     private val d = resources.displayMetrics.density
     private val view = Zoom(context)
+    private val cropper = Cropper(context)
+    private val dock = Ui.hbox(context)
+    private val editDock = Ui.hbox(context)
+    private val sizeButton = RoundButton(context, Glyphs.G.ROWS) { toggleSize() }.apply { size = 52 }
+    private var full: Bitmap? = null
+    private var saving = false
 
     override val way: Way get() = Way.RISE
 
     init {
         setBackgroundColor(android.graphics.Color.BLACK)
         addView(view, LayoutParams(Ui.MATCH, Ui.MATCH))
-        val dock = Ui.hbox(context)
+        addView(cropper, LayoutParams(Ui.MATCH, Ui.MATCH))
+        cropper.visibility = View.GONE
         dock.setPadding((16 * d).toInt(), 0, (16 * d).toInt(), (16 * d).toInt())
+        dock.gravity = android.view.Gravity.CENTER_VERTICAL
         dock.addView(RoundButton(context, Glyphs.G.BACK) { host.pop() }.apply { size = 52 })
         dock.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
-        dock.addView(RoundButton(context, Glyphs.G.SHARE) { send() }.apply { size = 52 })
+        fun gap() = LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { leftMargin = (10 * d).toInt() }
+        if (!readOnly) {
+            dock.addView(sizeButton, gap())
+            dock.addView(RoundButton(context, Glyphs.G.CROP) { startEdit() }.apply { size = 52 }, gap())
+        }
+        dock.addView(RoundButton(context, Glyphs.G.SHARE) { send() }.apply { size = 52 }, gap())
         if (!readOnly) {
             dock.addView(HoldRound(context, Glyphs.G.TRASH, Retro.BRICK, 600L, { host.note("Hold to take this photo out") }) { remove() }
-                .apply { size = 52 }, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { leftMargin = (10 * d).toInt() })
+                .apply { size = 52 }, gap())
         }
         addView(dock, LayoutParams(Ui.MATCH, Ui.WRAP, android.view.Gravity.BOTTOM))
-        // The full photo, read in the background, at up to twice the screen's size.
+
+        // Editing: cancel on the left, turn and done on the right.
+        editDock.setPadding((16 * d).toInt(), 0, (16 * d).toInt(), (16 * d).toInt())
+        editDock.gravity = android.view.Gravity.CENTER_VERTICAL
+        editDock.addView(RoundButton(context, Glyphs.G.CLOSE) { endEdit() }.apply { size = 52 })
+        editDock.addView(Ui.text(context, "Drag the corners to crop", 13.5f, Fonts.body, Retro.DIM).apply { gravity = android.view.Gravity.CENTER },
+            LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+        editDock.addView(RoundButton(context, Glyphs.G.ROTATE) { cropper.turn() }.apply { size = 52 })
+        editDock.addView(RoundButton(context, Glyphs.G.CHECK, filled = true) { saveEdit() }.apply { size = 60 }, gap())
+        addView(editDock, LayoutParams(Ui.MATCH, Ui.WRAP, android.view.Gravity.BOTTOM))
+        editDock.visibility = View.GONE
+        load()
+        sayScale()
+    }
+
+    override fun dockHeight(): Int = (if (editDock.isShown) editDock else dock).height
+
+    /** The full photo, read in the background, at up to 1.5 times the screen's size. */
+    private fun load() {
         val px = (maxOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels) * 1.5f).toInt()
-        Media.thumb(context, a, px) { b -> if (b != null) view.set(b) }?.let { view.set(it) }
+        Media.thumb(context, a, px) { b -> if (b != null) { full = b; view.set(b) } }?.let { full = it; view.set(it) }
+    }
+
+    // ---- Wide or small in the note ----
+
+    private fun wideNow() = a.size == Attachment.WIDE || (a.size == Attachment.AUTO && note.images.size == 1)
+
+    private fun sayScale() {
+        // The button shows what a tap makes it: small (a grid) when it's wide now, wide (rows) when it's small.
+        sizeButton.glyph = if (wideNow()) Glyphs.G.GRID else Glyphs.G.ROWS
+        sizeButton.invalidate()
+    }
+
+    private fun toggleSize() {
+        val was = a.size
+        a.size = if (wideNow()) Attachment.SMALL else Attachment.WIDE
+        Store.put(context, note)
+        sayScale()
+        host.undo.show(if (a.size == Attachment.WIDE) "Shows the whole width" else "Shows small, beside the others") {
+            a.size = was; Store.put(context, note); sayScale()
+        }
+    }
+
+    // ---- Crop and turn ----
+
+    private fun startEdit() {
+        val b = full ?: return
+        cropper.start(b)
+        cropper.visibility = View.VISIBLE
+        cropper.alpha = 0f
+        Motion.show(cropper, true, 0f)
+        view.visibility = View.INVISIBLE
+        dock.visibility = View.GONE
+        Motion.show(editDock, true)
+    }
+
+    private fun endEdit() {
+        Motion.show(cropper, false, 0f)
+        view.visibility = View.VISIBLE
+        editDock.visibility = View.GONE
+        Motion.show(dock, true)
+    }
+
+    private fun saveEdit() {
+        if (saving) return
+        val turns = cropper.turns
+        val crop = android.graphics.RectF(cropper.crop)
+        if (turns == 0 && crop.width() > 0.995f && crop.height() > 0.995f) { endEdit(); return }
+        saving = true
+        host.note("Saving…")
+        val old = a
+        Media.edit(context, old, turns, crop) { got ->
+            saving = false
+            if (got == null) { host.note("Couldn't save that photo"); return@edit }
+            val at = note.attachments.indexOf(old)
+            if (at < 0) return@edit
+            note.attachments[at] = got
+            Store.put(context, note)
+            a = got
+            endEdit()
+            load()
+            // The old photo is kept, so this can be undone.
+            host.undo.show("Photo cropped") {
+                val i = note.attachments.indexOf(got)
+                if (i >= 0) { note.attachments[i] = old; Store.put(context, note) }
+                a = old
+                load()
+            }
+        }
+    }
+
+    /** For screenshots: cropping, the frame pulled in a little and turned once. */
+    fun demoEdit() {
+        startEdit()
+        postDelayed({ cropper.demo() }, 400)
+    }
+
+    override fun onBack(): Boolean {
+        if (editDock.visibility == View.VISIBLE) { endEdit(); return true }
+        return false
     }
 
     private fun send() {
@@ -48,13 +161,161 @@ class ImageScreen(host: MainActivity, private val note: Note, private val a: Att
 
     private fun remove() {
         val at = note.attachments.indexOf(a)
-        note.attachments.remove(a)
+        val gone = a
+        note.attachments.remove(gone)
         Store.put(context, note)
         host.pop()
         host.undo.show("Photo taken out") {
-            note.attachments.add(at.coerceIn(0, note.attachments.size), a)
+            note.attachments.add(at.coerceIn(0, note.attachments.size), gone)
             Store.put(context, note)
             (host.top() as? NoteScreen)?.onShown()
+        }
+    }
+
+    /**
+     * The photo to crop and turn: a frame with corners to drag (or drag inside it to move it), the rest
+     * dimmed, thirds lines to line things up. Turning goes a quarter at a time, on a spring.
+     */
+    private class Cropper(ctx: Context) : View(ctx) {
+        private val d = resources.displayMetrics.density
+        private var bmp: Bitmap? = null
+        var turns = 0
+            private set
+        /** The crop, as parts of the turned photo (0 to 1 across and down). */
+        val crop = android.graphics.RectF(0f, 0f, 1f, 1f)
+        private val angle = Motion.follow(0f)
+        private var turning: Motion.Runner? = null
+        private val p = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+        private val dim = Paint()
+        private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val img = android.graphics.RectF()
+        private val box = android.graphics.RectF()
+
+        fun start(b: Bitmap) {
+            bmp = b
+            turns = 0
+            crop.set(0f, 0f, 1f, 1f)
+            angle.snap(0f)
+            invalidate()
+        }
+
+        fun demo() { crop.set(0.08f, 0.1f, 0.86f, 0.78f); invalidate() }
+
+        /** A quarter turn clockwise; the crop turns with the photo. */
+        fun turn() {
+            turns = (turns + 1) % 4
+            val l = crop.left; val t = crop.top; val r = crop.right; val b = crop.bottom
+            crop.set(1f - b, l, 1f - t, r)
+            Buzz.buzz(this, Buzz.Kind.TICK)
+            angle.to(angle.target + 90f)
+            turning?.cancel()
+            turning = Motion.run(this, angle, { invalidate() })
+        }
+
+        /** Where the turned photo sits on screen at [deg] degrees: fitted inside the room above the dock. */
+        private fun fitFor(deg: Float, out: android.graphics.RectF): Float {
+            val b = bmp ?: return 1f
+            val side = Math.round(deg / 90f) % 2 != 0
+            val w = if (side) b.height else b.width
+            val h = if (side) b.width else b.height
+            val padX = 24 * d
+            val top = 90 * d
+            val bottom = 130 * d
+            val k = minOf((width - 2 * padX) / w, (height - top - bottom) / h)
+            val cx = width / 2f
+            val cy = top + (height - top - bottom) / 2f
+            out.set(cx - w * k / 2f, cy - h * k / 2f, cx + w * k / 2f, cy + h * k / 2f)
+            return k
+        }
+
+        override fun onDraw(c: Canvas) {
+            val b = bmp ?: return
+            val deg = angle.value
+            // Between quarter turns the size eases from one fit to the next.
+            val lo = (Math.floor(deg / 90.0) * 90).toFloat()
+            val f = (deg - lo) / 90f
+            val k0 = fitFor(lo, img)
+            val k1 = fitFor(lo + 90f, box)
+            val k = if (f < 0.001f) k0 else k0 + (k1 - k0) * f
+            fitFor(Math.round(deg / 90f) * 90f, img)
+            c.save()
+            c.translate(img.centerX(), img.centerY())
+            c.rotate(deg)
+            c.scale(k, k)
+            c.drawBitmap(b, -b.width / 2f, -b.height / 2f, p)
+            c.restore()
+            if (turning != null && kotlin.math.abs(angle.value - angle.target) > 0.5f) { postInvalidateOnAnimation(); return }
+            // The frame, over the settled photo.
+            box.set(img.left + crop.left * img.width(), img.top + crop.top * img.height(), img.left + crop.right * img.width(), img.top + crop.bottom * img.height())
+            dim.color = Retro.withAlpha(android.graphics.Color.BLACK, 0.62f)
+            c.drawRect(0f, 0f, width.toFloat(), box.top, dim)
+            c.drawRect(0f, box.bottom, width.toFloat(), height.toFloat(), dim)
+            c.drawRect(0f, box.top, box.left, box.bottom, dim)
+            c.drawRect(box.right, box.top, width.toFloat(), box.bottom, dim)
+            line.color = Retro.withAlpha(Retro.INK, 0.28f)
+            line.strokeWidth = 1 * d
+            for (i in 1..2) {
+                val x = box.left + box.width() * i / 3f
+                val y = box.top + box.height() * i / 3f
+                c.drawLine(x, box.top, x, box.bottom, line)
+                c.drawLine(box.left, y, box.right, y, line)
+            }
+            line.color = Retro.withAlpha(Retro.INK, 0.85f)
+            line.strokeWidth = 1.4f * d
+            c.drawRect(box, line)
+            // Corners to hold: thick, in the accent.
+            line.color = Retro.MUSTARD
+            line.strokeWidth = 4 * d
+            line.strokeCap = Paint.Cap.ROUND
+            val L = 18 * d
+            for ((x, y, sx, sy) in listOf(Quad(box.left, box.top, 1f, 1f), Quad(box.right, box.top, -1f, 1f), Quad(box.left, box.bottom, 1f, -1f), Quad(box.right, box.bottom, -1f, -1f))) {
+                c.drawLine(x, y, x + sx * L, y, line)
+                c.drawLine(x, y, x, y + sy * L, line)
+            }
+        }
+
+        private data class Quad(val a: Float, val b: Float, val c: Float, val d: Float)
+
+        // Which corner (0 to 3), or 4 for the middle (moving the frame), or -1.
+        private var grab = -1
+        private var lastX = 0f
+        private var lastY = 0f
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            if (img.width() <= 0f) return true
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    val reach = 34 * d
+                    val corners = listOf(box.left to box.top, box.right to box.top, box.left to box.bottom, box.right to box.bottom)
+                    grab = corners.indices.minByOrNull { kotlin.math.hypot(corners[it].first - e.x, corners[it].second - e.y) }
+                        ?.takeIf { kotlin.math.hypot(corners[it].first - e.x, corners[it].second - e.y) < reach }
+                        ?: if (box.contains(e.x, e.y)) 4 else -1
+                    lastX = e.x; lastY = e.y
+                    if (grab >= 0) { parent?.requestDisallowInterceptTouchEvent(true); Buzz.buzz(this, Buzz.Kind.SOFT) }
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (grab < 0) return true
+                    val dx = (e.x - lastX) / img.width()
+                    val dy = (e.y - lastY) / img.height()
+                    lastX = e.x; lastY = e.y
+                    val min = 0.08f
+                    when (grab) {
+                        0 -> { crop.left = (crop.left + dx).coerceIn(0f, crop.right - min); crop.top = (crop.top + dy).coerceIn(0f, crop.bottom - min) }
+                        1 -> { crop.right = (crop.right + dx).coerceIn(crop.left + min, 1f); crop.top = (crop.top + dy).coerceIn(0f, crop.bottom - min) }
+                        2 -> { crop.left = (crop.left + dx).coerceIn(0f, crop.right - min); crop.bottom = (crop.bottom + dy).coerceIn(crop.top + min, 1f) }
+                        3 -> { crop.right = (crop.right + dx).coerceIn(crop.left + min, 1f); crop.bottom = (crop.bottom + dy).coerceIn(crop.top + min, 1f) }
+                        4 -> {
+                            val mx = dx.coerceIn(-crop.left, 1f - crop.right)
+                            val my = dy.coerceIn(-crop.top, 1f - crop.bottom)
+                            crop.offset(mx, my)
+                        }
+                    }
+                    invalidate()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> grab = -1
+            }
+            return true
         }
     }
 
