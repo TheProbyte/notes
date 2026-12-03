@@ -314,7 +314,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private fun refreshVoices() {
         voices.removeAllViews()
         for (a in note.voices) {
-            val r = VoiceRow(context, a, if (trash) null else { x -> removeVoice(x) })
+            val r = VoiceNote(context, a, if (trash) null else { x -> removeVoice(x) }, if (trash) null else { x -> writeOut(x, asked = true) })
             voices.addView(r, Ui.lp(bottom = (8 * d).toInt()))
         }
         voices.visibility = if (voices.childCount == 0) View.GONE else View.VISIBLE
@@ -764,12 +764,27 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
                 dirty = true
                 saveNow()
                 Buzz.buzz(this, Buzz.Kind.CONFIRM)
+                writeOut(a, asked = false)
             } else host.note("That was too short to keep")
         } else {
             Voice.cancel()
             Buzz.buzz(this, Buzz.Kind.SOFT)
         }
         showRow(toolsRow)
+    }
+
+    /** [a] written out on the phone (see [Transcribe]); kept with the note once it's done, even if you've left it. */
+    private fun writeOut(a: Attachment, asked: Boolean) {
+        val app = context.applicationContext
+        host.ask(android.Manifest.permission.RECORD_AUDIO) { ok ->
+            if (!ok) { if (asked) host.note("Writing out needs the microphone allowed for Notes"); return@ask }
+            Transcribe.start(app, a, asked, { msg -> host.note(msg) }) {
+                if (note.attachments.none { it === a }) return@start
+                if (isAttachedToWindow) saveNow()
+                // Words written out aren't an edit: the note's "Edited" time stays.
+                Store.put(app, note, touch = false)
+            }
+        }
     }
 
     private fun removeVoice(a: Attachment) {

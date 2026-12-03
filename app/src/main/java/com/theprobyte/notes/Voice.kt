@@ -132,6 +132,21 @@ object Voice {
         }
     }
 
+    /** How far into the playing one it is, in ms (0 if none is playing). */
+    fun positionMs(): Long {
+        val p = player ?: return 0L
+        return try { p.currentPosition.toLong() } catch (e: Exception) { 0L }
+    }
+
+    /** Plays [a] from [ms] in (a word tapped in what it says): starts it if it isn't playing. */
+    fun seek(ctx: Context, a: Attachment, ms: Long) {
+        if (playing != a.file) toggle(ctx, a)
+        val p = player ?: return
+        if (playing != a.file) return
+        try { p.seekTo(ms.coerceAtLeast(0L), MediaPlayer.SEEK_CLOSEST) } catch (e: Exception) { }
+        tell()
+    }
+
     /** Plays [a], or pauses it if it's the one playing. */
     fun toggle(ctx: Context, a: Attachment) {
         if (playing == a.file) { stopPlaying(); return }

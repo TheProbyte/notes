@@ -316,4 +316,60 @@ class CoreTest {
         val half = Gif.scale(IntArray(16) { if (it % 2 == 0) 0xFF000000.toInt() else 0xFFFFFFFF.toInt() }, 4, 4, 2, 2)
         assertEquals(0x7F, half[0] and 0xFF)
     }
+
+    // ---- Voice notes written out ----
+
+    @Test fun soundIsResampledTo16k() {
+        val out = Speech.Pcm()
+        val rs = Speech.Resampler(44100, 16000)
+        // A second of a 440 Hz tone, in uneven pieces as a decoder hands them over.
+        val tone = ShortArray(44100) { (10000 * kotlin.math.sin(2 * Math.PI * 440 * it / 44100.0)).toInt().toShort() }
+        var k = 0
+        for (n in listOf(1000, 4096, 777, 30000)) { rs.push(tone.copyOfRange(k, k + n), n, out); k += n }
+        rs.push(tone.copyOfRange(k, tone.size), tone.size - k, out)
+        assertEquals(16000.0, out.size.toDouble(), 2.0)
+        for (i in 100 until 15900 step 397) {
+            val want = 10000 * kotlin.math.sin(2 * Math.PI * 440 * i / 16000.0)
+            assertEquals(want, out.a[i].toDouble(), 400.0)
+        }
+    }
+
+    @Test fun longRecordingsAreCutWhereItsQuiet() {
+        val rate = 16000
+        // 70 seconds of sound with a quiet half second at 41 s.
+        val n = 70 * rate
+        val pcm = ShortArray(n) { i -> if (i in 41 * rate until 41 * rate + rate / 2) 0 else (8000 * kotlin.math.sin(i * 0.3)).toInt().toShort() }
+        val c = Speech.cuts(pcm, n, rate)
+        assertEquals(3, c.size)
+        assertEquals(0, c[0])
+        assertEquals(n, c[2])
+        assertTrue(c[1] in 41 * rate until 41 * rate + rate / 2)
+        assertTrue(Speech.cuts(pcm, 10 * rate, rate).contentEquals(intArrayOf(0, 10 * rate)))
+        // Sound only from 1 s to 2 s.
+        val v = Speech.voiced(ShortArray(3 * rate) { i -> if (i in rate until 2 * rate) 9000 else 0 }, 0, 3 * rate, rate)
+        assertEquals(1000L, v.first)
+        assertEquals(2000L, v.second)
+    }
+
+    @Test fun wordTimesAndLighting() {
+        val w = Speech.words("  slow verse,   chorus lifts ")
+        assertEquals(listOf("slow", "verse,", "chorus", "lifts"), w)
+        val t = Speech.spread(w, 1000, 3000)
+        assertEquals(1000L, t[0])
+        assertTrue(t.toList() == t.sorted() && t.last() < 3000)
+        assertEquals(-1, Speech.wordAt(t, 500))
+        assertEquals(0, Speech.wordAt(t, 1000))
+        assertEquals(3, Speech.wordAt(t, 2999))
+        assertTrue(Speech.sane(longArrayOf(0, 400, 900), 2000))
+        assertFalse(Speech.sane(longArrayOf(0, 900, 400), 2000))
+        assertFalse(Speech.sane(longArrayOf(0, 0, 0), 2000))
+        assertFalse(Speech.sane(longArrayOf(0, 9000), 2000))
+    }
+
+    @Test fun searchFindsWhatVoiceNotesSay() {
+        val n = Note(title = "Song idea")
+        n.attachments.add(Attachment(kind = Attachment.AUDIO, file = "a.m4a", ms = 3000, transcript = "the chorus lifts on the fourth bar"))
+        assertTrue(Search.matches(n, "chorus fourth"))
+        assertFalse(Search.matches(n, "bridge"))
+    }
 }

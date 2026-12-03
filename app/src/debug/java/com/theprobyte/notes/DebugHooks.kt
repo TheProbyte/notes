@@ -94,6 +94,8 @@ object DebugHooks {
             }
             // A photo opened from its canvas (grown out of its place there, as glass over the note).
             "photo_zoom" -> open(a, "Coast walk") { n -> n.open(n.note.images.first()) }
+            // A voice note written out, one word lit as if it were playing.
+            "transcript" -> open(a, "Song idea") { n -> lit(n) }
             "crop" -> open(a, "Coast walk") { n -> val i = ImageScreen(a, n.note, n.note.images.first(), false); a.push(i); i.postDelayed({ i.demoEdit() }, 900) }
             "pill" -> { val b = board(a); b.postDelayed({ a.undo.show("Archived") {} }, 700) }
             "quick" -> a.push(NoteScreen.fresh(a, "text"))
@@ -106,6 +108,12 @@ object DebugHooks {
                 }
             }
         }
+    }
+
+    /** The first voice note's words, the 7th lit. */
+    private fun lit(v: android.view.View) {
+        if (v is SaidView) { v.demoLit = 6; return }
+        if (v is android.view.ViewGroup) for (i in 0 until v.childCount) lit(v.getChildAt(i))
     }
 
     // ---- Made-up notes ----
@@ -132,7 +140,9 @@ object DebugHooks {
             attachments.add(picture(a, 1))
         }, 26 * h)
         add(Note(title = "Song idea", color = 1, labels = mutableListOf("Ideas"), body = "Slow verse, chorus lifts on the 4th bar").apply {
-            attachments.add(Attachment(kind = Attachment.AUDIO, file = "demo.m4a", ms = 14_000, wave = FloatArray(40) { k -> (0.25f + 0.7f * kotlin.math.abs(kotlin.math.sin(k * 0.45f))) }))
+            val said = "Slow verse, then the chorus lifts on the 4th bar. Keep the guitar quiet until the second line comes in."
+            attachments.add(Attachment(kind = Attachment.AUDIO, file = "demo.m4a", ms = 14_000, wave = FloatArray(40) { k -> (0.25f + 0.7f * kotlin.math.abs(kotlin.math.sin(k * 0.45f))) },
+                transcript = said, words = Speech.spread(Speech.words(said), 600, 13_200)))
         }, 30 * h)
         add(Note(title = "Dentist", remindAt = now + 26 * h, body = "Bring the insurance card"), 50 * h)
         add(Note(title = "", body = "The best ideas arrive while walking. Keep a pen."), 70 * h)

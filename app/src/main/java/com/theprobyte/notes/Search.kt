@@ -47,7 +47,7 @@ object Search {
         return sb.toString()
     }
 
-    /** Every word of [query] appears somewhere in the note (title, text, list items or labels), in any order. */
+    /** Every word of [query] appears somewhere in the note (title, text, list items, labels or what its voice notes say), in any order. */
     fun matches(n: Note, query: String): Boolean {
         val words = fold(query).split(Regex("\\s+")).filter { it.isNotEmpty() }
         if (words.isEmpty()) return true
@@ -55,6 +55,8 @@ object Search {
             append(n.title).append('\n').append(n.text).append('\n')
             for (it in n.allItems) append(it.text).append('\n')
             for (l in n.labels) append(l).append('\n')
+            // What its voice notes say.
+            for (a in n.attachments) if (a.transcript.isNotEmpty()) append(a.transcript).append('\n')
         })
         return words.all { hay.contains(it) }
     }
