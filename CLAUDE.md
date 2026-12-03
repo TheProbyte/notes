@@ -46,13 +46,15 @@ code habits. Read this before changing anything.
 | `Model.kt` | Notes (text with formatting spans, or a checklist), items, attachments, colours, repeats, as JSON |
 | `Store.kt` | Every note in memory, written to SQLite in the background; labels; the trash |
 | `Search.kt` | Places (all, a label, reminders, archive, trash), forgiving search, kinds |
-| `BoardScreen.kt` | The board: `Masonry` of `NoteCard`s (`Card.kt`), places and search in the dock, selecting, swipe to archive |
+| `BoardScreen.kt` | The board: `Masonry` of `NoteCard`s (`Card.kt`), places in the dock; gear, a big + (hold it for the ring) and a search circle that opens into the field; selecting, swipe to archive |
+| `ThumbRing.kt` | Hold-and-slide bubbles around the thumb (Bloom's arc, from Vault), with `Hold.attach` |
+| `SettingsScreen.kt` | Settings as in Vault: the hub (status cards, a glass tile per page, `SettingsIndex` search in the dock) and `SettingsPageScreen` per `SettingsPage` |
 | `NoteScreen.kt` | A note, grown from its card as glass over the board; the dock's tools; formatting (`Format.kt`) |
 | `ChecklistView.kt`, `Sheets.kt`, `ImageScreen.kt` | Lists (drag, tuck, tick); colour, labels and reminder sheets; a photo |
 | `Reminders.kt`, `Voice.kt`, `Media.kt` | Exact alarms and notifications; recording and playing; photos and the file provider |
 | `Backup.kt`, `Importer.kt`, `Updater.kt` | Backups and restore; Google Takeout (Keep) import; in-app updates |
 | `Widget.kt` | The home screen widget and the quick settings tile |
-| `Theme.kt`, `Ui.kt`, `Motion.kt`, `Spring.kt`, `Sheet.kt`, `Glyphs.kt`, `UndoPill.kt`, `Bits.kt` | The house kit, from Vault |
+| `Theme.kt`, `Ui.kt`, `Motion.kt` (`Motion.show`: spring fades for bars and rows), `Spring.kt`, `Sheet.kt`, `Glyphs.kt`, `UndoPill.kt`, `Bits.kt` | The house kit, from Vault |
 
 ## Kotlin traps (each one broke Bloom at least once)
 
