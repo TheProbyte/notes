@@ -93,7 +93,7 @@ object DebugHooks {
                 Item(text = "Coffee beans"), Item(text = "Lemons", checked = true), Item(text = "Eggs", checked = true))
         }, 2 * h)
         add(Note(title = "Sunday plan", color = 2, pinned = true, body = "Farmers market at 9, then the long walk along the river.\n\nCall Mum about the birthday dinner. Book the table for 7 people.").apply {
-            spans = mutableListOf(Span(0, 14, Span.BOLD), Span(64, 77, Span.UNDERLINE))
+            spans = mutableListOf(Span(0, 14, Span.BOLD), Span(77, 92, Span.UNDERLINE))
         }, 5 * h)
         add(Note(title = "Coast walk", labels = mutableListOf("Travel"), body = "Start at the lighthouse, 14 km, bring water.").apply {
             attachments.add(picture(a, 0))
