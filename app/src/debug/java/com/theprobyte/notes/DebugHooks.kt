@@ -76,6 +76,7 @@ object DebugHooks {
             "search_open" -> { val b = board(a); b.postDelayed({ b.demoSearchOpen() }, 700) }
             "wall" -> board(a)
             "wall_look" -> { board(a); a.push(SettingsScreen(a)); a.push(SettingsPageScreen(a, SettingsPage.LOOK)) }
+            "typing" -> open(a, "Sunday plan") { it.demoType() }
             "crop" -> open(a, "Coast walk") { n -> val i = ImageScreen(a, n.note, n.note.images.first(), false); a.push(i); i.postDelayed({ i.demoEdit() }, 900) }
             "pill" -> { val b = board(a); b.postDelayed({ a.undo.show("Archived") {} }, 700) }
             "quick" -> a.push(NoteScreen.fresh(a, "text"))

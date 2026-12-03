@@ -102,6 +102,16 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private val colourTool = RoundButton(context, Glyphs.G.PALETTE) { colour() }.apply { size = 44 }
     private val moreTool = RoundButton(context, Glyphs.G.MORE) { more(it) }.apply { size = 44 }
     private val doneTool = RoundButton(context, Glyphs.G.CHECK, filled = true) { host.pop() }.apply { size = 48 }
+    // Undo and redo for typing, beside Done while there's something to take back.
+    private val undoTool = GlyphTap(context, Glyphs.G.UNDO) { undo() }
+    private val redoTool = GlyphTap(context, Glyphs.G.REDO) { redo() }
+    // The steps behind and ahead (declared above init: it sets the first one).
+    private val undos = ArrayList<Snap>()
+    private val redos = ArrayList<Snap>()
+    private var base: Snap? = null
+    private var pending = false
+    private var restoring = false
+    private val commitLater = Runnable { commit() }
 
     private var dirty = false
     private var kept = !isNew
@@ -154,6 +164,76 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         watch()
         loading = false
         if (trash) readOnly()
+        base = snap()
+    }
+
+    // ---- Undo and redo: the text as it was at each pause in typing ----
+
+    private class Snap(val title: String, val body: String, val spans: List<Span>, val inTitle: Boolean, val at: Int)
+
+
+    private fun snap() = Snap(titleField.text.toString(), bodyField.text.toString(), Format.read(bodyField.text), titleField.hasFocus(),
+        if (titleField.hasFocus()) titleField.selectionStart else bodyField.selectionStart)
+
+    private fun same(a: Snap, b: Snap) = a.title == b.title && a.body == b.body &&
+        a.spans.map { Triple(it.start, it.end, it.kind) } == b.spans.map { Triple(it.start, it.end, it.kind) }
+
+    private fun typed() {
+        if (restoring || loading || base == null) return
+        pending = true
+        redos.clear()
+        removeCallbacks(commitLater)
+        postDelayed(commitLater, 650)
+        syncUndo()
+    }
+
+    /** A pause (or undo): what's there now becomes a step you can go back to. */
+    private fun commit() {
+        removeCallbacks(commitLater)
+        pending = false
+        val now = snap()
+        val b = base ?: run { base = now; return }
+        if (same(b, now)) { syncUndo(); return }
+        undos.add(b)
+        if (undos.size > 200) undos.removeAt(0)
+        base = now
+        syncUndo()
+    }
+
+    private fun undo() {
+        commit()
+        val prev = undos.removeLastOrNull() ?: return
+        base?.let { redos.add(it) }
+        put(prev)
+    }
+
+    private fun redo() {
+        commit()
+        val next = redos.removeLastOrNull() ?: return
+        base?.let { undos.add(it) }
+        put(next)
+    }
+
+    private fun put(s: Snap) {
+        restoring = true
+        titleField.setText(s.title)
+        bodyField.setText(s.body)
+        Format.apply(bodyField.text, s.spans)
+        restoring = false
+        base = s
+        val f: EditText = if (s.inTitle) titleField else bodyField
+        f.requestFocus()
+        f.setSelection(s.at.coerceIn(0, f.text.length))
+        changed()
+        Buzz.buzz(this, Buzz.Kind.SOFT)
+        syncUndo()
+    }
+
+    private fun syncUndo() {
+        val canUndo = undos.isNotEmpty() || pending
+        val canRedo = redos.isNotEmpty()
+        if (canUndo != (undoTool.visibility == View.VISIBLE)) Motion.show(undoTool, canUndo, 0f)
+        if (canRedo != (redoTool.visibility == View.VISIBLE)) Motion.show(redoTool, canRedo, 0f)
     }
 
     // ---- Filling the page from the note ----
@@ -192,7 +272,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         val w = object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun afterTextChanged(s: Editable?) { if (!loading) changed() }
+            override fun afterTextChanged(s: Editable?) { if (!loading) { changed(); typed() } }
         }
         titleField.addTextChangedListener(w)
         bodyField.addTextChangedListener(w)
@@ -342,6 +422,10 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         val tools = listOf(listTool, photoTool, micTool, bellTool, colourTool, moreTool)
         for ((i, t) in tools.withIndex()) toolsRow.addView(t, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { if (i > 0) leftMargin = (2 * d).toInt() })
         toolsRow.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+        toolsRow.addView(undoTool, LinearLayout.LayoutParams((34 * d).toInt(), (44 * d).toInt()))
+        toolsRow.addView(redoTool, LinearLayout.LayoutParams((34 * d).toInt(), (44 * d).toInt()).apply { rightMargin = (4 * d).toInt() })
+        undoTool.visibility = View.GONE
+        redoTool.visibility = View.GONE
         toolsRow.addView(doneTool)
         toolsRow.gravity = Gravity.CENTER_VERTICAL
         dock.addView(toolsRow, Ui.lp())
@@ -385,6 +469,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         if (kind == Span.H1 || kind == Span.H2) Format.heading(e, a, b, kind) else Format.toggle(e, a, b, kind)
         // Spans changing don't count as typing; count them here.
         changed()
+        typed()
         selectionMoved(a, b)
         bodyField.invalidate()
         bodyField.requestLayout()
@@ -806,6 +891,9 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     }
 
     // For screenshots (debug builds only).
+    /** For screenshots: a few words typed, so undo shows beside Done. */
+    fun demoType() { bodyField.requestFocus(); bodyField.text.append(" Bring a jacket."); commit() }
+
     fun demoSelect() { bodyField.requestFocus(); bodyField.setSelection(0, minOf(12, bodyField.text.length)) }
     fun demoRecord() {
         recLevels.clear()

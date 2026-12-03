@@ -22,7 +22,7 @@ object Glyphs {
     enum class G { BACK, PLUS, MINUS, GEAR, SEARCH, USER, KEY, CODE, GLOBE, EDIT, STAR, STAR_FILLED, TRASH, CARD, NOTE,
         DICE, QR, FOLDER, MORE, FINGER, EYE, LOCK, CHECK, CLOSE, COPY, ID, RESTORE,
         CHECKLIST, IMAGE, MIC, BELL, PALETTE, PIN, PIN_FILLED, ARCHIVE, UNARCHIVE, LABEL, SHARE, PLAY, PAUSE, STOP, GRID, ROWS,
-        TEXT, CAMERA, DOWNLOAD, CLOCK, ROTATE, CROP }
+        TEXT, CAMERA, DOWNLOAD, CLOCK, ROTATE, CROP, UNDO, REDO }
 
     private val path = Path()
     private val r = RectF()
@@ -156,6 +156,16 @@ object Glyphs {
             G.GRID -> { rect(4f, 4f, 11f, 11f, 2f); rect(13f, 4f, 20f, 11f, 2f); rect(4f, 13f, 11f, 20f, 2f); rect(13f, 13f, 20f, 20f, 2f) }
             G.ROWS -> { rect(4f, 4.5f, 20f, 10.5f, 2f); rect(4f, 13.5f, 20f, 19.5f, 2f) }
             G.TEXT -> { line(5f, 7f, 19f, 7f); line(5f, 12f, 19f, 12f); line(5f, 17f, 14f, 17f) }
+            // A step back: an arrow pointing left that comes round from below.
+            G.UNDO, G.REDO -> {
+                c.save()
+                if (g == G.REDO) c.scale(-1f, 1f, cx, cy)
+                line(9f, 5.5f, 5f, 9.5f); line(5f, 9.5f, 9f, 13.5f)
+                line(5f, 9.5f, 14f, 9.5f)
+                r.set(x(9.5f), y(9.5f), x(19f), y(19f)); c.drawArc(r, -90f, 180f, false, p)
+                line(14.25f, 19f, 8f, 19f)
+                c.restore()
+            }
             // A quarter turn: an arc with its arrow at the top right.
             G.ROTATE -> { r.set(x(5f), y(6f), x(19f), y(20f)); c.drawArc(r, -60f, 300f, false, p); line(15.5f, 4f, 15.5f, 7.9f); line(15.5f, 7.9f, 19.3f, 8.4f) }
             // Two corners of a frame, crossing.
