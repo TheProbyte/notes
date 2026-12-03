@@ -24,7 +24,7 @@ code habits. Read this before changing anything.
 ## Code
 
 - Plain Kotlin, one module, package `com.theprobyte.notes`. No Jetpack Compose, no AndroidX, no XML layouts,
-  except the widget's (`res/layout/widget*.xml`: RemoteViews must be XML). No dependencies at all.
+  except RemoteViews (`res/layout/widget*.xml` and `notify_*.xml`: they must be XML). No dependencies at all.
 - Custom Views drawn on Canvas. Paints, RectFs and Paths are made once and reused. Redraw only while
   something is moving (`Spring` + `Motion.run`).
 - Comments say what the person sees. Text lives inline (no strings.xml beyond what Android reads), in a short,
@@ -34,6 +34,9 @@ code habits. Read this before changing anything.
 ## Rules
 
 - Internet is for updates only (`Updater`: this repo's GitHub releases). Notes never sends a note anywhere.
+  Voice notes are written out on the phone (`Transcribe`: the offline recognizer only).
+- A locked note (`Locks`) shows nothing but its title on the board and in search, and nothing at all in the widget
+  or a notification.
 - Never lose a note: every change is written by `Store`'s one background writer, in order, to SQLite (WAL).
   Deleting goes to the trash first (7 days), and everything destructive can be undone.
 - `allowBackup="false"`. Backups are Notes' own zip (`Backup`), to a folder you picked.
@@ -43,16 +46,20 @@ code habits. Read this before changing anything.
 
 | File | What it does |
 |---|---|
-| `Model.kt` | Notes as a title and `Block`s (words with formatting spans, a list, or a canvas of photos and ink), items, attachments, colours, repeats, as JSON (older notes are turned into blocks on reading); `Arrange` places photos on a canvas |
+| `Model.kt` | Notes as a title and `Block`s (words with formatting spans and a style: plain, heading, quote; a list; a divider; or a canvas of photos, `Drawing`s and `Caption`s), items, attachments (voice transcripts), colours, repeats, a lock and a hand-made order, as JSON (older notes are turned into blocks on reading); `Arrange` places photos on a canvas |
 | `Store.kt` | Every note in memory, written to SQLite in the background; labels; the trash |
-| `Search.kt` | Places (all, a label, reminders, archive, trash), forgiving search, kinds |
-| `BoardScreen.kt` | The board: `Masonry` of `NoteCard`s (`Card.kt`); the dock's place button (tap: places with counts and Settings in a `MenuPop`; hold: the ring), a big + (hold it for the ring) and a search circle that opens into the field (kind pills over it while searching); selecting, swipe to archive |
+| `Search.kt`, `Smart.kt` | Places (all, a label, photos, drawings, voice, lists, reminders, archive, trash), forgiving search, kinds, `Sort` and `Order` (by hand); links, numbers, places and times in a note's words |
+| `BoardScreen.kt` | The board: `Masonry` of `NoteCard`s (`Card.kt`: cards or compact lines, list progress rings); the dock's place button (tap: places with counts, Sort, Compact view and Settings in a `MenuPop`; hold: the ring), a big + (hold it for the ring) and a search circle that opens into the field (kind pills over it while searching); selecting, swipe to archive, hold and drag to order by hand, hold over another card to merge (`Merge`) |
 | `ThumbRing.kt` | Hold-and-slide bubbles around the thumb (Bloom's arc, from Vault), with `Hold.attach` |
 | `SettingsScreen.kt` | Settings as in Vault: the hub (status cards, a glass tile per page, `SettingsIndex` search in the dock) and `SettingsPageScreen` per `SettingsPage` |
-| `NoteScreen.kt` | A note, grown out of its card (a snapshot of the card fades into the page as it widens) as glass over the board; a faint back at the top; the dock: undo and redo, and the options button (tap: `MenuPop` with tiles; hold: the ring); photo and drawing tools; undo and redo for everything; formatting (`Format.kt`) |
-| `Blocks.kt`, `CanvasView.kt`, `Ink.kt` | `BlockEditor`: a note's blocks as views, moving between them (Enter on an empty item leaves a list), turning lines into a list, merging; a canvas: tap a photo to pick it, drag to move, corners to size, all snapping, pinch, drawing and erasing; pens, colours, smoothing, cards' small drawings |
-| `ChecklistView.kt`, `Sheets.kt`, `ImageScreen.kt` | Lists (drag, tuck, tick); colour, labels and reminder sheets; a photo (crop and turn it: `Media.edit` saves a new file, the old one is kept for undo and swept a day later) |
-| `Reminders.kt`, `Voice.kt`, `Media.kt` | Exact alarms and notifications; recording and playing; photos and the file provider |
+| `NoteScreen.kt` | A note, grown out of its card (a snapshot of the card fades into the page as it widens) as glass over the board, opening where you left it; a faint back at the top; the dock: undo and redo, and the options button (tap: `MenuPop` with tiles; hold: the ring); rows above it while they matter (formatting, End list, a link or time to act on, find); photo and drawing tools; undo and redo for everything; formatting (`Format.kt`) |
+| `Blocks.kt`, `RuleView.kt`, `CanvasView.kt`, `Ink.kt`, `Shapes.kt`, `CaptionSheet.kt` | `BlockEditor`: a note's blocks as views, moving between them (Enter on an empty item leaves a list, a list at the end keeps a line under it), typed shortcuts ("- ", "[] ", "# ", "## ", "> ", "---"), turning lines into a list, merging, finding; a canvas: tap a photo, drawing or words to pick it, drag to move, corners to size, all snapping, pinch, drawing, erasing, the lasso; pens (thinner when fast), colours (the wallpaper's too), smoothing, held strokes tidied into lines, ovals and boxes; words on a canvas |
+| `ChecklistView.kt`, `Sheets.kt`, `ImageScreen.kt` | Lists (drag, tuck, tick, swipe right to tick and left to take out, drag into another list); colour, labels and reminder sheets; a photo, grown out of its canvas (crop and turn it, trim a GIF: a new file is saved, the old one is kept for undo and swept a day later) |
+| `Gif.kt`, `RangeStrip.kt`, `VideoGifScreen.kt` | Notes' own GIF reader and writer; the frame strip with two handles; a video made into a GIF |
+| `Transcribe.kt` | Voice notes written out by the phone's offline recognizer, with word times (tap a word to play from it) |
+| `Locks.kt`, `History.kt`, `HistorySheet.kt`, `Export.kt` | Fingerprint locks; a note's versions for 7 days (kept in Store's `history` table) and the slider to bring one back; a note as Markdown or a PDF |
+| `Smoothness.kt` | Settings › Help › Show smoothness: slow frames, counted over the screen |
+| `Reminders.kt`, `Voice.kt`, `Media.kt` | Exact alarms and notifications (Done, Snooze 1 hour, Tomorrow, items to tick); recording and playing; photos and the file provider |
 | `Backup.kt`, `Importer.kt`, `Updater.kt` | Backups and restore; Google Takeout (Keep) import; in-app updates |
 | `Widget.kt` | The home screen widget and the quick settings tile |
 | `UndoPill.kt` | The pill above the dock (`Screen.dockHeight`); flick it away |
