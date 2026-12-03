@@ -84,6 +84,14 @@ object DebugHooks {
             "draw" -> open(a, "Weekend away") { it.demoDraw() }
             "ring_note" -> open(a, "Sunday plan") { it.demoRing() }
             "gif_trim" -> open(a, "Little wave") { n -> val i = ImageScreen(a, n.note, n.note.images.first(), false); a.push(i); i.postDelayed({ i.demoTrim() }, 900) }
+            "video_gif" -> open(a, "Coast walk") {
+                // A short made-up clip (debug builds only), copied out of the app's assets.
+                val f = File(a.cacheDir, "demo-video.mp4")
+                if (!f.exists()) a.assets.open("demo-video.mp4").use { i -> f.outputStream().use { i.copyTo(it) } }
+                val v = VideoGifScreen(a, android.net.Uri.fromFile(f)) {}
+                a.push(v)
+                v.demoRange()
+            }
             "crop" -> open(a, "Coast walk") { n -> val i = ImageScreen(a, n.note, n.note.images.first(), false); a.push(i); i.postDelayed({ i.demoEdit() }, 900) }
             "pill" -> { val b = board(a); b.postDelayed({ a.undo.show("Archived") {} }, 700) }
             "quick" -> a.push(NoteScreen.fresh(a, "text"))

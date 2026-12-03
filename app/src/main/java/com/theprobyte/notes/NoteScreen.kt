@@ -595,10 +595,13 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     }
 
     private fun choosePhotos() {
-        host.pickPhotos { uris -> importPhotos(uris) }
+        host.pickPhotos(videos = true) { uris -> importPhotos(uris) }
     }
 
-    private fun importPhotos(uris: List<Uri>) {
+    private fun importPhotos(all: List<Uri>) {
+        // A video becomes a GIF first, on its own page; more than one go one after another.
+        val (videos, uris) = all.partition { Media.isVideo(context, it) }
+        if (videos.isNotEmpty()) gifFrom(videos)
         if (uris.isEmpty()) return
         val got = ArrayList<Attachment>()
         var left = uris.size
@@ -606,6 +609,17 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             if (a != null) got.add(a)
             if (--left == 0) addPhotos(got)
         }
+    }
+
+    /** Each video in turn, made into a GIF on its own page; each GIF lands on the canvas like a photo. */
+    private fun gifFrom(videos: List<Uri>) {
+        val u = videos.firstOrNull() ?: return
+        host.hideKeyboard()
+        saveNow()
+        host.push(VideoGifScreen(host, u) { a ->
+            // Leaving one without a GIF leaves the rest too.
+            if (a != null) { addPhotos(listOf(a)); if (videos.size > 1) post { gifFrom(videos.drop(1)) } }
+        })
     }
 
     /** Photos (or GIFs) go on the canvas at the cursor, or a new one there. */

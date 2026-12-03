@@ -219,6 +219,98 @@ object Media {
         }
     }
 
+    /** A video's length and shape, and [n] small frames spread along it for its strip (on the main thread; null if it can't be read). */
+    class VideoInfo(val ms: Long, val w: Int, val h: Int, val thumbs: List<Bitmap>)
+
+    fun videoInfo(ctx: Context, uri: Uri, n: Int, got: (VideoInfo?) -> Unit): Job {
+        val app = ctx.applicationContext
+        val job = Job()
+        work.execute {
+            val info = try {
+                val r = android.media.MediaMetadataRetriever()
+                try {
+                    r.setDataSource(app, uri)
+                    val ms = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                    var w = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                    var h = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                    val turn = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                    if (turn % 180 != 0) { val t = w; w = h; h = t }
+                    val thumbs = ArrayList<Bitmap>()
+                    for (i in 0 until n) {
+                        if (job.stopped || ms <= 0) break
+                        val t = (ms * (2 * i + 1) / (2 * n)) * 1000L
+                        r.getScaledFrameAtTime(t, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 160, 160)?.let { thumbs.add(it) }
+                    }
+                    if (ms <= 0 || w <= 0 || h <= 0) null else VideoInfo(ms, w, h, thumbs)
+                } finally { r.release() }
+            } catch (e: Exception) { null }
+            main.post { if (!job.stopped) got(info) }
+        }
+        return job
+    }
+
+    /**
+     * The video at [uri] from [fromMs] to [toMs] made into a GIF, 10 frames a second, at most
+     * [Gif.MAX_SIDE] pixels on a side, saved in Notes' storage. [progress] hears how far it is (0 to 1)
+     * and [done] gets the GIF, both on the main thread; null if it couldn't (or was stopped).
+     */
+    fun videoGif(ctx: Context, uri: Uri, fromMs: Long, toMs: Long, progress: (Float) -> Unit, done: (Attachment?) -> Unit): Job {
+        val app = ctx.applicationContext
+        val job = Job()
+        heavy.execute {
+            var tmp: File? = null
+            val got = try {
+                val r = android.media.MediaMetadataRetriever()
+                try {
+                    r.setDataSource(app, uri)
+                    val step = 100L
+                    val count = ((toMs - fromMs + step - 1) / step).toInt().coerceIn(1, Gif.MAX_FRAMES)
+                    val name = newId() + ".gif"
+                    val f = file(app, name)
+                    val part = File(f.parentFile, "$name.part").also { tmp = it }
+                    var tw = 0; var th = 0
+                    part.outputStream().buffered().use { out ->
+                        var writer: Gif.Writer? = null
+                        var held: IntArray? = null
+                        var heldMs = 0
+                        for (i in 0 until count) {
+                            if (job.stopped) break
+                            val t = (fromMs + i * step) * 1000L
+                            val raw = r.getScaledFrameAtTime(t, android.media.MediaMetadataRetriever.OPTION_CLOSEST, Gif.MAX_SIDE, Gif.MAX_SIDE)
+                            if (raw == null) { heldMs += step.toInt(); continue }
+                            val b = if (raw.config == Bitmap.Config.ARGB_8888) raw else raw.copy(Bitmap.Config.ARGB_8888, false).also { raw.recycle() }
+                            if (writer == null) {
+                                val (x, y) = Gif.fit(b.width, b.height, Gif.MAX_SIDE)
+                                tw = x; th = y
+                                writer = Gif.Writer(out, tw, th)
+                            }
+                            val px = IntArray(b.width * b.height)
+                            b.getPixels(px, 0, b.width, 0, 0, b.width, b.height)
+                            val fitted = if (b.width == tw && b.height == th) px else Gif.scale(px, b.width, b.height, tw, th)
+                            b.recycle()
+                            // Frames are written one behind, so a frame the video couldn't give lengthens the one before.
+                            held?.let { writer.add(it, heldMs) }
+                            held = fitted
+                            heldMs = step.toInt()
+                            val k = (i + 1f) / count
+                            main.post { if (!job.stopped) progress(k) }
+                        }
+                        val w = writer
+                        if (job.stopped || w == null) throw java.io.IOException("none")
+                        held?.let { w.add(it, heldMs) }
+                        w.finish()
+                    }
+                    if (!part.renameTo(f)) throw java.io.IOException("rename")
+                    Attachment(kind = Attachment.IMAGE, file = name, w = tw, h = th)
+                } finally { r.release() }
+            } catch (e: Exception) { tmp?.delete(); null } catch (e: OutOfMemoryError) { tmp?.delete(); null }
+            main.post { done(if (job.stopped) null else got) }
+        }
+        return job
+    }
+
+    fun isVideo(ctx: Context, uri: Uri) = (ctx.contentResolver.getType(uri) ?: "").startsWith("video/")
+
     /** A copy of [a] about [px] wide, from memory if it's there; otherwise made in the background and handed to [got]. */
     fun thumb(ctx: Context, a: Attachment, px: Int, got: (Bitmap?) -> Unit): Bitmap? {
         val key = "${a.file}@${bucket(px)}"
