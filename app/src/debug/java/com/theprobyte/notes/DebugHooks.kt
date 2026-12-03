@@ -98,6 +98,13 @@ object DebugHooks {
                 n.blocks.add(5, Block.rule())
                 pdfPage(a, n)
             }
+            // The shade, opened by the script: a list to tick, a plain note and a locked one.
+            "notify" -> {
+                board(a)
+                Reminders.notify(a, note("Dentist"))
+                Reminders.notify(a, Note(title = "Bank details", body = "Never shown", locked = true))
+                Reminders.notify(a, note("Groceries"))
+            }
             "history" -> { seedHistory(); open(a, "Sunday plan") { n -> HistorySheet(a, n.note) { }.show(n).demoBack(2) } }
             // For measuring smoothness: a note grown out of its card and shrunk back, 3 times.
             "motion_open" -> {

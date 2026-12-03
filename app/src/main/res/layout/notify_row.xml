@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One item still to tick in a reminder: tap anywhere on it to tick it. -->
+<TextView xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/notify_row"
+    android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="36dp"
+    android:gravity="center_vertical" android:paddingTop="4dp" android:paddingBottom="4dp"
+    android:textAppearance="@android:style/TextAppearance.Material.Notification" android:textSize="15sp"
+    android:maxLines="2" android:ellipsize="end" />

@@ -38,6 +38,16 @@ done
 for s in history export_pdf; do shot "$s"; done
 for s in ${EXTRA_SHOTS:-}; do shot "$s"; done
 
+# Reminders in the shade: a list to tick, a plain note, a locked one.
+wake
+"$A" shell am start -n $P/.MainActivity --es shot notify > /dev/null
+sleep 3
+"$A" shell cmd statusbar expand-notifications || true
+sleep 2
+"$A" exec-out screencap -p > "$OUT/notify.png"
+"$A" shell cmd statusbar collapse || true
+echo "shot notify"
+
 # The quick note Android opens for "new note" (the notes-app role).
 wake
 "$A" shell am start -n $P/.QuickNoteActivity -a android.intent.action.CREATE_NOTE > /dev/null
