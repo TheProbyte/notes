@@ -582,10 +582,12 @@ open class MainActivity : Activity() {
         launch(i, onPicked)
     }
 
-    /** Photos, through Android's photo picker (it only hands over the ones you pick). */
-    fun pickPhotos(onPicked: (List<Uri>) -> Unit) {
-        val i = Intent(android.provider.MediaStore.ACTION_PICK_IMAGES).setType("image/*")
+    /** Photos (and with [videos], videos too), through Android's photo picker (it only hands over the ones you pick). */
+    fun pickPhotos(videos: Boolean = false, onPicked: (List<Uri>) -> Unit) {
+        val i = Intent(android.provider.MediaStore.ACTION_PICK_IMAGES)
             .putExtra(android.provider.MediaStore.EXTRA_PICK_IMAGES_MAX, 10)
+        // With no type, the picker offers photos and videos both.
+        if (!videos) i.type = "image/*"
         val code = nextRequest++
         multi[code] = onPicked
         try {
@@ -593,7 +595,7 @@ open class MainActivity : Activity() {
             startActivityForResult(i, code)
         } catch (e: Exception) {
             multi.remove(code)
-            openFile("image/*") { u -> if (u != null) onPicked(listOf(u)) }
+            openFile(if (videos) "*/*" else "image/*") { u -> if (u != null) onPicked(listOf(u)) }
         }
     }
     private val multi = HashMap<Int, (List<Uri>) -> Unit>()

@@ -412,7 +412,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private fun refreshVoices() {
         voices.removeAllViews()
         for (a in note.voices) {
-            val r = VoiceRow(context, a, if (trash) null else { x -> removeVoice(x) })
+            val r = VoiceNote(context, a, if (trash) null else { x -> removeVoice(x) }, if (trash) null else { x -> writeOut(x, asked = true) })
             voices.addView(r, Ui.lp(bottom = (8 * d).toInt()))
         }
         voices.visibility = if (voices.childCount == 0) View.GONE else View.VISIBLE
@@ -705,10 +705,13 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     }
 
     private fun choosePhotos() {
-        host.pickPhotos { uris -> importPhotos(uris) }
+        host.pickPhotos(videos = true) { uris -> importPhotos(uris) }
     }
 
-    private fun importPhotos(uris: List<Uri>) {
+    private fun importPhotos(all: List<Uri>) {
+        // A video becomes a GIF first, on its own page; more than one go one after another.
+        val (videos, uris) = all.partition { Media.isVideo(context, it) }
+        if (videos.isNotEmpty()) gifFrom(videos)
         if (uris.isEmpty()) return
         val got = ArrayList<Attachment>()
         var left = uris.size
@@ -716,6 +719,17 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             if (a != null) got.add(a)
             if (--left == 0) addPhotos(got)
         }
+    }
+
+    /** Each video in turn, made into a GIF on its own page; each GIF lands on the canvas like a photo. */
+    private fun gifFrom(videos: List<Uri>) {
+        val u = videos.firstOrNull() ?: return
+        host.hideKeyboard()
+        saveNow()
+        host.push(VideoGifScreen(host, u) { a ->
+            // Leaving one without a GIF leaves the rest too.
+            if (a != null) { addPhotos(listOf(a)); if (videos.size > 1) post { gifFrom(videos.drop(1)) } }
+        })
     }
 
     /** Photos (or GIFs) go on the canvas at the cursor, or a new one there. */
@@ -833,7 +847,18 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         host.hideKeyboard()
         saveNow()
         photoOpen = true
-        host.push(ImageScreen(host, note, a, readOnly = trash))
+        host.push(ImageScreen(host, note, a, readOnly = trash, spot = { x -> photoSpot(x) }))
+    }
+
+    /** Where [a] sits on its canvas on screen (window coordinates), if it's there and in view: the photo grows out of it. */
+    private fun photoSpot(a: Attachment): RectF? {
+        val b = note.blocks.firstOrNull { k -> k.pics.any { it.id == a.id } } ?: return null
+        val v = editor.viewOf(b) as? CanvasView ?: return null
+        if (!v.isAttachedToWindow || v.width == 0) return null
+        val r = v.picRect(b.pics.first { it.id == a.id })
+        val sv = IntArray(2)
+        page.scroll.getLocationInWindow(sv)
+        return r.takeIf { it.bottom > sv[1] && it.top < sv[1] + page.scroll.height }
     }
 
     // ---- Drawing ----
@@ -933,12 +958,27 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
                 dirty = true
                 saveNow()
                 Buzz.buzz(this, Buzz.Kind.CONFIRM)
+                writeOut(a, asked = false)
             } else host.note("That was too short to keep")
         } else {
             Voice.cancel()
             Buzz.buzz(this, Buzz.Kind.SOFT)
         }
         showRow(toolsRow)
+    }
+
+    /** [a] written out on the phone (see [Transcribe]); kept with the note once it's done, even if you've left it. */
+    private fun writeOut(a: Attachment, asked: Boolean) {
+        val app = context.applicationContext
+        host.ask(android.Manifest.permission.RECORD_AUDIO) { ok ->
+            if (!ok) { if (asked) host.note("Writing out needs the microphone allowed for Notes"); return@ask }
+            Transcribe.start(app, a, asked, { msg -> host.note(msg) }) {
+                if (note.attachments.none { it === a }) return@start
+                if (isAttachedToWindow) saveNow()
+                // Words written out aren't an edit: the note's "Edited" time stays.
+                Store.put(app, note, touch = false)
+            }
+        }
     }
 
     private fun removeVoice(a: Attachment) {
