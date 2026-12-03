@@ -43,6 +43,8 @@ object DebugHooks {
         val p = NotesApp.prefs(a)
         p.columns = if (shot == "board_one") 1 else 2
         p.boardFilter = ""
+        p.boardSort = Sort.EDITED
+        p.compact = shot == "board_compact"
         // Colours from a made-up wallpaper (a blue sea) for "wall" only; Bloom's for the rest.
         val wall = shot == "wall" || shot == "wall_look"
         p.wallColors = wall
@@ -54,6 +56,7 @@ object DebugHooks {
             "search" -> { val b = board(a); b.postDelayed({ b.demoSearch("tomato") }, 700) }
             "plus" -> { val b = board(a); b.postDelayed({ b.demoPlus() }, 700) }
             "places" -> { val b = board(a); b.postDelayed({ b.demoPlaces() }, 700) }
+            "board_sort" -> { val b = board(a); b.postDelayed({ b.demoSort() }, 700) }
             "ring_places" -> { val b = board(a); b.postDelayed({ b.demoPlaceRing() }, 700) }
             "archive" -> { val b = board(a); b.postDelayed({ b.demoPlace("archive") }, 500) }
             "trash" -> { val b = board(a); b.postDelayed({ b.demoPlace("trash") }, 500) }

@@ -83,14 +83,74 @@ object Search {
         return matches(n, f.query)
     }
 
-    /** The notes [f] shows, in board order: pinned first, then the most recently edited (reminders soonest first, trash newest first). */
-    fun board(all: Collection<Note>, f: Filter): List<Note> {
+    /**
+     * The notes [f] shows, in board order: pinned first, then by [sort] (most recently edited, newest,
+     * by title, or where you put them); reminders soonest first, the trash newest first.
+     */
+    fun board(all: Collection<Note>, f: Filter, sort: Int = Sort.EDITED): List<Note> {
         val list = all.filter { shows(it, f) }
         return when (f.place) {
             Filter.Place.REMINDERS -> list.sortedBy { it.remindAt }
             Filter.Place.TRASH -> list.sortedByDescending { it.trashed }
-            Filter.Place.ARCHIVE -> list.sortedByDescending { it.edited }
-            else -> list.sortedWith(compareByDescending<Note> { it.pinned && !it.archived }.thenByDescending { it.edited })
+            Filter.Place.ARCHIVE -> list.sortedWith(Sort.by(sort))
+            else -> list.sortedWith(compareByDescending<Note> { it.pinned && !it.archived }.then(Sort.by(sort)))
         }
     }
+}
+
+/** How the board is ordered (chosen at the foot of the places list): by last edit, by when made, by title, or by hand. */
+object Sort {
+    const val EDITED = 0
+    const val CREATED = 1
+    const val TITLE = 2
+    const val HAND = 3
+    val NAMES = listOf("Edited", "Created", "Title", "By hand")
+
+    /** What a note is called on the board: its title, or its first line (a locked note only its title). */
+    fun name(n: Note): String = n.title.trim().ifEmpty { if (n.locked) "" else n.plainBody().lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty() }
+
+    fun by(sort: Int): Comparator<Note> = when (sort) {
+        CREATED -> compareByDescending<Note> { it.created }
+        // A to Z (accents and case forgiven); notes with no words at all at the end.
+        TITLE -> compareBy<Note> { name(it).isEmpty() }.thenBy { Search.fold(name(it)) }.thenByDescending { it.edited }
+        HAND -> compareByDescending<Note> { it.order }.thenByDescending { it.edited }
+        else -> compareByDescending<Note> { it.edited }
+    }
+}
+
+/**
+ * Putting a note where you dropped it on the board by hand: bigger [Note.order] is higher. Numbers
+ * are left far apart (1000s), so a move usually changes only the note moved.
+ */
+object Order {
+    const val STEP = 1000L
+
+    /**
+     * [section] is the notes in one part of the board (pinned, or the rest) as they now sit, with
+     * [moved] already where it was dropped. [renumber]: give every one a fresh number in this order
+     * (the board has just been switched to By hand). Returns each note that changes and its new number.
+     */
+    fun drop(section: List<Note>, moved: Note, renumber: Boolean): List<Pair<Note, Long>> {
+        val i = section.indexOf(moved)
+        if (i < 0) return emptyList()
+        if (!renumber) {
+            val above = section.getOrNull(i - 1)?.order
+            val below = section.getOrNull(i + 1)?.order
+            val want: Long? = when {
+                above == null && below == null -> null
+                above == null -> below!! + STEP
+                below == null -> above - STEP
+                above - below >= 2 -> below + (above - below) / 2
+                else -> null
+            }
+            // Still in order with the ones around it: only the moved note changes.
+            if (want != null && want != 0L && (above == null || want < above) && (below == null || want > below)) return listOf(moved to want)
+            if (above == null && below == null) return emptyList()
+        }
+        val n = section.size
+        return section.mapIndexedNotNull { k, x -> val o = (n - k) * STEP; if (x.order != o) x to o else null }
+    }
+
+    /** Where a new note goes when the board is By hand: above everything. */
+    fun top(all: Collection<Note>): Long = (all.maxOfOrNull { it.order } ?: 0L).coerceAtLeast(0L) + STEP
 }

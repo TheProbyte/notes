@@ -234,4 +234,41 @@ class CoreTest {
         assertEquals("hello there", back.voices[0].transcript)
         assertEquals(900L, back.voices[0].words[1])
     }
+
+    @Test fun boardSortsFourWays() {
+        val now = System.currentTimeMillis()
+        val a = Note(title = "Banana", created = now - 3000, edited = now - 3000)
+        val b = Note(title = "", body = "apple pie", created = now - 1000, edited = now - 2000)
+        val c = Note(title = "Cherry", created = now - 2000, edited = now)
+        val p = Note(title = "Zed", pinned = true, created = now - 9000, edited = now - 9000)
+        val all = listOf(a, b, c, p)
+        fun order(s: Int) = Search.board(all, Filter(), s).map { it.title.ifEmpty { "-" } }
+        assertEquals(listOf("Zed", "Cherry", "-", "Banana"), order(Sort.EDITED))
+        assertEquals(listOf("Zed", "-", "Cherry", "Banana"), order(Sort.CREATED))
+        // A note with no title goes by its first line.
+        assertEquals(listOf("Zed", "-", "Banana", "Cherry"), order(Sort.TITLE))
+        a.order = 3000; b.order = 1000; c.order = 2000
+        assertEquals(listOf("Zed", "Banana", "Cherry", "-"), order(Sort.HAND))
+    }
+
+    @Test fun droppingByHandMovesOnlyWhatItMust() {
+        val a = Note(title = "a", order = 3000)
+        val b = Note(title = "b", order = 2000)
+        val c = Note(title = "c", order = 1000)
+        // c dropped between a and b: only c changes, to between them.
+        val ch = Order.drop(listOf(a, c, b), c, renumber = false)
+        assertEquals(1, ch.size)
+        assertEquals(2500L, ch[0].second)
+        // To the top and the bottom.
+        assertEquals(4000L, Order.drop(listOf(c, a, b), c, false)[0].second)
+        val w = Note(title = "w", order = 5000)
+        assertEquals(1000L, Order.drop(listOf(a, b, w), w, false)[0].second)
+        // No room between them: all of them are numbered afresh, in the order they now sit.
+        val x = Note(title = "x", order = 5); val y = Note(title = "y", order = 4); val z = Note(title = "z", order = 0)
+        val fresh = Order.drop(listOf(x, z, y), z, false).associate { it.first.title to it.second }
+        assertEquals(3000L, fresh["x"]); assertEquals(2000L, fresh["z"]); assertEquals(1000L, fresh["y"])
+        // Switched to By hand: what's on the board now is kept as it is.
+        val r = Order.drop(listOf(a, c, b), c, renumber = true).associate { it.first.title to it.second }
+        assertEquals(2000L, r["c"]); assertEquals(1000L, r["b"]); assertFalse("a" in r)
+    }
 }

@@ -706,8 +706,10 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
                 topMargin = (4 * d).toInt(); bottomMargin = (4 * d).toInt(); leftMargin = (14 * d).toInt(); rightMargin = (14 * d).toInt()
             })
         }
-        // A long list (many labels) scrolls inside the card instead of running off the top.
-        val many = rows.size > 9
+        // A long list (many labels) scrolls inside the card instead of running off the top: as many rows
+        // show as the screen has room for above the dock.
+        val room = ((resources.displayMetrics.heightPixels / d - 240f) / 50f).toInt().coerceAtLeast(9)
+        val many = rows.size > room
         val into = if (many) Ui.vbox(ctx) else card
         for (r in rows) {
             if ((r.holdMs > 0 || r.gap) && into.childCount > 0) {
@@ -725,7 +727,7 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
             sv.isVerticalScrollBarEnabled = false
             sv.overScrollMode = View.OVER_SCROLL_NEVER
             sv.addView(into)
-            card.addView(sv, LinearLayout.LayoutParams(Ui.MATCH, (9 * 50 * d).toInt()))
+            card.addView(sv, LinearLayout.LayoutParams(Ui.MATCH, (room * 50 * d).toInt()))
             lines.add(sv)
         }
         card.alpha = 0f

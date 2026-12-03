@@ -128,6 +128,9 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private val placesHolder = FrameLayout(context)
     private var placesSig = ""
     private var placesMenu: MenuPop? = null
+    private val prefs = NotesApp.prefs(context)
+    /** How the board is ordered (one of [Sort]'s). */
+    private var sort = prefs.boardSort
     private val kindsRow = kindPills()
     private val normalRow = FrameLayout(context)
     private val searchField = Ui.input(context, "Search notes").apply {
@@ -306,7 +309,13 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             val n = Search.board(all, f).size
             MenuPop.Row(if (f.place == Filter.Place.ALL) "All notes" else name, glyphOf(f), colourOf(f),
                 detail = if (n == 0) null else "$n", on = f.key() == filter.key()) { go(f) }
-        } + MenuPop.Row("Settings", Glyphs.G.GEAR, gap = true) { host.push(SettingsScreen(host)) }
+        } + MenuPop.Row("Sort", Glyphs.G.SORT, detail = Sort.NAMES[sort], gap = true) { post { openSort() } } +
+            MenuPop.Row("Settings", Glyphs.G.GEAR) { host.push(SettingsScreen(host)) }
+        pop(rows)
+    }
+
+    /** A small list over the board from the place button; the board softens behind it. */
+    private fun pop(rows: List<MenuPop.Row>): MenuPop {
         lateinit var m: MenuPop
         m = MenuPop(context, placeButton, rows, { host.note(it) }, {
             if (placesMenu === m) { placesMenu = null; Motion.blurBehind(page, false) }
@@ -315,6 +324,24 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         // The board softens behind the list, so the places read clearly over it.
         Motion.blurBehind(page, true)
         m.open(this)
+        return m
+    }
+
+    /** The places list's Sort: how the board is ordered, the one it's in now lit. */
+    private fun openSort() {
+        if (placesMenu != null) return
+        val glyphs = listOf(Glyphs.G.EDIT, Glyphs.G.CLOCK, Glyphs.G.TEXT, Glyphs.G.GRIP)
+        pop(Sort.NAMES.mapIndexed { i, name ->
+            MenuPop.Row(name, glyphs[i], Retro.MUSTARD, on = i == sort) { setSort(i) }
+        })
+    }
+
+    private fun setSort(to: Int) {
+        if (to == sort) return
+        sort = to
+        prefs.boardSort = to
+        page.scroll.smoothScrollTo(0, 0)
+        refresh()
     }
 
     /** Hold the place button: the places bloom around your thumb; slide to one and let go. */
@@ -480,7 +507,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         if (filter.place == Filter.Place.LABEL && filter.label !in Store.labels) filter = Filter(query = filter.query, kinds = filter.kinds)
         buildPlaces()
         grid.columns = NotesApp.prefs(context).columns
-        val list = Search.board(Store.all(), filter)
+        val list = Search.board(Store.all(), filter, sort)
         selected.retainAll(list.map { it.id }.toSet())
         val views = ArrayList<View>()
         val sectioned = !filter.searching && (filter.place == Filter.Place.ALL || filter.place == Filter.Place.LABEL)
@@ -728,6 +755,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         val n = Note(isList = kind == "list")
         if (filter.place == Filter.Place.LABEL) filter.label?.let { n.labels.add(it) }
         if (filter.place == Filter.Place.ARCHIVE) n.archived = false
+        // Sorted by hand, a new note goes at the top.
+        if (sort == Sort.HAND) n.order = Order.top(Store.all())
         val r = if (plus.isShown) rectOf(plus) else null
         host.push(NoteScreen(host, n, from = r, start = kind, isNew = true))
     }
@@ -781,6 +810,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     }
     fun demoSearchOpen() { openSearch() }
     fun demoPlaces() { openPlaces() }
+    fun demoSort() { openSort() }
     fun demoPlaceRing() {
         val a = IntArray(2)
         placeButton.getLocationOnScreen(a)
