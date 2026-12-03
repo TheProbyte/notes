@@ -105,7 +105,19 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private val listRow = Ui.hbox(context)
     private var untickPill: TextView? = null
     private var listShown = false
-    private val focusWatch = android.view.ViewTreeObserver.OnGlobalFocusChangeListener { _, now -> listFocus(now) }
+    private val focusWatch = android.view.ViewTreeObserver.OnGlobalFocusChangeListener { _, now -> listFocus(now); if (now !is NoteEdit) showSmart(null) }
+    // With the cursor on a link, a number, a place or a time: open it, call it, or set a reminder for it.
+    private val smartRow = Ui.hbox(context)
+    private var smartPill: TextView? = null
+    private var smartFound: Smart.Found? = null
+    private var smartShown = false
+    // Finding words in the note.
+    private val findRow = Ui.hbox(context)
+    private val findField = Ui.input(context, "Find in this note")
+    private val findCount = Ui.text(context, "", 13f, Fonts.mono, Retro.DIM)
+    private var hits: List<BlockEditor.Hit> = emptyList()
+    private var hitAt = 0
+    private var finding = false
     private val recRow = Ui.hbox(context)
     private val recWave = Wave(context).apply { color = Retro.BRICK }
     private val recTime = Ui.text(context, "0:00", 14f, Fonts.mono, Retro.INK)
@@ -188,6 +200,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         if (trash) { titleField.isFocusable = false; titleField.isLongClickable = false }
         base = snap()
         syncUndo()
+        restoreSpot()
     }
 
     // ---- From the editor ----
@@ -477,6 +490,11 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         listRow.addView(untickPill, LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()))
         listRow.visibility = View.GONE
         dock.addView(listRow, Ui.lp(bottom = (10 * d).toInt()))
+        smartPill = formatPill("") { smartFound?.let { act(it) } }
+        smartRow.addView(smartPill, LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()))
+        smartRow.visibility = View.GONE
+        dock.addView(smartRow, Ui.lp(bottom = (10 * d).toInt()))
+        buildFind(dock)
 
         // Recording.
         val dot = View(context).apply {
@@ -589,6 +607,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
 
     private fun selectionMoved(e: NoteEdit, a: Int, b: Int) {
         if (loading) return
+        showSmart(if (a == b && a >= 0 && e.hasFocus() && !trash) editor.smartAt(e, a) else null)
         val show = a != b && e.hasFocus()
         if (show) {
             formatting = e
@@ -646,6 +665,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         rows.add(MenuPop.Row(if (note.archived) "Unarchive" else "Archive", if (note.archived) Glyphs.G.UNARCHIVE else Glyphs.G.ARCHIVE) { archive(!note.archived) })
         rows.add(MenuPop.Row("Make a copy", Glyphs.G.COPY) { copyNote() })
         rows.add(MenuPop.Row("Send", Glyphs.G.SHARE) { share() })
+        rows.add(MenuPop.Row("Find in note", Glyphs.G.FIND) { openFind() })
         rows.add(MenuPop.Row("History", Glyphs.G.HISTORY) { history() })
         rows.add(MenuPop.Row("Save as PDF", Glyphs.G.DOWNLOAD) { saveOut(pdf = true) })
         rows.add(MenuPop.Row("Save as Markdown", Glyphs.G.DOWNLOAD) { saveOut(pdf = false) })
@@ -1212,6 +1232,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     }
 
     override fun leave(done: () -> Unit) {
+        rememberSpot()
         onLeavingEarly()
         val board = under as? BoardScreen
         board?.landing(note.id)
@@ -1296,6 +1317,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     }
 
     override fun onBack(): Boolean {
+        if (finding) { closeFind(); return true }
         ring?.let { if (!it.closing) { it.close(); return true } }
         menu?.let { if (!it.closing) { it.close(); return true } }
         sheet?.let { if (it.parent != null) { it.close(); sheet = null; return true } }
@@ -1305,6 +1327,155 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         val f = formatting
         if (formatShown && f != null) { f.setSelection(f.selectionEnd); return true }
         return false
+    }
+
+    // ---- Links, numbers, places and times ----
+
+    private fun showSmart(f: Smart.Found?) {
+        val show = f != null && !(f.kind == Smart.WHEN && (f.at <= System.currentTimeMillis() || note.remindAt == f.at))
+        if (show && f != null) {
+            smartFound = f
+            smartPill?.text = when (f.kind) {
+                Smart.LINK -> "Open " + f.value.substringAfter("://").removePrefix("www.").substringBefore('/')
+                Smart.MAIL -> "Write to " + f.value
+                Smart.PHONE -> "Call " + f.value
+                Smart.PLACE -> "Show on a map"
+                else -> "Remind me " + Reminders.describe(f.at, Repeat.NONE)
+            }
+        }
+        if (show == smartShown) return
+        smartShown = show
+        Motion.show(smartRow, show, 12f)
+    }
+
+    private fun act(f: Smart.Found) {
+        if (f.kind == Smart.WHEN) { remindAt(f.at); showSmart(null); return }
+        val uri = when (f.kind) {
+            Smart.LINK -> Uri.parse(f.value)
+            Smart.MAIL -> Uri.parse("mailto:" + f.value)
+            Smart.PHONE -> Uri.parse("tel:" + f.value)
+            else -> Uri.parse("geo:0,0?q=" + Uri.encode(f.value))
+        }
+        val i = android.content.Intent(if (f.kind == Smart.PHONE) android.content.Intent.ACTION_DIAL else if (f.kind == Smart.MAIL) android.content.Intent.ACTION_SENDTO else android.content.Intent.ACTION_VIEW, uri)
+        try { host.startActivity(i) } catch (_: android.content.ActivityNotFoundException) { host.note("Nothing on the phone opens that") }
+    }
+
+    /** A reminder at [at], from a time in the words. */
+    private fun remindAt(at: Long) {
+        host.ask(android.Manifest.permission.POST_NOTIFICATIONS) { ok ->
+            if (!ok) host.note("Reminders need notifications. Allow them in Android's settings")
+            val was = note.remindAt
+            val wasRepeat = note.repeat
+            note.remindAt = at
+            note.repeat = Repeat.NONE
+            Reminders.cancel(context, note)
+            Reminders.schedule(context, note)
+            keepMeta()
+            Buzz.buzz(this, Buzz.Kind.CONFIRM)
+            host.undo.show("Reminder " + Reminders.describe(at, Repeat.NONE)) {
+                note.remindAt = was
+                note.repeat = wasRepeat
+                Reminders.cancel(context, note)
+                if (was > 0) Reminders.schedule(context, note)
+                keepMeta()
+            }
+        }
+    }
+
+    // ---- Finding words ----
+
+    private fun buildFind(dock: LinearLayout) {
+        findField.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_ACTION_SEARCH
+        findField.setOnEditorActionListener { _, _, _ -> stepFind(1); true }
+        findField.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) { if (finding) runFind() }
+        })
+        val up = GlyphTap(context, Glyphs.G.BACK, Retro.INK) { stepFind(-1) }.apply { rotation = 90f }
+        val down = GlyphTap(context, Glyphs.G.BACK, Retro.INK) { stepFind(1) }.apply { rotation = -90f }
+        val shut = GlyphTap(context, Glyphs.G.CLOSE, Retro.DIM) { closeFind() }
+        val pill = Ui.pill(context, null, findField, findCount)
+        pill.setPadding((16 * d).toInt(), (6 * d).toInt(), (12 * d).toInt(), (6 * d).toInt())
+        findRow.gravity = Gravity.CENTER_VERTICAL
+        findRow.addView(pill, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+        for (g in listOf(up, down, shut)) findRow.addView(g, LinearLayout.LayoutParams((40 * d).toInt(), (40 * d).toInt()).apply { leftMargin = (4 * d).toInt() })
+        findRow.visibility = View.GONE
+        dock.addView(findRow, Ui.lp(bottom = (10 * d).toInt()))
+    }
+
+    private fun openFind() {
+        finding = true
+        editor.unpick()
+        Motion.show(findRow, true, 12f)
+        findField.requestFocus()
+        findField.selectAll()
+        host.showKeyboard(findField)
+        runFind()
+    }
+
+    private fun runFind() {
+        hits = editor.find(findField.text.toString())
+        hitAt = 0
+        showHits()
+    }
+
+    private fun stepFind(by: Int) {
+        if (hits.isEmpty()) return
+        hitAt = (hitAt + by + hits.size) % hits.size
+        Buzz.buzz(this, Buzz.Kind.SOFT)
+        showHits()
+    }
+
+    private fun showHits() {
+        val q = findField.text.toString()
+        findCount.text = when {
+            q.isBlank() -> ""
+            hits.isEmpty() -> "None"
+            else -> "${hitAt + 1} of ${hits.size}"
+        }
+        if (hits.isEmpty()) editor.clearFind() else editor.showFind(hits, hitAt)
+    }
+
+    private fun closeFind() {
+        finding = false
+        hits = emptyList()
+        editor.clearFind()
+        host.hideKeyboard()
+        Motion.show(findRow, false, 12f)
+    }
+
+    // ---- Where you were ----
+
+    private val spots get() = context.getSharedPreferences("note_spots", android.content.Context.MODE_PRIVATE)
+
+    /** How far down the note was, and where the cursor was, for next time. */
+    private fun rememberSpot() {
+        if (trash || note.isEmpty) return
+        val f = editor.current()
+        val y = page.scroll.scrollY
+        val all = spots.all
+        val ed = spots.edit()
+        // Only the last 300 notes' places are kept.
+        if (all.size > 300) for (k in all.keys.take(all.size - 300)) ed.remove(k)
+        ed.putString(note.id, listOf(y.toString(), f?.block.orEmpty(), f?.item.orEmpty(), (f?.at ?: 0).toString()).joinToString("|")).apply()
+    }
+
+    private fun restoreSpot() {
+        if (isNew || trash || start.isNotEmpty()) return
+        val p = spots.getString(note.id, null)?.split('|') ?: return
+        if (p.size < 4) return
+        val y = p[0].toIntOrNull() ?: 0
+        val f = p[1].takeIf { it.isNotEmpty() }?.let { BlockEditor.Focus(it, p[2].ifEmpty { null }, p[3].toIntOrNull() ?: 0) }
+        val sv = page.scroll
+        sv.viewTreeObserver.addOnGlobalLayoutListener(object : android.view.ViewTreeObserver.OnGlobalLayoutListener {
+            override fun onGlobalLayout() {
+                if ((sv.getChildAt(0)?.height ?: 0) <= 0) return
+                sv.viewTreeObserver.removeOnGlobalLayoutListener(this)
+                if (f != null) editor.rest(f)
+                sv.scrollTo(0, y)
+            }
+        })
     }
 
     override fun onAttachedToWindow() {

@@ -157,6 +157,16 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
         Motion.show(done, showTicked, 6f)
     }
 
+    /** Every item's field (for finding words in the note). */
+    fun edits(): List<EditText> = rows.values.map { it.edit }
+
+    /** [id]'s field, unfolding the ticked items if it's among them. */
+    fun editOf(id: String): EditText? {
+        val r = rows[id] ?: return null
+        if (r.parent === done && !showTicked) foldTicked()
+        return r.edit
+    }
+
     /** Every row shows its item as it is now (after the items changed underneath). */
     fun syncAll() { for (r in rows.values) r.sync() }
 

@@ -9,6 +9,7 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.widget.EditText
 import android.widget.LinearLayout
 
 /**
@@ -124,6 +125,7 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
             events.selection(e, a, z)
         }
         e.setOnFocusChangeListener { _, has -> if (has) last = Focus(b.id, null, e.selectionStart) }
+        val marker = Runnable { marks(e) }
         e.addTextChangedListener(object : TextWatcher {
             var at = 0
             var n = 0
@@ -133,6 +135,8 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
                 if (setting) return
                 b.text = s?.toString().orEmpty()
                 events.changed()
+                e.removeCallbacks(marker)
+                e.postDelayed(marker, 350)
                 // Typed shortcuts, and Enter out of a heading or a quote: once the field has finished changing.
                 val t = b.text
                 if (n == 1 && b.style == Block.PLAIN) shortcutAt(t, at)?.let { (start, kind) -> post { shortcut(b, start, at + 1, kind) } }
@@ -267,7 +271,94 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         val t = SpannableStringBuilder(b.text)
         Format.apply(t, b.spans)
         e.setText(t)
+        marks(e)
         setting = false
+    }
+
+    // ---- Things to act on: links, numbers, places, times ----
+
+    /** A web address, a number or a place, in teal and underlined; a time, in mustard. Shown only, never kept. */
+    private class LinkMark(val kind: Int) : android.text.style.CharacterStyle(), android.text.style.UpdateAppearance {
+        override fun updateDrawState(tp: android.text.TextPaint) {
+            tp.color = if (kind == Smart.WHEN) Retro.blend(Retro.INK, Retro.MUSTARD, 0.6f) else Retro.blend(Retro.INK, Retro.TEAL, 0.65f)
+            tp.isUnderlineText = kind != Smart.WHEN
+        }
+    }
+
+    private fun marks(e: EditText) {
+        val t = e.text ?: return
+        for (m in t.getSpans(0, t.length, LinkMark::class.java)) t.removeSpan(m)
+        for (f in Smart.find(t.toString())) t.setSpan(LinkMark(f.kind), f.start, f.end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
+
+    /** What's at [pos] in [e]'s words that could be opened, called or set as a reminder. */
+    fun smartAt(e: EditText, pos: Int): Smart.Found? = Smart.find(e.text.toString()).firstOrNull { pos in it.start..it.end }
+
+    // ---- Finding words ----
+
+    /** One place the words were found: in a block (and an item of a list), from [start] to [end]. */
+    class Hit(val block: String, val item: String?, val start: Int, val end: Int)
+
+    private class FindMark(color: Int) : android.text.style.BackgroundColorSpan(color)
+
+    /** Everywhere [q] is in the note's words and lists, in order. */
+    fun find(q: String): List<Hit> {
+        if (q.isBlank()) return emptyList()
+        flush()
+        val out = ArrayList<Hit>()
+        fun all(t: String, each: (Int) -> Unit) {
+            var i = t.indexOf(q, 0, ignoreCase = true)
+            while (i >= 0) { each(i); i = t.indexOf(q, i + q.length, ignoreCase = true) }
+        }
+        for (b in note.blocks) when (b.kind) {
+            Block.TEXT -> all(b.text) { out.add(Hit(b.id, null, it, it + q.length)) }
+            Block.LIST -> for (item in b.items) all(item.text) { out.add(Hit(b.id, item.id, it, it + q.length)) }
+        }
+        return out
+    }
+
+    private fun fieldOf(h: Hit): EditText? = when (val v = views[h.block]) {
+        is NoteEdit -> v
+        is ChecklistView -> h.item?.let { v.editOf(it) }
+        else -> null
+    }
+
+    /** Lights every hit faintly and the [at]th one brightly, and scrolls it into sight. */
+    fun showFind(hits: List<Hit>, at: Int) {
+        clearFind()
+        for ((i, h) in hits.withIndex()) {
+            val t = fieldOf(h)?.text ?: continue
+            if (h.end > t.length) continue
+            t.setSpan(FindMark(Retro.withAlpha(Retro.MUSTARD, if (i == at) 0.8f else 0.28f)), h.start, h.end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        val h = hits.getOrNull(at) ?: return
+        val e = fieldOf(h) ?: return
+        e.post {
+            val l = e.layout ?: return@post
+            val line = l.getLineForOffset(h.start.coerceAtMost(e.text.length))
+            val r = android.graphics.Rect(0, e.paddingTop + l.getLineTop(line), e.width, e.paddingTop + l.getLineBottom(line))
+            e.requestRectangleOnScreen(r, false)
+        }
+    }
+
+    fun clearFind() {
+        fun strip(t: android.text.Editable?) { if (t != null) for (m in t.getSpans(0, t.length, FindMark::class.java)) t.removeSpan(m) }
+        for (v in views.values) when (v) {
+            is NoteEdit -> strip(v.text)
+            is ChecklistView -> for (e in v.edits()) strip(e.text)
+        }
+    }
+
+    /** Puts the cursor back where it was when you last left the note, without bringing up the keyboard. */
+    fun rest(f: Focus) {
+        val e = when (val v = views[f.block]) {
+            is NoteEdit -> v
+            is ChecklistView -> f.item?.let { v.editOf(it) }
+            else -> null
+        } ?: return
+        e.requestFocus()
+        e.setSelection(f.at.coerceIn(0, e.text.length))
+        last = f
     }
 
     // ---- The cursor ----
