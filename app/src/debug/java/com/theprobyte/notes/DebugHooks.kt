@@ -93,6 +93,8 @@ object DebugHooks {
             "wall" -> board(a)
             "wall_look" -> { board(a); a.push(SettingsScreen(a)); a.push(SettingsPageScreen(a, SettingsPage.LOOK)) }
             "typing" -> open(a, "Sunday plan") { it.demoType() }
+            "smart" -> open(a, "Sunday plan") { it.demoSmart() }
+            "find" -> open(a, "Sunday plan") { it.demoFind("the") }
             "mixed" -> open(a, "Weekend away")
             "pick" -> open(a, "Coast walk") { it.demoPick() }
             "draw" -> open(a, "Weekend away") { it.demoDraw() }

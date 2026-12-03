@@ -1560,6 +1560,13 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         (editor.viewOf(b) as? NoteEdit)?.let { it.requestFocus(); it.text.append(" Bring a jacket.") }
         commit()
     }
+    /** For screenshots: a time typed, the cursor on it, and the reminder it offers. */
+    fun demoSmart() {
+        val b = note.blocks.firstOrNull { it.kind == Block.TEXT } ?: return
+        (editor.viewOf(b) as? NoteEdit)?.let { it.requestFocus(); it.text.append("\nCall Sam tomorrow 9am"); it.setSelection(it.text.length) }
+    }
+    /** For screenshots: finding words. */
+    fun demoFind(q: String) { openFind(); findField.setText(q) }
     fun demoSelect() {
         val b = note.blocks.firstOrNull { it.kind == Block.TEXT } ?: return
         (editor.viewOf(b) as? NoteEdit)?.let { it.requestFocus(); it.setSelection(0, minOf(12, it.text.length)) }
