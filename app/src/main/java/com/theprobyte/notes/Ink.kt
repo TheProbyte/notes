@@ -57,14 +57,20 @@ object Ink {
         return p
     }
 
-    /** Every stroke of [b], on a canvas [w] wide whose top left is where [c] is now; highlighter first, under the ink. */
-    fun draw(c: Canvas, b: Block, w: Float, skip: Stroke? = null) {
-        if (b.ink.isEmpty()) return
+    /** Every drawing on [b], on a canvas [w] wide whose top left is where [c] is now (all but [skip]). */
+    fun draw(c: Canvas, b: Block, w: Float, skip: Drawing? = null) {
+        for (k in b.drawings) if (k !== skip) draw(c, k, w)
+    }
+
+    /** One drawing where it sits, at its size; its highlighter first, under its ink. */
+    fun draw(c: Canvas, k: Drawing, w: Float) {
+        if (k.strokes.isEmpty()) return
         c.save()
-        c.scale(w, w)
-        for (pass in 0..1) for (k in b.ink) {
-            if (k === skip || (k.pen == Stroke.HIGHLIGHT) != (pass == 0)) continue
-            c.drawPath(path(k), paint(k))
+        c.translate(k.x * w, k.y * w)
+        c.scale(k.s * w, k.s * w)
+        for (pass in 0..1) for (st in k.strokes) {
+            if ((st.pen == Stroke.HIGHLIGHT) != (pass == 0)) continue
+            c.drawPath(path(st), paint(st))
         }
         c.restore()
     }

@@ -80,15 +80,25 @@ class CoreTest {
     @Test fun mixedNotesAndDrawingsSurviveJson() {
         val n = Note(title = "Mixed")
         n.blocks = arrayListOf(Block.text("Before"), Block.list(listOf(Item(text = "One"))), Block.text("After"),
-            Block.canvas(0.5f).apply { ink.add(Stroke(0xFF112233.toInt(), 0.01f, Stroke.MARKER, floatArrayOf(0.1f, 0.2f, 0.3f, 0.4f))) })
+            Block.canvas(0.5f).apply {
+                drawings.add(Drawing(x = 0.2f, y = 0.1f, s = 0.5f, strokes = mutableListOf(Stroke(0xFF112233.toInt(), 0.01f, Stroke.MARKER, floatArrayOf(0.1f, 0.2f, 0.3f, 0.4f)))))
+                captions.add(Caption(x = 0.1f, y = 0.3f, text = "Here"))
+            }, Block.rule(), Block.styled(Block.QUOTE, "Said"))
         val back = Note.fromJson(JSONObject(n.toJson().toString()))
-        assertEquals(listOf(Block.TEXT, Block.LIST, Block.TEXT, Block.CANVAS), back.blocks.map { it.kind })
-        assertEquals("Before\nAfter", back.text)
+        assertEquals(listOf(Block.TEXT, Block.LIST, Block.TEXT, Block.CANVAS, Block.RULE, Block.TEXT), back.blocks.map { it.kind })
+        assertEquals(Block.QUOTE, back.blocks[5].style)
+        assertEquals("Before\nAfter\nSaid", back.text)
+        assertEquals("Here", back.blocks[3].captions[0].text)
         assertFalse(back.isList)
         assertTrue(back.hasList)
-        val k = back.blocks[3].ink[0]
+        val dr = back.blocks[3].drawings[0]
+        assertEquals(0.5f, dr.s, 0.0002f)
+        val k = dr.strokes[0]
         assertEquals(Stroke.MARKER, k.pen)
         assertEquals(0.3f, k.pts[2], 0.0002f)
+        // Where it reaches on the canvas: its own space moved and halved.
+        val b = dr.bounds()
+        assertEquals(0.2f + 0.5f * (0.1f - 0.005f), b[0], 0.0002f)
         assertTrue(back.drawn)
         assertTrue(back.plain().contains("☐ One"))
     }
@@ -200,5 +210,28 @@ class CoreTest {
         assertEquals(1f, w.max(), 0.001f)
         assertTrue(w.all { it in 0f..1f })
         assertEquals(10, Voice.squash(emptyList(), 10).size)
+    }
+
+    @Test fun olderDrawingsBecomeOneDrawing() {
+        val o = JSONObject("""{"id":"n","title":"","blocks":[{"id":"c","t":"canvas","tall":0.5,"ink":[{"c":1,"w":0.01,"k":0,"p":[1000,2000,3000,4000]}]}]}""")
+        val n = Note.fromJson(o)
+        val c = n.blocks[0]
+        assertEquals(1, c.drawings.size)
+        assertEquals(0f, c.drawings[0].x, 0f)
+        assertEquals(1f, c.drawings[0].s, 0f)
+        assertEquals(0.4f, c.drawings[0].strokes[0].pts[3], 0.0002f)
+        assertTrue(n.drawn)
+    }
+
+    @Test fun lockedOrderAndTranscriptsSurviveJson() {
+        val n = Note(title = "Secret")
+        n.locked = true
+        n.order = 42L
+        n.attachments.add(Attachment(kind = Attachment.AUDIO, file = "a.m4a", ms = 3000, transcript = "hello there", words = longArrayOf(0, 900)))
+        val back = Note.fromJson(JSONObject(n.toJson().toString()))
+        assertTrue(back.locked)
+        assertEquals(42L, back.order)
+        assertEquals("hello there", back.voices[0].transcript)
+        assertEquals(900L, back.voices[0].words[1])
     }
 }

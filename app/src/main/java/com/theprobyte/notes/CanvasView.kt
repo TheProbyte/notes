@@ -507,11 +507,15 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
         invalidate()
     }
 
+    /** The drawing new strokes go into while drawing (made with the first stroke). */
+    private var target: Drawing? = null
+
     private fun finishStroke() {
         if (n >= 2) {
             val ww = w
-            val norm = FloatArray(n) { pts[it] / ww }
-            block.ink.add(Stroke(color, pen.width, pen.kind, norm))
+            val t = target?.takeIf { it in block.drawings } ?: Drawing().also { block.drawings.add(it); target = it }
+            val norm = FloatArray(n) { i -> if (i % 2 == 0) t.inX(pts[i] / ww) else t.inY(pts[i] / ww) }
+            t.strokes.add(Stroke(color, pen.width / t.s, pen.kind, norm))
             events.changed()
         }
         n = 0
@@ -520,9 +524,12 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
     }
 
     private fun erase(x: Float, y: Float) {
-        val it = block.ink.iterator()
         var any = false
-        while (it.hasNext()) if (Ink.hits(it.next(), x / w, y / w, 12 * d / w)) { it.remove(); any = true }
+        for (k in block.drawings) {
+            val it = k.strokes.iterator()
+            while (it.hasNext()) if (Ink.hits(it.next(), k.inX(x / w), k.inY(y / w), 12 * d / w / k.s)) { it.remove(); any = true }
+        }
+        block.drawings.removeAll { it.strokes.isEmpty() && it !== target }
         if (any) { erased = true; Buzz.buzz(this, Buzz.Kind.TICK); invalidate() }
     }
 

@@ -137,8 +137,9 @@ object DebugHooks {
                 Block.text("Cabin key is under the blue pot."),
                 Block.canvas(0.4f).apply {
                     val pts = FloatArray(60) { i -> if (i % 2 == 0) 0.1f + (i / 2) * 0.028f else 0.2f + 0.08f * kotlin.math.sin((i / 2) * 0.4f) }
-                    ink.add(Stroke(0xFF5FA8D3.toInt(), Ink.PENS[2].width, Stroke.MARKER, pts))
-                    ink.add(Stroke(Retro.INK, Ink.PENS[1].width, Stroke.PEN, floatArrayOf(0.7f, 0.1f, 0.75f, 0.05f, 0.82f, 0.08f, 0.86f, 0.16f, 0.8f, 0.24f, 0.72f, 0.2f, 0.7f, 0.1f)))
+                    drawings.add(Drawing(strokes = mutableListOf(
+                        Stroke(0xFF5FA8D3.toInt(), Ink.PENS[2].width, Stroke.MARKER, pts),
+                        Stroke(Retro.INK, Ink.PENS[1].width, Stroke.PEN, floatArrayOf(0.7f, 0.1f, 0.75f, 0.05f, 0.82f, 0.08f, 0.86f, 0.16f, 0.8f, 0.24f, 0.72f, 0.2f, 0.7f, 0.1f)))))
                 },
             )
         }, 10 * h)

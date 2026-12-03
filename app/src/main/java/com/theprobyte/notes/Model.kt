@@ -29,6 +29,10 @@ class Attachment(
     var ms: Long = 0L,
     /** A voice note's loudness, 0 to 1, for its waveform. */
     var wave: FloatArray = FloatArray(0),
+    /** A voice note written out (made on the phone), or "". */
+    var transcript: String = "",
+    /** When each word of [transcript] (split on spaces) is said, in ms from the start; empty if not known. */
+    var words: LongArray = LongArray(0),
 ) {
     companion object {
         const val IMAGE = "image"
@@ -90,7 +94,10 @@ class Pic(val id: String, var x: Float, var y: Float, var w: Float) {
     fun copy() = Pic(id, x, y, w)
 }
 
-/** A line drawn with a finger on a canvas. [pts] are x, y pairs and [width] its thickness, all as parts of the canvas's width. */
+/**
+ * A line drawn with a finger. [pts] are x, y pairs and [width] its thickness, in its [Drawing]'s own
+ * space (where 1 is the canvas's width while the drawing is at its first size).
+ */
 class Stroke(val color: Int, val width: Float, val pen: Int, val pts: FloatArray) {
     companion object {
         const val PEN = 0
@@ -101,22 +108,101 @@ class Stroke(val color: Int, val width: Float, val pen: Int, val pts: FloatArray
 }
 
 /**
- * Part of a note, one after another down the page: words (with formatting), a checklist, or a canvas
- * (photos you move and size freely, and drawing). A note can mix them: some words, a list, more words.
+ * A drawing on a canvas, picked, moved and sized as one thing, like a photo. Its strokes keep their
+ * own space; it sits at [x], [y] at [s] times that size (all as parts of the canvas's width).
+ */
+class Drawing(val id: String = newId(), var x: Float = 0f, var y: Float = 0f, var s: Float = 1f,
+              val strokes: MutableList<Stroke> = ArrayList()) {
+    /** Where it reaches on its canvas: left, top, right, bottom, as parts of the width (all 0 if it's empty). */
+    fun bounds(out: FloatArray = FloatArray(4)): FloatArray {
+        if (strokes.isEmpty()) { out.fill(0f); return out }
+        var l = Float.MAX_VALUE; var t = Float.MAX_VALUE; var r = -Float.MAX_VALUE; var b = -Float.MAX_VALUE
+        for (k in strokes) {
+            val h = k.width / 2f
+            var i = 0
+            while (i + 1 < k.pts.size) {
+                val px = k.pts[i]; val py = k.pts[i + 1]
+                if (px - h < l) l = px - h
+                if (px + h > r) r = px + h
+                if (py - h < t) t = py - h
+                if (py + h > b) b = py + h
+                i += 2
+            }
+        }
+        out[0] = x + l * s; out[1] = y + t * s; out[2] = x + r * s; out[3] = y + b * s
+        return out
+    }
+
+    /** A point on the canvas, in its own space. */
+    fun inX(cx: Float) = (cx - x) / s
+    fun inY(cy: Float) = (cy - y) / s
+
+    fun toJson(): JSONObject = JSONObject().put("id", id).put("x", q(x)).put("y", q(y)).put("s", q(s)).put("k", JSONArray().apply {
+        for (k in strokes) put(JSONObject().put("c", k.color).put("w", q(k.width)).put("k", k.pen)
+            .put("p", JSONArray().apply { for (v in k.pts) put((v * 10000).roundToInt()) }))
+    })
+
+    fun copy(): Drawing = fromJson(toJson())
+
+    companion object {
+        private fun q(v: Float) = (v * 10000).roundToInt() / 10000.0
+
+        fun strokesOf(a: JSONArray?): MutableList<Stroke> {
+            val out = ArrayList<Stroke>()
+            if (a == null) return out
+            for (i in 0 until a.length()) {
+                val j = a.getJSONObject(i)
+                val p = j.optJSONArray("p") ?: continue
+                val pts = FloatArray(p.length() / 2 * 2) { k -> p.getInt(k) / 10000f }
+                if (pts.size >= 2) out.add(Stroke(j.optInt("c"), j.optDouble("w", 0.01).toFloat(), j.optInt("k"), pts))
+            }
+            return out
+        }
+
+        fun fromJson(o: JSONObject) = Drawing(o.optString("id").ifEmpty { newId() }, o.optDouble("x").toFloat(), o.optDouble("y").toFloat(),
+            o.optDouble("s", 1.0).toFloat().coerceIn(0.02f, 50f), strokesOf(o.optJSONArray("k")))
+    }
+}
+
+/** Words set anywhere on a canvas (a label on a drawing or a photo): [size] is the letters' height as a part of the width. */
+class Caption(val id: String = newId(), var x: Float = 0f, var y: Float = 0f, var size: Float = 0.055f,
+              var color: Int = 0, var text: String = "") {
+    fun toJson(): JSONObject = JSONObject().put("id", id).put("x", (x * 10000).roundToInt() / 10000.0).put("y", (y * 10000).roundToInt() / 10000.0)
+        .put("z", (size * 10000).roundToInt() / 10000.0).put("c", color).put("t", text)
+    fun copy() = Caption(id, x, y, size, color, text)
+    /** About how far down it reaches (lines of text at its size). */
+    val bottom: Float get() = y + size * 1.35f * (text.count { it == '\n' } + 1)
+
+    companion object {
+        fun fromJson(o: JSONObject) = Caption(o.optString("id").ifEmpty { newId() }, o.optDouble("x").toFloat(), o.optDouble("y").toFloat(),
+            o.optDouble("z", 0.055).toFloat().coerceIn(0.015f, 0.4f), o.optInt("c"), o.optString("t"))
+    }
+}
+
+/**
+ * Part of a note, one after another down the page: words (plain, a heading, a smaller heading or a
+ * quote, with formatting), a checklist, a canvas (photos, drawings and words you place freely), or a
+ * divider. A note can mix them: some words, a list, more words.
  */
 class Block(val id: String = newId(), val kind: Int) {
     var text = ""
+    /** How words look: [PLAIN], [H1], [H2] or [QUOTE]. */
+    var style = PLAIN
     var spans: MutableList<Span> = ArrayList()
     var items: MutableList<Item> = ArrayList()
     var pics: MutableList<Pic> = ArrayList()
-    var ink: MutableList<Stroke> = ArrayList()
+    var drawings: MutableList<Drawing> = ArrayList()
+    var captions: MutableList<Caption> = ArrayList()
     /** A canvas's height, as a part of its width. */
     var tall = 0.6f
+
+    val inked: Boolean get() = drawings.any { it.strokes.isNotEmpty() }
 
     val isBlank: Boolean get() = when (kind) {
         TEXT -> text.isBlank()
         LIST -> items.all { it.text.isBlank() }
-        else -> pics.isEmpty() && ink.isEmpty()
+        RULE -> true
+        else -> pics.isEmpty() && !inked && captions.all { it.text.isBlank() }
     }
 
     fun toJson(): JSONObject {
@@ -124,8 +210,10 @@ class Block(val id: String = newId(), val kind: Int) {
         when (kind) {
             TEXT -> {
                 o.put("t", "text").put("body", text)
+                if (style != PLAIN) o.put("s", style)
                 if (spans.isNotEmpty()) o.put("spans", JSONArray().apply { for (s in spans) put(JSONArray().put(s.start).put(s.end).put(s.kind)) })
             }
+            RULE -> o.put("t", "rule")
             LIST -> {
                 o.put("t", "list")
                 o.put("items", JSONArray().apply { for (it in items) put(JSONObject().put("id", it.id).put("t", it.text).put("c", it.checked).put("i", it.indent)) })
@@ -133,10 +221,9 @@ class Block(val id: String = newId(), val kind: Int) {
             else -> {
                 o.put("t", "canvas").put("tall", q(tall))
                 if (pics.isNotEmpty()) o.put("pics", JSONArray().apply { for (p in pics) put(JSONObject().put("id", p.id).put("x", q(p.x)).put("y", q(p.y)).put("w", q(p.w))) })
-                if (ink.isNotEmpty()) o.put("ink", JSONArray().apply {
-                    for (k in ink) put(JSONObject().put("c", k.color).put("w", q(k.width)).put("k", k.pen)
-                        .put("p", JSONArray().apply { for (v in k.pts) put((v * 10000).roundToInt()) }))
-                })
+                val drawn = drawings.filter { it.strokes.isNotEmpty() }
+                if (drawn.isNotEmpty()) o.put("drawings", JSONArray().apply { for (k in drawn) put(k.toJson()) })
+                if (captions.isNotEmpty()) o.put("captions", JSONArray().apply { for (c in captions) if (c.text.isNotBlank()) put(c.toJson()) })
             }
         }
         return o
@@ -148,10 +235,18 @@ class Block(val id: String = newId(), val kind: Int) {
         const val TEXT = 0
         const val LIST = 1
         const val CANVAS = 2
+        const val RULE = 3
+
+        const val PLAIN = 0
+        const val H1 = 1
+        const val H2 = 2
+        const val QUOTE = 3
 
         fun text(s: String = "", spans: List<Span> = emptyList()) = Block(kind = TEXT).also { it.text = s; it.spans = spans.map { x -> Span(x.start, x.end, x.kind) }.toMutableList() }
         fun list(items: List<Item> = listOf(Item())) = Block(kind = LIST).also { it.items = items.toMutableList() }
         fun canvas(tall: Float = 0.6f) = Block(kind = CANVAS).also { it.tall = tall }
+        fun rule() = Block(kind = RULE)
+        fun styled(style: Int, s: String = "") = Block(kind = TEXT).also { it.style = style; it.text = s }
 
         private fun q(v: Float) = (v * 10000).roundToInt() / 10000.0
 
@@ -174,16 +269,17 @@ class Block(val id: String = newId(), val kind: Int) {
                             b.pics.add(Pic(j.getString("id"), j.optDouble("x").toFloat(), j.optDouble("y").toFloat(), j.optDouble("w", 1.0).toFloat().coerceIn(0.05f, 1f)))
                         }
                     }
-                    o.optJSONArray("ink")?.let { a ->
-                        for (i in 0 until a.length()) {
-                            val j = a.getJSONObject(i)
-                            val p = j.optJSONArray("p") ?: continue
-                            val pts = FloatArray(p.length() / 2 * 2) { k -> p.getInt(k) / 10000f }
-                            if (pts.size >= 2) b.ink.add(Stroke(j.optInt("c"), j.optDouble("w", 0.01).toFloat(), j.optInt("k"), pts))
-                        }
-                    }
+                    o.optJSONArray("drawings")?.let { a -> for (i in 0 until a.length()) b.drawings.add(Drawing.fromJson(a.getJSONObject(i))) }
+                    // Drawn before drawings could be picked up: all of it is one drawing, where it was.
+                    Drawing.strokesOf(o.optJSONArray("ink")).takeIf { it.isNotEmpty() }?.let { b.drawings.add(0, Drawing(strokes = it)) }
+                    o.optJSONArray("captions")?.let { a -> for (i in 0 until a.length()) b.captions.add(Caption.fromJson(a.getJSONObject(i))) }
                 }
-                else -> Block(id, TEXT).also { b -> b.text = o.optString("body"); b.spans = readSpans(o.optJSONArray("spans"), b.text.length) }
+                "rule" -> Block(id, RULE)
+                else -> Block(id, TEXT).also { b ->
+                    b.text = o.optString("body")
+                    b.style = o.optInt("s").coerceIn(PLAIN, QUOTE)
+                    b.spans = readSpans(o.optJSONArray("spans"), b.text.length)
+                }
             }
         }
 
@@ -224,6 +320,10 @@ class Note(
     var remindAt: Long = 0L,
     var repeat: Int = Repeat.NONE,
     var attachments: MutableList<Attachment> = ArrayList(),
+    /** Opens only with your fingerprint (or the phone's PIN); its words stay off the board, search, the widget and notifications. */
+    var locked: Boolean = false,
+    /** Where you put it on the board by hand (bigger is higher); 0 if you never moved it. */
+    var order: Long = 0L,
 ) {
     var blocks: MutableList<Block> = arrayListOf(if (isList) Block.list() else Block.text(body))
 
@@ -239,7 +339,7 @@ class Note(
     val hasList get() = blocks.any { it.kind == Block.LIST }
     /** Only a checklist (with perhaps a canvas): shown as a list on the board and in the widget. */
     val isList get() = hasList && blocks.none { it.kind == Block.TEXT && it.text.isNotBlank() }
-    val drawn get() = blocks.any { it.ink.isNotEmpty() }
+    val drawn get() = blocks.any { it.inked }
 
     /** Nothing written, ticked, drawn or attached: a note opened and left alone is dropped, as in Keep. */
     val isEmpty get() = title.isBlank() && blocks.all { it.isBlank } && attachments.isEmpty()
@@ -250,7 +350,13 @@ class Note(
     fun plainBody(): String {
         val parts = ArrayList<String>()
         for (b in blocks) when (b.kind) {
-            Block.TEXT -> if (b.text.isNotBlank()) parts.add(b.text.trimEnd())
+            Block.TEXT -> if (b.text.isNotBlank()) parts.add(when (b.style) {
+                Block.H1 -> "# "
+                Block.H2 -> "## "
+                Block.QUOTE -> "> "
+                else -> ""
+            } + b.text.trimEnd())
+            Block.RULE -> parts.add("———")
             Block.LIST -> parts.add(b.items.joinToString("\n") { (if (it.indent > 0) "    " else "") + (if (it.checked) "☑ " else "☐ ") + it.text })
         }
         return parts.joinToString("\n")
@@ -297,6 +403,8 @@ class Note(
         o.put("created", created)
         o.put("edited", edited)
         if (remindAt > 0) { o.put("remind", remindAt); o.put("repeat", repeat) }
+        if (locked) o.put("locked", true)
+        if (order != 0L) o.put("order", order)
         if (attachments.isNotEmpty()) {
             val a = JSONArray()
             for (x in attachments) {
@@ -304,6 +412,8 @@ class Note(
                 if (x.w > 0) j.put("w", x.w).put("h", x.h)
                 if (x.ms > 0) j.put("ms", x.ms)
                 if (x.wave.isNotEmpty()) j.put("wave", JSONArray().apply { for (v in x.wave) put((v * 100).toInt()) })
+                if (x.transcript.isNotEmpty()) j.put("said", x.transcript)
+                if (x.words.isNotEmpty()) j.put("when", JSONArray().apply { for (v in x.words) put(v) })
                 a.put(j)
             }
             o.put("files", a)
@@ -324,13 +434,16 @@ class Note(
             n.edited = o.optLong("edited", n.created)
             n.remindAt = o.optLong("remind")
             n.repeat = o.optInt("repeat")
+            n.locked = o.optBoolean("locked")
+            n.order = o.optLong("order")
             val sizes = HashMap<String, Int>()
             o.optJSONArray("files")?.let { a ->
                 for (i in 0 until a.length()) {
                     val j = a.getJSONObject(i)
                     val wave = j.optJSONArray("wave")?.let { w -> FloatArray(w.length()) { w.getInt(it) / 100f } } ?: FloatArray(0)
+                    val said = j.optJSONArray("when")?.let { w -> LongArray(w.length()) { w.getLong(it) } } ?: LongArray(0)
                     val x = Attachment(j.optString("id").ifEmpty { newId() }, j.getString("kind"), j.getString("file"),
-                        j.optInt("w"), j.optInt("h"), j.optLong("ms"), wave)
+                        j.optInt("w"), j.optInt("h"), j.optLong("ms"), wave, j.optString("said"), said)
                     if (j.has("size")) sizes[x.id] = j.optInt("size")
                     n.attachments.add(x)
                 }
@@ -374,14 +487,16 @@ object Arrange {
     fun bottom(b: Block, n: Note): Float {
         var y = 0f
         for (p in b.pics) y = maxOf(y, p.y + p.w * aspect(n.attachment(p.id)))
-        for (k in b.ink) { var i = 1; while (i < k.pts.size) { y = maxOf(y, k.pts[i] + k.width / 2f); i += 2 } }
+        val r = FloatArray(4)
+        for (k in b.drawings) if (k.strokes.isNotEmpty()) y = maxOf(y, k.bounds(r)[3])
+        for (c in b.captions) if (c.text.isNotBlank()) y = maxOf(y, c.bottom)
         return y
     }
 
     /** Adds [a] to [b]: the first fills the width; later ones go two to a row, below what's there. */
     fun place(b: Block, a: Attachment, n: Note) {
         val bottom = bottom(b, n)
-        if (b.pics.isEmpty() && b.ink.isEmpty()) {
+        if (b.pics.isEmpty() && !b.inked) {
             b.pics.add(Pic(a.id, 0f, 0f, 1f))
         } else {
             // Beside the last photo, if it's a half one with room to its right; otherwise on a new row.

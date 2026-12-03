@@ -1153,10 +1153,10 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     fun demoDraw() {
         draw()
         val c = drawingOn ?: return
-        val k = c.block
+        val k = Drawing().also { c.block.drawings.add(it) }
         fun wave(y: Float, amp: Float, col: Int, pen: Ink.Pen) {
             val pts = FloatArray(80) { i -> if (i % 2 == 0) 0.08f + (i / 2) * 0.021f else y + amp * kotlin.math.sin((i / 2) * 0.35f) }
-            k.ink.add(Stroke(col, pen.width, pen.kind, pts))
+            k.strokes.add(Stroke(col, pen.width, pen.kind, pts))
         }
         wave(0.16f, 0.04f, Ink.COLORS[0], Ink.PENS[1])
         wave(0.3f, 0.06f, Ink.COLORS[2], Ink.PENS[2])
