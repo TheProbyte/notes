@@ -50,8 +50,13 @@ object DebugHooks {
         p.wallColors = wall
         if (wall) p.wallPhotoColors = intArrayOf(0xFF4F8FD6.toInt(), 0xFF5CC8B4.toInt(), 0xFFE9A35B.toInt(), 0xFFB9C96A.toInt(), 0xFFD9584A.toInt())
         Retro.applyRing(if (wall) p.wallPhotoColors else null)
+        // One note locked, for "locked" only.
+        for (n in Store.all()) {
+            val lock = shot == "locked" && n.title == "Q3 review"
+            if (n.locked != lock) { n.locked = lock; Store.put(a, n, touch = false) }
+        }
         when (shot) {
-            "board", "board_one", "board_compact" -> board(a)
+            "board", "board_one", "board_compact", "locked" -> board(a)
             "select" -> { val b = board(a); b.postDelayed({ b.demoSelect(2) }, 700) }
             "search" -> { val b = board(a); b.postDelayed({ b.demoSearch("tomato") }, 700) }
             "plus" -> { val b = board(a); b.postDelayed({ b.demoPlus() }, 700) }

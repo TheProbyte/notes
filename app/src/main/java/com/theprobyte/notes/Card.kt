@@ -23,6 +23,8 @@ import kotlin.math.abs
  * with its first canvas (photos and drawing) across the top, its title, its words and list items in
  * the order they come, a voice note's waveform, and its reminder and labels. Drawn on Canvas; everything is laid out once per change.
  *
+ * A locked note shows only its title (or "Locked note") and a lock.
+ *
  * [compact]: one line instead (its title or first line, small marks for what's in it, its labels),
  * for seeing many notes at once.
  *
@@ -119,7 +121,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
                 o.alpha = 0.9f
             }
         }
-        contentDescription = note.title.ifBlank { "Note" }
+        contentDescription = if (note.locked) Locks.name(note) else note.title.ifBlank { "Note" }
     }
 
     fun bind(n: Note) {
@@ -127,7 +129,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         laidFor = -1
         painter.forget()
         paintGlass()
-        contentDescription = n.title.ifBlank { n.plainBody().take(40).ifBlank { "Note" } }
+        contentDescription = if (n.locked) Locks.name(n) else n.title.ifBlank { n.plainBody().take(40).ifBlank { "Note" } }
         requestLayout()
         invalidate()
     }
@@ -159,6 +161,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         if (compact) { layLine(); return }
         val inner = (w - 2 * pad).toInt()
         val n = note
+        if (n.locked) { layLocked(inner); return }
         art = n.blocks.firstOrNull { it.kind == Block.CANVAS && !it.isBlank }
         photoH = art?.let { b -> (w * Arrange.bottom(b, n).coerceIn(0.3f, 1.3f)).toInt() } ?: 0
         title = n.title.takeIf { it.isNotBlank() }?.let { sl(it.trim(), titlePaint, inner, 3, 1.05f) }
@@ -200,6 +203,17 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         if (n.labels.size > 2) meta.add(Meta(null, "+${n.labels.size - 2}"))
     }
 
+    /** Locked: its title (or "Locked note") and a lock; nothing of what's in it, not even its labels. */
+    private fun layLocked(inner: Int) {
+        art = null
+        photoH = 0
+        rows.clear()
+        meta.clear()
+        items = 0; ticks = 0
+        title = sl(Locks.name(note), titlePaint, inner, 3, 1.05f)
+        meta.add(Meta(Glyphs.G.LOCK, "Locked"))
+    }
+
     private fun countTicks() {
         val all = note.allItems.filter { it.text.isNotBlank() }
         items = all.size
@@ -223,8 +237,9 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
     private fun layLine() {
         val n = note
         lineTitled = n.title.isNotBlank()
-        line = Sort.name(n).ifEmpty { if (n.images.isNotEmpty()) "Photo" else if (n.drawn) "Drawing" else if (n.voices.isNotEmpty()) "Voice note" else "Empty note" }
         marks.clear()
+        if (n.locked) { line = Locks.name(n); lineTitled = true; items = 0; ticks = 0; marks.add(Glyphs.G.LOCK); return }
+        line = Sort.name(n).ifEmpty { if (n.images.isNotEmpty()) "Photo" else if (n.drawn) "Drawing" else if (n.voices.isNotEmpty()) "Voice note" else "Empty note" }
         countTicks()
         // A list with items says how far along it is instead (its ring).
         if (n.hasList && items == 0) marks.add(Glyphs.G.CHECKLIST)
@@ -239,18 +254,21 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         if (laidFor != w) lay(w)
         if (compact) { setMeasuredDimension(w, (54 * d).toInt()); return }
         var h = 0f
-        val bodyish = title != null || rows.isNotEmpty() || note.voices.isNotEmpty() || meta.isNotEmpty()
+        val bodyish = title != null || rows.isNotEmpty() || voiced() || meta.isNotEmpty()
         h += photoH
         if (bodyish) h += pad - (if (photoH > 0) 2 * d else 0f)
         title?.let { h += it.height + (if (rows.isNotEmpty()) 7 * d else 0f) }
         for (r in rows) h += r.gap + rowHeight(r)
-        if (note.voices.isNotEmpty()) h += 10 * d + 30 * d
+        if (voiced()) h += 10 * d + 30 * d
         if (meta.isNotEmpty()) h += 10 * d + 26 * d
         if (bodyish) h += pad
         if (photoH > 0 && !bodyish) h = photoH.toFloat()
         // A note that's empty but for colour still shows as a small card.
         setMeasuredDimension(w, maxOf(h.toInt(), (54 * d).toInt()))
     }
+
+    /** A voice note's waveform shows (never a locked note's). */
+    private fun voiced() = !note.locked && note.voices.isNotEmpty()
 
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
         rf.set(0f, 0f, w.toFloat(), h.toFloat())
@@ -289,7 +307,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         }
         // Labels, as many as fit while the name keeps at least half the row.
         val keep = pad + (width - 2 * pad) * 0.5f
-        for (l in note.labels.asReversed()) {
+        for (l in (if (note.locked) emptyList() else note.labels).asReversed()) {
             val tint = Store.labelTint(l)
             val w = chipPaint.measureText(l) + 16 * d + (if (tint != 0) 9 * d else 0f)
             if (right - w < keep) break
@@ -353,7 +371,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
             c.restore()
             y = photoH.toFloat() - 2 * d
         }
-        val bodyish = title != null || rows.isNotEmpty() || note.voices.isNotEmpty() || meta.isNotEmpty()
+        val bodyish = title != null || rows.isNotEmpty() || voiced() || meta.isNotEmpty()
         if (!bodyish) return
         y += pad
         title?.let {
@@ -382,7 +400,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
             c.restore()
             y += rh
         }
-        note.voices.firstOrNull()?.let { a ->
+        if (voiced()) note.voices.firstOrNull()?.let { a ->
             y += 10 * d
             val cy = y + 15 * d
             ink.style = Paint.Style.FILL

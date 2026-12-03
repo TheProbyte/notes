@@ -317,4 +317,17 @@ class CoreTest {
         assertEquals(listOf(Block.TEXT), blank.blocks.map { it.kind })
         assertEquals("Paint the fence", blank.text)
     }
+
+    @Test fun lockedNotesAreFoundByTitleOnly() {
+        val n = Note(title = "Bank", body = "PIN is under the plant", isList = false, labels = mutableListOf("Home"))
+        n.attachments.add(Attachment(kind = Attachment.IMAGE, file = "card.jpg"))
+        n.locked = true
+        assertTrue(Search.matches(n, "bank"))
+        assertFalse(Search.matches(n, "plant"))
+        assertFalse(Search.matches(n, "home"))
+        assertTrue(Search.board(listOf(n), Filter(Filter.Place.PHOTOS)).isEmpty())
+        assertTrue(Search.board(listOf(n), Filter(kinds = setOf(Filter.Kind.PHOTOS))).isEmpty())
+        // Untitled, it's sorted with no name at all (its first line stays hidden).
+        assertEquals("", Sort.name(Note(body = "secret").apply { locked = true }))
+    }
 }

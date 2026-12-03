@@ -63,11 +63,14 @@ object Search {
         return sb.toString()
     }
 
-    /** Every word of [query] appears somewhere in the note (title, text, list items or labels), in any order. */
+    /**
+     * Every word of [query] appears somewhere in the note (title, text, list items or labels), in any
+     * order. A locked note is found by its title only: what's in it stays out of search.
+     */
     fun matches(n: Note, query: String): Boolean {
         val words = fold(query).split(Regex("\\s+")).filter { it.isNotEmpty() }
         if (words.isEmpty()) return true
-        val hay = fold(buildString {
+        val hay = fold(if (n.locked) n.title else buildString {
             append(n.title).append('\n').append(n.text).append('\n')
             for (it in n.allItems) append(it.text).append('\n')
             for (l in n.labels) append(l).append('\n')
@@ -84,9 +87,11 @@ object Search {
             Filter.Place.ALL -> !n.inTrash && (!n.archived || f.searching)
             Filter.Place.LABEL -> !n.inTrash && f.label in n.labels
             Filter.Place.REMINDERS -> !n.inTrash && n.remindAt > 0
-            else -> !n.inTrash && (!n.archived || f.searching) && has(n, f.place)
+            // What's in a locked note isn't told, so it isn't gathered by kind either.
+            else -> !n.inTrash && (!n.archived || f.searching) && !n.locked && has(n, f.place)
         }
         if (!placeOk) return false
+        if (f.kinds.isNotEmpty() && n.locked) return false
         for (k in f.kinds) {
             val ok = when (k) {
                 Filter.Kind.LISTS -> n.hasList

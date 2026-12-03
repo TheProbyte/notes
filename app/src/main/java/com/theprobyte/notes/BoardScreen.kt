@@ -1070,9 +1070,17 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         return RectF((a[0] - b[0]).toFloat(), (a[1] - b[1]).toFloat(), (a[0] - b[0] + v.width).toFloat(), (a[1] - b[1] + v.height).toFloat())
     }
 
-    /** Opens [n]: it grows out of its card if the card is on screen; otherwise it rises. */
+    /**
+     * Opens [n]: it grows out of its card if the card is on screen; otherwise it rises. A locked note
+     * asks for your fingerprint (or PIN) first, every time, and opens only if it's you.
+     */
     fun open(n: Note) {
         host.hideKeyboard()
+        if (n.locked) { Locks.unlock(host, Locks.name(n)) { if (Store.get(n.id) === n) openNow(n) }; return }
+        openNow(n)
+    }
+
+    private fun openNow(n: Note) {
         val c = cards[n.id]
         val r = c?.takeIf { it.isAttachedToWindow && it.isShown }?.let { rectOf(it) }
         val onScreen = r != null && r.bottom > 0 && r.top < height
@@ -1108,6 +1116,14 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         stale = false
         refresh()
         post { landingId = null }
+    }
+
+    /** A note on top was taken away at once (a locked note, on leaving Notes): the board stands as it was, every card showing. */
+    fun uncovered() {
+        scaleX = 1f; scaleY = 1f
+        for (c in cards.values) c.alpha = 1f
+        stale = false
+        refresh()
     }
 
     /** Scrolls so [id]'s card is in view (after a note is edited and moves to the top). */

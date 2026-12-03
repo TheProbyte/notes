@@ -11,6 +11,8 @@
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <!-- Reminders, on the minute, even in Doze; and again after a restart. -->
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <!-- Locked notes ask for your fingerprint (Android's own prompt). -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Voice notes. -->
