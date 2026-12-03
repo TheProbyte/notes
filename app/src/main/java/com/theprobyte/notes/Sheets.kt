@@ -156,7 +156,7 @@ object Sheets {
             dot.contentDescription = "Colour for $name"
             dot.setOnClickListener {
                 Buzz.buzz(it, Buzz.Kind.TICK)
-                colour(host, screen, Store.labelColor(name), "Colour for $name") { c -> Store.setLabelColor(name, c); dot.color = c }
+                colour(host, screen, Store.labelColor(name), "Colour for $name") { c -> Store.setLabelColor(name, c); dot.color = c; done() }
             }
             Ui.pressable(dot, 0.88f)
             r.addView(dot, LinearLayout.LayoutParams((44 * d).toInt(), (48 * d).toInt()))
