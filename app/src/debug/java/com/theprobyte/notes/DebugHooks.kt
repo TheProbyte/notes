@@ -61,6 +61,7 @@ object DebugHooks {
             "archive" -> { val b = board(a); b.postDelayed({ b.demoPlace("archive") }, 500) }
             "trash" -> { val b = board(a); b.postDelayed({ b.demoPlace("trash") }, 500) }
             "reminders" -> { val b = board(a); b.postDelayed({ b.demoPlace("reminders") }, 500) }
+            "places_smart" -> { val b = board(a); b.postDelayed({ b.demoPlace("photos") }, 500) }
             "label" -> { val b = board(a); b.postDelayed({ b.demoPlace("label:Home") }, 500) }
             "note" -> open(a, "Sunday plan")
             "note_format" -> open(a, "Sunday plan") { it.demoSelect() }

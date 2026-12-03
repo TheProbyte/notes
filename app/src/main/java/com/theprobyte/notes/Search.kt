@@ -2,7 +2,10 @@ package com.theprobyte.notes
 
 import java.text.Normalizer
 
-/** Which notes the board shows: a place (all, a label, reminders, archive, trash), words to find, and kinds. */
+/**
+ * Which notes the board shows: a place (all, a label, reminders, archive, trash, or every note with
+ * photos, drawings, voice notes or lists), words to find, and kinds.
+ */
 class Filter(
     val place: Place = Place.ALL,
     val label: String? = null,
@@ -10,7 +13,7 @@ class Filter(
     val kinds: Set<Kind> = emptySet(),
     val color: Int = 0,
 ) {
-    enum class Place { ALL, LABEL, REMINDERS, ARCHIVE, TRASH }
+    enum class Place { ALL, LABEL, REMINDERS, ARCHIVE, TRASH, PHOTOS, DRAWINGS, VOICE, LISTS }
     enum class Kind { LISTS, PHOTOS, VOICE, REMINDERS }
 
     val searching get() = query.isNotBlank() || kinds.isNotEmpty() || color != 0
@@ -25,11 +28,24 @@ class Filter(
         Place.REMINDERS -> "reminders"
         Place.ARCHIVE -> "archive"
         Place.TRASH -> "trash"
+        Place.PHOTOS -> "photos"
+        Place.DRAWINGS -> "drawings"
+        Place.VOICE -> "voice"
+        Place.LISTS -> "lists"
     }
 
+    /** One of the places that gathers notes by what's in them (photos, drawings, voice notes, lists). */
+    val smart get() = place in SMART
+
     companion object {
+        val SMART = listOf(Place.PHOTOS, Place.DRAWINGS, Place.VOICE, Place.LISTS)
+
         fun fromKey(k: String, labels: List<String>): Filter = when {
             k == "reminders" -> Filter(Place.REMINDERS)
+            k == "photos" -> Filter(Place.PHOTOS)
+            k == "drawings" -> Filter(Place.DRAWINGS)
+            k == "voice" -> Filter(Place.VOICE)
+            k == "lists" -> Filter(Place.LISTS)
             k == "archive" -> Filter(Place.ARCHIVE)
             k == "trash" -> Filter(Place.TRASH)
             k.startsWith("label:") && k.removePrefix("label:") in labels -> Filter(Place.LABEL, k.removePrefix("label:"))
@@ -68,6 +84,7 @@ object Search {
             Filter.Place.ALL -> !n.inTrash && (!n.archived || f.searching)
             Filter.Place.LABEL -> !n.inTrash && f.label in n.labels
             Filter.Place.REMINDERS -> !n.inTrash && n.remindAt > 0
+            else -> !n.inTrash && (!n.archived || f.searching) && has(n, f.place)
         }
         if (!placeOk) return false
         for (k in f.kinds) {
@@ -81,6 +98,15 @@ object Search {
         }
         if (f.color != 0 && n.color != f.color) return false
         return matches(n, f.query)
+    }
+
+    /** Does [n] hold what a smart place gathers? */
+    fun has(n: Note, p: Filter.Place): Boolean = when (p) {
+        Filter.Place.PHOTOS -> n.images.isNotEmpty()
+        Filter.Place.DRAWINGS -> n.drawn
+        Filter.Place.VOICE -> n.voices.isNotEmpty()
+        Filter.Place.LISTS -> n.hasList
+        else -> true
     }
 
     /**

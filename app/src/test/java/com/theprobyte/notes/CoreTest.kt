@@ -177,6 +177,21 @@ class CoreTest {
         assertEquals(Filter.Place.LABEL, Filter.fromKey(Filter(Filter.Place.LABEL, "Home").key(), labels).place)
         assertEquals(Filter.Place.ALL, Filter.fromKey("label:Gone", labels).place)
         assertEquals(Filter.Place.TRASH, Filter.fromKey("trash", labels).place)
+        for (p in Filter.SMART) assertEquals(p, Filter.fromKey(Filter(p).key(), labels).place)
+    }
+
+    @Test fun smartPlacesGatherByWhatsInside() {
+        val photo = Note(title = "p").apply { attachments.add(Attachment(kind = Attachment.IMAGE, file = "a.jpg")) }
+        val voice = Note(title = "v").apply { attachments.add(Attachment(kind = Attachment.AUDIO, file = "a.m4a")) }
+        val list = Note(title = "l", isList = true)
+        val drawn = Note(title = "d").apply { blocks.add(Block.canvas().also { it.drawings.add(Drawing(strokes = mutableListOf(Stroke(0, 0.01f, 0, floatArrayOf(0f, 0f, 1f, 1f))))) }) }
+        val old = Note(title = "o", archived = true, isList = true)
+        val all = listOf(photo, voice, list, drawn, old)
+        fun at(p: Filter.Place) = Search.board(all, Filter(p)).map { it.title }
+        assertEquals(listOf("p"), at(Filter.Place.PHOTOS))
+        assertEquals(listOf("v"), at(Filter.Place.VOICE))
+        assertEquals(listOf("l"), at(Filter.Place.LISTS))
+        assertEquals(listOf("d"), at(Filter.Place.DRAWINGS))
     }
 
     @Test fun keepNotesComeOver() {

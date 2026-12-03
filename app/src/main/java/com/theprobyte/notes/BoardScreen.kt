@@ -251,11 +251,12 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         post { pending = false; refresh() }
     }
 
-    // ---- Places (All, labels, Reminders, Archive, Trash) and kinds ----
+    // ---- Places (All, notes by what's in them, labels, Reminders, Archive, Trash) and kinds ----
 
     private fun places(): List<Pair<String, Filter>> {
         val out = ArrayList<Pair<String, Filter>>()
         out.add("All" to Filter())
+        for (p in Filter.SMART) out.add(nameOf(Filter(p)) to Filter(p))
         for (l in Store.labels) out.add(l to Filter(Filter.Place.LABEL, l))
         out.add("Reminders" to Filter(Filter.Place.REMINDERS))
         out.add("Archive" to Filter(Filter.Place.ARCHIVE))
@@ -269,6 +270,10 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         Filter.Place.REMINDERS -> "Reminders"
         Filter.Place.ARCHIVE -> "Archive"
         Filter.Place.TRASH -> "Trash"
+        Filter.Place.PHOTOS -> "Photos"
+        Filter.Place.DRAWINGS -> "Drawings"
+        Filter.Place.VOICE -> "Voice notes"
+        Filter.Place.LISTS -> "Lists"
     }
 
     private fun glyphOf(f: Filter) = when (f.place) {
@@ -277,6 +282,10 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         Filter.Place.REMINDERS -> Glyphs.G.BELL
         Filter.Place.ARCHIVE -> Glyphs.G.ARCHIVE
         Filter.Place.TRASH -> Glyphs.G.TRASH
+        Filter.Place.PHOTOS -> Glyphs.G.IMAGE
+        Filter.Place.DRAWINGS -> Glyphs.G.BRUSH
+        Filter.Place.VOICE -> Glyphs.G.MIC
+        Filter.Place.LISTS -> Glyphs.G.CHECKLIST
     }
 
     private fun colourOf(f: Filter) = when (f.place) {
@@ -285,6 +294,11 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         Filter.Place.REMINDERS -> Retro.ORANGE
         Filter.Place.ARCHIVE -> Retro.AVOCADO
         Filter.Place.TRASH -> Retro.BRICK
+        // As the + ring makes them: a photo orange, a drawing mauve, a voice note green, a list teal.
+        Filter.Place.PHOTOS -> Retro.ORANGE
+        Filter.Place.DRAWINGS -> NoteColor.ALL[7]
+        Filter.Place.VOICE -> Retro.AVOCADO
+        Filter.Place.LISTS -> Retro.TEAL
     }
 
     /** The place button says where you are; changing place, the old name lifts away as the new one rises. */
@@ -300,13 +314,17 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         } else placeButton.swap(nameOf(filter), glyphOf(filter), colourOf(filter))
     }
 
-    /** Every place, with how many notes are in each; Settings at the foot. */
+    /**
+     * Every place, with how many notes are in each (photos, drawings, voice notes and lists only once
+     * there are some); Sort and Settings at the foot.
+     */
     private fun openPlaces() {
         if (placesMenu != null) return
         host.hideKeyboard()
         val all = Store.all()
-        val rows = places().map { (name, f) ->
-            val n = Search.board(all, f).size
+        val rows = places().mapNotNull { (name, f) ->
+            val n = all.count { Search.shows(it, f) }
+            if (f.smart && n == 0 && f.key() != filter.key()) return@mapNotNull null
             MenuPop.Row(if (f.place == Filter.Place.ALL) "All notes" else name, glyphOf(f), colourOf(f),
                 detail = if (n == 0) null else "$n", on = f.key() == filter.key()) { go(f) }
         } + MenuPop.Row("Sort", Glyphs.G.SORT, detail = Sort.NAMES[sort], gap = true) { post { openSort() } } +
@@ -344,14 +362,19 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         refresh()
     }
 
-    /** Hold the place button: the places bloom around your thumb; slide to one and let go. */
+    /**
+     * Hold the place button: the places bloom around your thumb; slide to one and let go. Six at most:
+     * All notes, two of your labels or kinds of note (a label first, then whichever of photos,
+     * drawings, voice notes and lists you have), Reminders, Archive and Trash.
+     */
     private fun openPlaceRing(x: Float, y: Float): ThumbRing {
         val pick = ArrayList<ThumbRing.Action>()
         pick.add(ThumbRing.Action("All notes", glyphOf(Filter()), colourOf(Filter())) { go(Filter()) })
-        for (l in Store.labels.take(2)) {
-            val f = Filter(Filter.Place.LABEL, l)
-            pick.add(ThumbRing.Action(l, Glyphs.G.LABEL, Retro.TEAL) { go(f) })
-        }
+        val all = Store.all()
+        val labels = Store.labels.map { Filter(Filter.Place.LABEL, it) }
+        val kinds = Filter.SMART.map { Filter(it) }.filter { f -> all.any { Search.shows(it, f) } }
+        val extra = (labels.take(1) + kinds + labels.drop(1)).take(2)
+        for (f in extra) pick.add(ThumbRing.Action(nameOf(f), glyphOf(f), colourOf(f)) { go(f) })
         for (f in listOf(Filter(Filter.Place.REMINDERS), Filter(Filter.Place.ARCHIVE), Filter(Filter.Place.TRASH)))
             pick.add(ThumbRing.Action(nameOf(f), glyphOf(f), colourOf(f)) { go(f) })
         lateinit var r: ThumbRing
@@ -510,7 +533,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         val list = Search.board(Store.all(), filter, sort)
         selected.retainAll(list.map { it.id }.toSet())
         val views = ArrayList<View>()
-        val sectioned = !filter.searching && (filter.place == Filter.Place.ALL || filter.place == Filter.Place.LABEL)
+        val sectioned = !filter.searching && (filter.place == Filter.Place.ALL || filter.place == Filter.Place.LABEL || filter.smart)
         val pinned = if (sectioned) list.filter { it.pinned } else emptyList()
         if (pinned.isNotEmpty()) {
             views.add(header("Pinned"))
@@ -535,6 +558,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             filter.place == Filter.Place.REMINDERS -> "Reminders"
             filter.place == Filter.Place.ARCHIVE -> "Archive"
             filter.place == Filter.Place.TRASH -> "Trash"
+            filter.smart -> nameOf(filter)
             else -> "Notes"
         }
         val count = list.size
@@ -551,6 +575,10 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             filter.place == Filter.Place.ARCHIVE -> "Nothing archived. Slide a card sideways to archive it"
             filter.place == Filter.Place.REMINDERS -> "No reminders. Open a note and tap the bell"
             filter.place == Filter.Place.LABEL -> "Nothing labelled ${filter.label} yet"
+            filter.place == Filter.Place.PHOTOS -> "No photos yet. Hold + for a photo note"
+            filter.place == Filter.Place.DRAWINGS -> "No drawings yet. Hold + for a drawing"
+            filter.place == Filter.Place.VOICE -> "No voice notes yet. Hold + to record one"
+            filter.place == Filter.Place.LISTS -> "No lists yet. Hold + for a list"
             else -> "No notes yet. Tap + to write one, or hold it for a list, a photo or a voice note"
         }
         // In the trash, holding to empty it takes the +'s place in the middle.
@@ -622,7 +650,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         c.translationX = 0f
         c.alpha = 1f
         grid.forget(c)
-        if (f == Filter.Place.REMINDERS || f == Filter.Place.LABEL || f == Filter.Place.ALL) refresh()
+        if (f == Filter.Place.REMINDERS || f == Filter.Place.LABEL || f == Filter.Place.ALL || f in Filter.SMART) refresh()
     }
 
     private fun syncSelection() {
