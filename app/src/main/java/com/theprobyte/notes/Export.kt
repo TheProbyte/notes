@@ -1,0 +1,374 @@
+package com.theprobyte.notes
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ImageDecoder
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.pdf.PdfDocument
+import android.net.Uri
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import java.io.OutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * A note saved as a file you choose: Markdown (plain text any notes app reads: headings, lists with
+ * ticks, bold and italic, photos by name) or a PDF on white paper, set in Notes' own fonts, with its
+ * lists, photos and drawings, ready to print or send.
+ */
+object Export {
+
+    /** Asks where to put [note] (as a PDF, or Markdown), writes it there in the background, and says when it's done. */
+    fun toFile(host: MainActivity, note: Note, pdf: Boolean) {
+        val n = note.copy()
+        val name = fileName(n) + if (pdf) ".pdf" else ".md"
+        host.createFile(name, if (pdf) "application/pdf" else "text/markdown") { uri ->
+            if (uri == null || uri == Uri.EMPTY) return@createFile
+            val app = host.applicationContext
+            Thread {
+                val ok = try {
+                    app.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                        if (pdf) pdf(app, n, out) else out.write(markdown(n).toByteArray())
+                    } != null
+                } catch (e: Exception) { false }
+                host.runOnUiThread { host.note(if (!ok) "Couldn't save it there" else if (pdf) "Saved as PDF" else "Saved as Markdown") }
+            }.start()
+        }
+    }
+
+    /** The title (or the first words), as a file name. */
+    fun fileName(n: Note): String {
+        val first = n.title.ifBlank { n.plainBody().lineSequence().firstOrNull { it.isNotBlank() }.orEmpty() }
+        val clean = first.replace(Regex("[\\\\/:*?\"<>|\\n\\r\\t]"), " ").replace(Regex("\\s+"), " ").trim().trimStart('#', '>', ' ').take(60).trim()
+        return clean.ifEmpty { "Note" }
+    }
+
+    // ---- Markdown ----
+
+    /** [n] as Markdown: the title as `# `, headings below it, quotes, dividers, `- [ ]` lists, bold and italic, photos as `![photo](name)`. */
+    fun markdown(n: Note): String {
+        val parts = ArrayList<String>()
+        if (n.title.isNotBlank()) parts.add("# " + n.title.trim().replace('\n', ' '))
+        for (b in n.blocks) when (b.kind) {
+            Block.TEXT -> {
+                if (b.text.isBlank()) continue
+                val lines = inline(b).trimEnd().split('\n')
+                parts.add(when (b.style) {
+                    Block.H1 -> lines.filter { it.isNotBlank() }.joinToString("\n\n") { "## " + it.trim() }
+                    Block.H2 -> lines.filter { it.isNotBlank() }.joinToString("\n\n") { "### " + it.trim() }
+                    Block.QUOTE -> lines.joinToString("\n") { if (it.isBlank()) ">" else "> $it" }
+                    else -> lines.joinToString("\n") { line -> if (line.isNotEmpty()) line + "  " else line }.replace(Regex(" {2}$"), "")
+                        .let { headed(b, it) }
+                })
+            }
+            Block.LIST -> {
+                val items = b.items.filter { it.text.isNotBlank() }
+                if (items.isNotEmpty()) parts.add(items.joinToString("\n") { (if (it.indent > 0) "  " else "") + (if (it.checked) "- [x] " else "- [ ] ") + escape(it.text.trim().replace('\n', ' ')) })
+            }
+            Block.RULE -> parts.add("---")
+            Block.CANVAS -> {
+                val lines = ArrayList<String>()
+                for (p in b.pics) n.attachment(p.id)?.let { lines.add("![photo](${it.file})") }
+                for (c in b.captions) if (c.text.isNotBlank()) lines.add(escape(c.text.trim()).replace("\n", "  \n"))
+                if (lines.isNotEmpty()) parts.add(lines.joinToString("\n\n"))
+            }
+        }
+        for (v in n.voices) if (v.transcript.isNotBlank()) parts.add("*Voice note:* " + escape(v.transcript.trim()))
+        return parts.joinToString("\n\n") + "\n"
+    }
+
+    /** Lines an older note made into headings with a heading span get Markdown's heading marks. */
+    private fun headed(b: Block, md: String): String {
+        val heads = b.spans.filter { it.kind == Span.H1 || it.kind == Span.H2 }
+        if (heads.isEmpty()) return md
+        val src = b.text.split('\n')
+        val out = md.split('\n').toMutableList()
+        var at = 0
+        for (i in src.indices) {
+            val h = heads.firstOrNull { it.start <= at && it.end > at && src[i].isNotBlank() }
+            if (h != null && i < out.size) out[i] = (if (h.kind == Span.H1) "## " else "### ") + out[i].trim().removeSuffix("  ").replace("**", "")
+            at += src[i].length + 1
+        }
+        return out.joinToString("\n")
+    }
+
+    private fun escape(s: String): String = s.replace("\\", "\\\\").replace("*", "\\*").replace("_", "\\_").replace("`", "\\`")
+
+    /** The block's words with `**bold**` and `*italic*` where it has them (marks kept inside each line, off the spaces). */
+    fun inline(b: Block): String {
+        val t = b.text
+        if (t.isEmpty()) return ""
+        val bold = BooleanArray(t.length)
+        val italic = BooleanArray(t.length)
+        for (s in b.spans) for (i in s.start.coerceAtLeast(0) until s.end.coerceAtMost(t.length)) when (s.kind) {
+            Span.BOLD -> bold[i] = true
+            Span.ITALIC -> italic[i] = true
+        }
+        val sb = StringBuilder()
+        var i = 0
+        while (i < t.length) {
+            if (t[i] == '\n') { sb.append('\n'); i++; continue }
+            var j = i
+            while (j < t.length && t[j] != '\n' && bold[j] == bold[i] && italic[j] == italic[i]) j++
+            val run = t.substring(i, j)
+            val mark = (if (bold[i]) "**" else "") + (if (italic[i]) "*" else "")
+            val core = run.trim()
+            if (mark.isEmpty() || core.isEmpty()) sb.append(escape(run))
+            else {
+                val lead = run.substring(0, run.indexOf(core))
+                val tail = run.substring(run.indexOf(core) + core.length)
+                sb.append(lead).append(mark).append(escape(core)).append(mark.reversed()).append(tail)
+            }
+            i = j
+        }
+        return sb.toString()
+    }
+
+    // ---- PDF ----
+
+    private const val PAGE_W = 595
+    private const val PAGE_H = 842
+    private const val MARGIN = 56f
+    private val INK = 0xFF1E1B18.toInt()
+    private val DIM = 0xFF6B635A.toInt()
+    private val FAINT = 0xFFA8A096.toInt()
+    private val BAR = 0xFFC99A2E.toInt()
+
+    /** [n] as an A4 PDF on white paper, written to [out]. Runs on a background thread. */
+    fun pdf(ctx: Context, n: Note, out: OutputStream) {
+        val doc = PdfDocument()
+        try {
+            val p = Pager(ctx, doc)
+            p.newPage()
+            p.note(n)
+            p.finish()
+            doc.writeTo(out)
+        } finally {
+            doc.close()
+        }
+    }
+
+    /** Lays a note down the pages, starting a new one whenever the next line or picture doesn't fit. */
+    private class Pager(private val ctx: Context, private val doc: PdfDocument) {
+        private var page: PdfDocument.Page? = null
+        private lateinit var c: Canvas
+        private var y = 0f
+        private var number = 0
+        private val top = 60f
+        private val bottom = PAGE_H - 66f
+        private val width = PAGE_W - 2 * MARGIN
+        private val bitmaps = ArrayList<Bitmap>()
+        private val body = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Fonts.body; textSize = 11.5f; color = INK }
+        private val small = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Fonts.body; textSize = 9f; color = DIM }
+        private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val img = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        private val r = RectF()
+        private val clip = Path()
+        private val stroke = Path()
+
+        fun newPage() {
+            finish()
+            number++
+            val pg = doc.startPage(PdfDocument.PageInfo.Builder(PAGE_W, PAGE_H, number).create())
+            page = pg
+            c = pg.canvas
+            c.drawColor(Color.WHITE)
+            y = top
+        }
+
+        fun finish() {
+            val pg = page ?: return
+            small.color = FAINT
+            val s = number.toString()
+            c.drawText(s, (PAGE_W - small.measureText(s)) / 2f, PAGE_H - 34f, small)
+            small.color = DIM
+            doc.finishPage(pg)
+            page = null
+            for (b in bitmaps) b.recycle()
+            bitmaps.clear()
+        }
+
+        /** Room for [h] more on this page, or onto the next. */
+        private fun room(h: Float) { if (y + h > bottom && y > top) newPage() }
+
+        fun note(n: Note) {
+            if (n.title.isNotBlank()) {
+                text(n.title.trim(), paint(Fonts.display, 24f, INK), MARGIN, width)
+                y += 2f
+            }
+            val meta = ArrayList<String>()
+            meta.add("Edited " + SimpleDateFormat("d MMMM yyyy, HH:mm", Locale.getDefault()).format(Date(n.edited)))
+            if (n.labels.isNotEmpty()) meta.add(n.labels.joinToString(", "))
+            text(meta.joinToString("  ·  "), small, MARGIN, width)
+            y += 16f
+            for (b in n.blocks) block(n, b)
+            for (v in n.voices) {
+                val s = v.ms / 1000
+                y += 4f
+                text("Voice note, ${s / 60}:${(s % 60).toString().padStart(2, '0')}", paint(Fonts.bodyMedium, 10f, DIM), MARGIN, width)
+                if (v.transcript.isNotBlank()) text("“" + v.transcript.trim() + "”", paint(Fonts.body, 11.5f, INK, italic = true), MARGIN, width)
+                y += 6f
+            }
+        }
+
+        private fun paint(face: Typeface, size: Float, color: Int, italic: Boolean = false) = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = if (italic) Typeface.create(face, Typeface.ITALIC) else face
+            textSize = size
+            this.color = color
+        }
+
+        private fun block(n: Note, b: Block) {
+            when (b.kind) {
+                Block.TEXT -> {
+                    if (b.text.isBlank()) return
+                    when (b.style) {
+                        Block.H1 -> { y += 6f; text(b.text.trim(), paint(Fonts.display, 17f, INK), MARGIN, width); y += 4f }
+                        Block.H2 -> { y += 4f; text(b.text.trim(), paint(Fonts.display, 14f, INK), MARGIN, width); y += 3f }
+                        Block.QUOTE -> text(Format.styled(b), paint(Fonts.body, 11.5f, DIM, italic = true), MARGIN + 14f, width - 14f, bar = true)
+                        else -> text(Format.styled(b), body, MARGIN, width)
+                    }
+                    y += 9f
+                }
+                Block.LIST -> {
+                    for (it in b.items) {
+                        if (it.text.isBlank()) continue
+                        val indent = it.indent * 20f
+                        val tp = paint(Fonts.body, 11.5f, if (it.checked) DIM else INK)
+                        if (it.checked) tp.isStrikeThruText = true
+                        val l = layout(it.text.trim(), tp, (width - indent - 22f).toInt())
+                        room((l.getLineBottom(0) - l.getLineTop(0)).toFloat())
+                        tick(MARGIN + indent + 6f, y + (l.getLineTop(0) + l.getLineBottom(0)) / 2f, it.checked)
+                        lines(l, MARGIN + indent + 22f)
+                        y += 4f
+                    }
+                    y += 7f
+                }
+                Block.RULE -> {
+                    room(24f)
+                    y += 8f
+                    line.color = FAINT; line.strokeWidth = 0.7f
+                    c.drawLine(MARGIN, y, MARGIN + width, y, line)
+                    y += 16f
+                }
+                Block.CANVAS -> if (!b.isBlank) art(n, b)
+            }
+        }
+
+        private fun layout(s: CharSequence, tp: TextPaint, w: Int): StaticLayout =
+            StaticLayout.Builder.obtain(s, 0, s.length, tp, w.coerceAtLeast(10)).setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setLineSpacing(0f, 1.22f).setIncludePad(false).build()
+
+        private fun text(s: CharSequence, tp: TextPaint, x: Float, w: Float, bar: Boolean = false) = lines(layout(s, tp, w.toInt()), x, bar)
+
+        /** A paragraph's lines, as many on this page as fit, the rest on the next. */
+        private fun lines(l: StaticLayout, x: Float, bar: Boolean = false) {
+            var i = 0
+            while (i < l.lineCount) {
+                room((l.getLineBottom(i) - l.getLineTop(i)).toFloat())
+                val from = l.getLineTop(i)
+                var j = i
+                while (j < l.lineCount && y + (l.getLineBottom(j) - from) <= bottom) j++
+                if (j == i) j = i + 1
+                val h = (l.getLineBottom(j - 1) - from).toFloat()
+                if (bar) { fill.color = BAR; r.set(x - 14f, y + 1f, x - 11.5f, y + h - 1f); c.drawRoundRect(r, 1.2f, 1.2f, fill) }
+                c.save()
+                c.clipRect(x - 2f, y, x + l.width + 4f, y + h)
+                c.translate(x, y - from)
+                l.draw(c)
+                c.restore()
+                y += h
+                i = j
+            }
+        }
+
+        /** A list item's box: empty, or filled with a white check. */
+        private fun tick(cx: Float, cy: Float, on: Boolean) {
+            r.set(cx - 5.5f, cy - 5.5f, cx + 5.5f, cy + 5.5f)
+            if (on) {
+                fill.color = DIM
+                c.drawRoundRect(r, 2.5f, 2.5f, fill)
+                line.color = Color.WHITE; line.strokeWidth = 1.3f
+                Glyphs.drawCheck(c, cx, cy, 10f, line, 1f)
+            } else {
+                line.color = DIM; line.strokeWidth = 0.9f
+                c.drawRoundRect(r, 2.5f, 2.5f, line)
+            }
+        }
+
+        /** Light ink (drawn for the dark page) turns dark on paper; colours stay. */
+        private fun onPaper(color: Int): Int {
+            if (color == 0) return INK
+            val lum = (0.299f * Color.red(color) + 0.587f * Color.green(color) + 0.114f * Color.blue(color)) / 255f
+            return if (lum > 0.72f) INK else color or 0xFF000000.toInt()
+        }
+
+        /** A canvas the page's width (smaller if it's taller than a page): photos, drawings, placed words. */
+        private fun art(n: Note, b: Block) {
+            val tall = maxOf(b.tall, Arrange.bottom(b, n)).coerceAtLeast(0.05f)
+            var w = width
+            if (w * tall > bottom - top) w = (bottom - top) / tall
+            val h = w * tall
+            room(h)
+            val x0 = MARGIN
+            val y0 = y
+            for (p in b.pics) {
+                val a = n.attachment(p.id) ?: continue
+                r.set(x0 + p.x * w, y0 + p.y * w, x0 + (p.x + p.w) * w, y0 + (p.y + p.w * Arrange.aspect(a)) * w)
+                val bmp = photo(a, (r.width() * 3f).toInt())
+                c.save()
+                clip.reset(); clip.addRoundRect(r, 6f, 6f, Path.Direction.CW); c.clipPath(clip)
+                if (bmp == null) { fill.color = Color.rgb(0xEE, 0xEA, 0xE4); c.drawRect(r, fill) }
+                else {
+                    val k = maxOf(r.width() / bmp.width, r.height() / bmp.height)
+                    val sw = r.width() / k; val sh = r.height() / k
+                    val src = android.graphics.Rect(((bmp.width - sw) / 2f).toInt(), ((bmp.height - sh) / 2f).toInt(), ((bmp.width + sw) / 2f).toInt(), ((bmp.height + sh) / 2f).toInt())
+                    c.drawBitmap(bmp, src, r, img)
+                }
+                c.restore()
+            }
+            for (k in b.drawings) {
+                if (k.strokes.isEmpty()) continue
+                c.save()
+                c.translate(x0 + k.x * w, y0 + k.y * w)
+                c.scale(k.s * w, k.s * w)
+                for (pass in 0..1) for (st in k.strokes) {
+                    if ((st.pen == Stroke.HIGHLIGHT) != (pass == 0)) continue
+                    line.strokeWidth = st.width
+                    line.strokeCap = if (st.pen == Stroke.HIGHLIGHT) Paint.Cap.SQUARE else Paint.Cap.ROUND
+                    val col = onPaper(st.color)
+                    line.color = when (st.pen) { Stroke.HIGHLIGHT -> Retro.withAlpha(col, 0.36f); Stroke.MARKER -> Retro.withAlpha(col, 0.92f); else -> col }
+                    c.drawPath(Ink.smooth(st.pts, st.pts.size, stroke), line)
+                }
+                c.restore()
+            }
+            line.strokeCap = Paint.Cap.ROUND
+            val words = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Fonts.body }
+            for (k in b.captions) {
+                if (k.text.isBlank()) continue
+                words.textSize = k.size * w
+                words.color = onPaper(k.color)
+                var ty = y0 + k.y * w - words.ascent()
+                for (s in k.text.split('\n')) { c.drawText(s, x0 + k.x * w, ty, words); ty += k.size * w * 1.35f }
+            }
+            y += h + 12f
+        }
+
+        /** A photo at about [px] wide (at most 2048), kept until its page is done. */
+        private fun photo(a: Attachment, px: Int): Bitmap? = try {
+            val want = px.coerceIn(64, 2048)
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(Media.file(ctx, a.file))) { dec, info, _ ->
+                dec.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                if (info.size.width > want) dec.setTargetSize(want, (info.size.height * want.toFloat() / info.size.width).toInt().coerceAtLeast(1))
+            }.also { bitmaps.add(it) }
+        } catch (e: Exception) { null }
+    }
+}

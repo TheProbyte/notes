@@ -190,6 +190,7 @@ open class MainActivity : Activity() {
         undo = UndoPill(this)
         undo.lift = { stack.lastOrNull()?.dockHeight() ?: 0 }
         root.addView(undo, FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+        Smoothness.attach(this, root)
         root.setOnApplyWindowInsetsListener { _, insets ->
             // While the keyboard slides, the frames below move everything with it instead.
             if (!imeMoving) applyInsets(insets)
@@ -422,6 +423,8 @@ open class MainActivity : Activity() {
      * [slide] false: it fades in where it is (something on it is already moving into place).
      */
     fun push(s: Screen, slide: Boolean = true) {
+        // A note opened to write in starts a fresh version in its history.
+        if (s is NoteScreen) Store.opened(s.note)
         val below = stack.lastOrNull()
         if (s.glass && below != null) {
             // Glass: the new screen plays its own way in, and the one below stays in view behind it.

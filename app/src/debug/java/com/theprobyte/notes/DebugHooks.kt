@@ -48,6 +48,8 @@ object DebugHooks {
         p.wallColors = wall
         if (wall) p.wallPhotoColors = intArrayOf(0xFF4F8FD6.toInt(), 0xFF5CC8B4.toInt(), 0xFFE9A35B.toInt(), 0xFFB9C96A.toInt(), 0xFFD9584A.toInt())
         Retro.applyRing(if (wall) p.wallPhotoColors else null)
+        // The smoothness meter only for its own shot.
+        Smoothness.set(a, shot == "smoothness")
         when (shot) {
             "board", "board_one" -> board(a)
             "select" -> { val b = board(a); b.postDelayed({ b.demoSelect(2) }, 700) }
@@ -87,6 +89,31 @@ object DebugHooks {
             "crop" -> open(a, "Coast walk") { n -> val i = ImageScreen(a, n.note, n.note.images.first(), false); a.push(i); i.postDelayed({ i.demoEdit() }, 900) }
             "pill" -> { val b = board(a); b.postDelayed({ a.undo.show("Archived") {} }, 700) }
             "quick" -> a.push(NoteScreen.fresh(a, "text"))
+            "export_pdf" -> {
+                board(a)
+                // Weekend away's words, list and drawing, with Coast walk's photos above them.
+                val n = note("Weekend away").copy()
+                val coast = note("Coast walk")
+                n.attachments.addAll(coast.attachments)
+                coast.blocks.firstOrNull { it.kind == Block.CANVAS }?.let { n.blocks.add(1, it.copy()) }
+                n.blocks.add(0, Block.styled(Block.H1, "Getting there"))
+                n.blocks.add(4, Block.styled(Block.QUOTE, "Leave the laptop at home."))
+                n.blocks.add(5, Block.rule())
+                pdfPage(a, n)
+            }
+            // The shade, opened by the script: a list to tick, a plain note and a locked one.
+            "notify" -> {
+                board(a)
+                Reminders.notify(a, note("Dentist"))
+                Reminders.notify(a, Note(title = "Bank details", body = "Never shown", locked = true))
+                Reminders.notify(a, note("Groceries"))
+            }
+            "smoothness" -> {
+                val b = board(a)
+                b.postDelayed({ b.open(note("Sunday plan")) }, 600)
+                b.postDelayed({ if (a.top() is NoteScreen) a.pop() }, 1600)
+            }
+            "history" -> { seedHistory(); open(a, "Sunday plan") { n -> HistorySheet(a, n.note) { }.show(n).demoBack(2) } }
             // For measuring smoothness: a note grown out of its card and shrunk back, 3 times.
             "motion_open" -> {
                 val b = board(a)
@@ -99,6 +126,51 @@ object DebugHooks {
     }
 
     // ---- Made-up notes ----
+
+    /** A note's PDF, its first page drawn on the screen as it would print. */
+    private fun pdfPage(a: MainActivity, n: Note) {
+        val copy = n.copy()
+        Thread {
+            val f = File(a.cacheDir, "export.pdf")
+            val bmp = try {
+                f.outputStream().use { Export.pdf(a, copy, it) }
+                android.graphics.pdf.PdfRenderer(android.os.ParcelFileDescriptor.open(f, android.os.ParcelFileDescriptor.MODE_READ_ONLY)).use { r ->
+                    r.openPage(0).use { pg ->
+                        val w = a.resources.displayMetrics.widthPixels
+                        val b = Bitmap.createBitmap(w, w * pg.height / pg.width, Bitmap.Config.ARGB_8888)
+                        b.eraseColor(android.graphics.Color.WHITE)
+                        pg.render(b, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        b
+                    }
+                }
+            } catch (e: Exception) { null }
+            a.runOnUiThread {
+                val s = object : Screen(a) {}
+                val v = android.widget.ImageView(a)
+                v.setImageBitmap(bmp)
+                v.scaleType = android.widget.ImageView.ScaleType.FIT_START
+                s.addView(v, android.widget.FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
+                a.push(s)
+            }
+        }.start()
+    }
+
+    private var historySeeded = false
+
+    /** "Sunday plan" as it was yesterday morning and earlier today, for its history. */
+    private fun seedHistory() {
+        if (historySeeded) return
+        historySeeded = true
+        val n = note("Sunday plan")
+        val now = System.currentTimeMillis()
+        val day = java.util.Calendar.getInstance().apply { add(java.util.Calendar.DAY_OF_YEAR, -1); set(java.util.Calendar.HOUR_OF_DAY, 9); set(java.util.Calendar.MINUTE, 12) }.timeInMillis
+        Store.rememberVersion(n.copy().apply { title = "Sunday"; blocks = arrayListOf(Block.text("Farmers market at 9")) }, day)
+        Store.rememberVersion(n.copy().apply {
+            blocks = arrayListOf(Block.text("Farmers market at 9, then the long walk along the river."),
+                Block.list(listOf(Item(text = "Call Mum"), Item(text = "Book the table", checked = true))))
+        }, now - 3 * 3600_000L)
+        Store.rememberVersion(n.copy().apply { blocks[0].text = blocks[0].text.replace("7 people", "6 people") }, now - 40 * 60_000L)
+    }
 
     private var seeded = false
 

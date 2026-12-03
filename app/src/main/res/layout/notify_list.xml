@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A reminder for a note with a list, opened out: its title, a few of its words, and what's left to tick (rows from notify_row). -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
+    <TextView android:id="@+id/notify_title" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:textAppearance="@android:style/TextAppearance.Material.Notification.Title" android:maxLines="1" android:ellipsize="end" />
+    <TextView android:id="@+id/notify_text" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="2dp" android:textAppearance="@android:style/TextAppearance.Material.Notification"
+        android:maxLines="3" android:ellipsize="end" />
+    <LinearLayout android:id="@+id/notify_items" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="4dp" android:orientation="vertical" />
+</LinearLayout>

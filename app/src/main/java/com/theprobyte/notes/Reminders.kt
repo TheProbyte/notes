@@ -14,8 +14,9 @@ import java.util.Locale
 
 /**
  * Time reminders: an exact alarm on the phone for each note's reminder, a notification when it's
- * due ("Done" or "In 1 hour" right from it), and booked again after a restart. Repeating ones book
- * the next time as soon as one goes off.
+ * due ("Done", "Snooze 1 hour" or "Tomorrow" right from it; a list's items ticked off right there),
+ * and booked again after a restart. Repeating ones book the next time as soon as one goes off.
+ * A locked note's reminder says only that it's a locked note.
  */
 object Reminders {
     private const val CHANNEL = "reminders"
@@ -23,7 +24,25 @@ object Reminders {
     const val ACTION_DONE = "com.theprobyte.notes.REMIND_DONE"
     const val ACTION_SNOOZE = "com.theprobyte.notes.REMIND_SNOOZE"
     const val ACTION_AGAIN = "com.theprobyte.notes.REMIND_AGAIN"
+    const val ACTION_TOMORROW = "com.theprobyte.notes.REMIND_TOMORROW"
+    const val ACTION_TICK = "com.theprobyte.notes.REMIND_TICK"
     const val EXTRA_NOTE = "note"
+    const val EXTRA_ITEM = "item"
+    /** When the reminder in the notification was due (Tomorrow keeps its time of day). */
+    const val EXTRA_DUE = "due"
+    /** At most this many items to tick in a notification; the rest are counted. */
+    private const val ITEMS = 6
+
+    /** Tomorrow at the same time of day as [due]. */
+    fun tomorrow(due: Long, now: Long): Long {
+        val d = Calendar.getInstance().apply { timeInMillis = due }
+        return Calendar.getInstance().apply {
+            timeInMillis = now
+            add(Calendar.DAY_OF_YEAR, 1)
+            set(Calendar.HOUR_OF_DAY, d.get(Calendar.HOUR_OF_DAY)); set(Calendar.MINUTE, d.get(Calendar.MINUTE))
+            set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+    }
 
     /** A repeating reminder put off for a while: it comes back once at [at], and keeps its own next time. */
     fun again(ctx: Context, n: Note, at: Long) {
@@ -79,26 +98,66 @@ object Reminders {
         }
     }
 
-    fun notify(ctx: Context, n: Note) {
+    /**
+     * [n]'s reminder, in the shade. [due] is when it was for; [quiet] when it's only being brought up
+     * to date (an item ticked from it): no sound or buzz again.
+     */
+    fun notify(ctx: Context, n: Note, due: Long = n.remindAt.takeIf { it > 0 } ?: System.currentTimeMillis(), quiet: Boolean = false) {
         val open = PendingIntent.getActivity(ctx, n.id.hashCode(),
             Intent(ctx, MainActivity::class.java).setAction(MainActivity.ACTION_OPEN).putExtra(EXTRA_NOTE, n.id)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         fun act(action: String, code: Int) = PendingIntent.getBroadcast(ctx, n.id.hashCode() + code,
-            Intent(ctx, ReminderReceiver::class.java).setAction(action).putExtra(EXTRA_NOTE, n.id),
+            Intent(ctx, ReminderReceiver::class.java).setAction(action).putExtra(EXTRA_NOTE, n.id).putExtra(EXTRA_DUE, due),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val text = if (n.isList) n.allItems.filter { !it.checked }.joinToString(", ") { it.text } else n.plainBody()
         val b = Notification.Builder(ctx, CHANNEL)
             .setSmallIcon(R.drawable.ic_notify)
             .setColor(Retro.MUSTARD)
-            .setContentTitle(n.title.ifBlank { text.lineSequence().firstOrNull()?.take(60) ?: "Reminder" })
-            .setContentText(if (n.title.isBlank()) null else text.take(200))
-            .setStyle(Notification.BigTextStyle().bigText(text.take(1000)))
             .setContentIntent(open)
             .setAutoCancel(true)
+            .setOnlyAlertOnce(quiet)
+            .setWhen(due)
+            .setShowWhen(true)
             .setCategory(Notification.CATEGORY_REMINDER)
             .addAction(Notification.Action.Builder(null, "Done", act(ACTION_DONE, 1)).build())
-            .addAction(Notification.Action.Builder(null, "In 1 hour", act(ACTION_SNOOZE, 2)).build())
+            .addAction(Notification.Action.Builder(null, "Snooze 1 hour", act(ACTION_SNOOZE, 2)).build())
+            .addAction(Notification.Action.Builder(null, "Tomorrow", act(ACTION_TOMORROW, 4)).build())
+        if (n.locked) {
+            // Nothing of what's in it: not the title, not a word.
+            b.setContentTitle("A locked note")
+        } else if (n.allItems.any { it.text.isNotBlank() }) {
+            val todo = n.allItems.filter { !it.checked && it.text.isNotBlank() }
+            val words = n.blocks.filter { it.kind == Block.TEXT }.joinToString("\n") { it.text.trim() }.trim()
+            val title = n.title.ifBlank { words.lineSequence().firstOrNull()?.take(60) ?: "Reminder" }
+            val left = when (todo.size) { 0 -> "Everything's ticked"; 1 -> "1 left: " + todo[0].text.trim(); else -> "${todo.size} left: " + todo.joinToString(", ") { it.text.trim() } }
+            b.setContentTitle(title).setContentText(left)
+            val v = android.widget.RemoteViews(ctx.packageName, R.layout.notify_list)
+            v.setTextViewText(R.id.notify_title, title)
+            val rest = if (n.title.isBlank()) words.lines().drop(1).joinToString("\n").trim() else words
+            v.setTextViewText(R.id.notify_text, if (todo.isEmpty()) "Everything's ticked" else rest)
+            v.setViewVisibility(R.id.notify_text, if (todo.isEmpty() || rest.isNotEmpty()) android.view.View.VISIBLE else android.view.View.GONE)
+            for (it in todo.take(ITEMS)) {
+                val row = android.widget.RemoteViews(ctx.packageName, R.layout.notify_row)
+                row.setTextViewText(R.id.notify_row, (if (it.indent > 0) "      " else "") + "○   " + it.text.trim())
+                // Tap an item to tick it.
+                row.setOnClickPendingIntent(R.id.notify_row, PendingIntent.getBroadcast(ctx, (n.id + it.id).hashCode(),
+                    Intent(ctx, ReminderReceiver::class.java).setAction(ACTION_TICK).putExtra(EXTRA_NOTE, n.id).putExtra(EXTRA_ITEM, it.id).putExtra(EXTRA_DUE, due),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+                v.addView(R.id.notify_items, row)
+            }
+            if (todo.size > ITEMS) {
+                val more = android.widget.RemoteViews(ctx.packageName, R.layout.notify_row)
+                more.setTextViewText(R.id.notify_row, "+ ${todo.size - ITEMS} more")
+                more.setOnClickPendingIntent(R.id.notify_row, open)
+                v.addView(R.id.notify_items, more)
+            }
+            b.setStyle(Notification.DecoratedCustomViewStyle()).setCustomBigContentView(v)
+        } else {
+            val text = n.plainBody()
+            b.setContentTitle(n.title.ifBlank { text.lineSequence().firstOrNull()?.take(60) ?: "Reminder" })
+                .setContentText(if (n.title.isBlank()) null else text.take(200))
+                .setStyle(Notification.BigTextStyle().bigText(text.take(1000)))
+        }
         try { ctx.getSystemService(NotificationManager::class.java)?.notify(n.id.hashCode(), b.build()) } catch (e: SecurityException) { }
     }
 
@@ -145,20 +204,33 @@ class ReminderReceiver : BroadcastReceiver() {
                         // A one-off reminder is done with; a repeating one keeps its next time.
                         if (n.repeat == Repeat.NONE) { n.remindAt = 0; Store.put(ctx, n, touch = false) }
                     }
-                    Reminders.ACTION_SNOOZE -> {
-                        ctx.getSystemService(android.app.NotificationManager::class.java)?.cancel(n.id.hashCode())
-                        if (n.repeat == Repeat.NONE) {
-                            n.remindAt = System.currentTimeMillis() + 3600_000L
-                            Store.put(ctx, n, touch = false)
-                            Reminders.schedule(ctx, n)
-                        } else Reminders.again(ctx, n, System.currentTimeMillis() + 3600_000L)
+                    Reminders.ACTION_SNOOZE -> later(ctx, n, System.currentTimeMillis() + 3600_000L)
+                    Reminders.ACTION_TOMORROW -> later(ctx, n, Reminders.tomorrow(i.getLongExtra(Reminders.EXTRA_DUE, n.remindAt), System.currentTimeMillis()))
+                    Reminders.ACTION_TICK -> {
+                        // Ticked from the shade: kept like a tick in the note, and the notification shows what's left.
+                        val item = n.allItems.firstOrNull { it.id == i.getStringExtra(Reminders.EXTRA_ITEM) }
+                        if (item != null && !item.checked && !n.inTrash) {
+                            item.checked = true
+                            Store.put(ctx, n)
+                        }
+                        Reminders.notify(ctx, n, i.getLongExtra(Reminders.EXTRA_DUE, System.currentTimeMillis()), quiet = true)
                     }
-                    Reminders.ACTION_AGAIN -> if (!n.inTrash) Reminders.notify(ctx, n)
+                    Reminders.ACTION_AGAIN -> if (!n.inTrash) Reminders.notify(ctx, n, System.currentTimeMillis())
                 }
             } finally {
                 pending.finish()
             }
         }
+    }
+
+    /** Put off until [at]: a one-off reminder moves (the board shows the new time); a repeating one comes back once then and keeps its own next time. */
+    private fun later(ctx: Context, n: Note, at: Long) {
+        ctx.getSystemService(android.app.NotificationManager::class.java)?.cancel(n.id.hashCode())
+        if (n.repeat == Repeat.NONE) {
+            n.remindAt = at
+            Store.put(ctx, n, touch = false)
+            Reminders.schedule(ctx, n)
+        } else Reminders.again(ctx, n, at)
     }
 }
 

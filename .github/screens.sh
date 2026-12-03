@@ -35,7 +35,18 @@ sleep 6
 for s in board board_one select search plus places ring_places label reminders archive trash note note_format list photo voice recording reminder typing mixed pick pick_drawing draw ring_note colour more new image crop pill settings settings_look settings_backup settings_updates settings_search search_open wall wall_look plain; do
   shot "$s"
 done
+for s in history export_pdf smoothness; do shot "$s"; done
 for s in ${EXTRA_SHOTS:-}; do shot "$s"; done
+
+# Reminders in the shade: a list to tick, a plain note, a locked one.
+wake
+"$A" shell am start -n $P/.MainActivity --es shot notify > /dev/null
+sleep 3
+"$A" shell cmd statusbar expand-notifications || true
+sleep 2
+"$A" exec-out screencap -p > "$OUT/notify.png"
+"$A" shell cmd statusbar collapse || true
+echo "shot notify"
 
 # The quick note Android opens for "new note" (the notes-app role).
 wake
