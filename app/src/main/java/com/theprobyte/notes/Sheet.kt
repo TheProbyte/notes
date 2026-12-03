@@ -80,7 +80,12 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
         addView(dock, LayoutParams(Ui.MATCH, Ui.WRAP, Gravity.BOTTOM))
         dock.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
             val want = bottom - top
-            if (scroll.paddingBottom != want) scroll.setPadding(0, 0, 0, want)
+            if (scroll.paddingBottom != want) {
+                val grew = want > scroll.paddingBottom
+                scroll.setPadding(0, 0, 0, want)
+                // A taller dock (the formatting row, say) mustn't cover what you're typing.
+                if (grew) scroll.post { scroll.revealFocus() }
+            }
         }
         // The frost is redrawn as the content moves under it.
         scroll.viewTreeObserver.addOnScrollChangedListener { if (frosted) invalidate() }
@@ -251,6 +256,37 @@ open class SpringScroll(ctx: Context) : ScrollView(ctx) {
     var onPull: ((Float, Boolean) -> Unit)? = null
 
     init { overScrollMode = OVER_SCROLL_NEVER }
+
+    /**
+     * Where the page scrolls to show something (the line you're typing on, a field you tapped): never
+     * under the dock or the keyboard, with a line's room to spare below it, and never under the fade
+     * at the top. Moves as little as it can.
+     */
+    override fun computeScrollDeltaToGetChildRectOnScreen(rect: android.graphics.Rect): Int {
+        val child = getChildAt(0) ?: return 0
+        val room = (44 * d).toInt()
+        val top = scrollY + (28 * d).toInt()
+        val bottom = scrollY + height - paddingBottom - room
+        val most = (child.height - (height - paddingTop - paddingBottom)).coerceAtLeast(0)
+        val delta = when {
+            rect.bottom > bottom && rect.top > top -> minOf(rect.bottom - bottom, rect.top - top)
+            rect.top < top && rect.bottom < bottom -> -minOf(top - rect.top, bottom - rect.bottom)
+            else -> 0
+        }
+        return delta.coerceIn(-scrollY, (most - scrollY).coerceAtLeast(-scrollY))
+    }
+
+    /** Brings the line being typed on into view again (after the keyboard or the dock grew). */
+    fun revealFocus() {
+        val f = findFocus() as? android.widget.EditText ?: return
+        if (f.isLaidOut) f.bringPointIntoView(maxOf(f.selectionEnd, 0))
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        // The keyboard came up (or got taller): keep the cursor in sight.
+        if (oldh > 0 && h < oldh) post { revealFocus() }
+    }
 
     private fun put(v: Float) {
         over = v
