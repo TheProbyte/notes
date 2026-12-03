@@ -79,6 +79,20 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
     /** How many lines of text a card shows (fewer in one column, where cards are wider). */
     var maxBodyLines = 9
 
+    /** A card carried over this one long enough to be dropped into it: it glows, and says so. */
+    var merging = false
+        set(v) {
+            if (v == field) return
+            field = v
+            mergeK.to(if (v) 1f else 0f)
+            mergeRun?.cancel()
+            mergeRun = Motion.run(this, mergeK, { invalidate() })
+        }
+    private val mergeK = Motion.pop(0f)
+    private var mergeRun: Motion.Runner? = null
+    private val mergeRect = RectF()
+    private val mergeText = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Fonts.bodyMedium; textSize = 13.5f * d; textAlign = Paint.Align.CENTER }
+
     /** One line, in the compact list. */
     var compact = false
         set(v) { if (v != field) { field = v; laidFor = -1; requestLayout(); invalidate() } }
@@ -252,7 +266,36 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
     }
 
     override fun onDraw(c: Canvas) {
-        if (compact) { drawLine(c); return }
+        if (compact) drawLine(c) else drawCard(c)
+        drawMerge(c)
+    }
+
+    /** Lit in mustard from inside, ringed, with "Drop to merge" in a small dark pill in the middle. */
+    private fun drawMerge(c: Canvas) {
+        val k = mergeK.value.coerceIn(0f, 1f)
+        if (k < 0.01f) return
+        val r = (if (compact) 18 else 22) * d
+        mergeRect.set(0f, 0f, width.toFloat(), height.toFloat())
+        ink.style = Paint.Style.FILL
+        ink.color = Retro.withAlpha(Retro.MUSTARD, 0.16f * k)
+        c.drawRoundRect(mergeRect, r, r, ink)
+        ink.style = Paint.Style.STROKE
+        ink.strokeWidth = 2.2f * d
+        ink.color = Retro.withAlpha(Retro.MUSTARD, k)
+        mergeRect.inset(1.1f * d, 1.1f * d)
+        c.drawRoundRect(mergeRect, r, r, ink)
+        val words = "Drop to merge"
+        val w = mergeText.measureText(words) + 28 * d
+        val h = (if (compact) 26 else 32) * d
+        mergeRect.set(width / 2f - w / 2f, height / 2f - h / 2f, width / 2f + w / 2f, height / 2f + h / 2f)
+        ink.style = Paint.Style.FILL
+        ink.color = Retro.withAlpha(Retro.BG, 0.86f * k)
+        c.drawRoundRect(mergeRect, h / 2f, h / 2f, ink)
+        mergeText.color = Retro.withAlpha(Retro.MUSTARD, k)
+        c.drawText(words, width / 2f, height / 2f + 4.7f * d, mergeText)
+    }
+
+    private fun drawCard(c: Canvas) {
         glass.setBounds(0, 0, width, height)
         glass.draw(c)
         var y = 0f

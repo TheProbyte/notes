@@ -286,4 +286,35 @@ class CoreTest {
         val r = Order.drop(listOf(a, c, b), c, renumber = true).associate { it.first.title to it.second }
         assertEquals(2000L, r["c"]); assertEquals(1000L, r["b"]); assertFalse("a" in r)
     }
+
+    @Test fun mergingPoursOneNoteIntoAnother() {
+        val into = Note(title = "Trip", body = "Pack light", labels = mutableListOf("Travel"))
+        val from = Note(title = "Packing", isList = true, labels = mutableListOf("Home", "travel"), remindAt = 1_800_000_000_000L)
+        from.blocks[0].items = mutableListOf(Item(text = "Boots"), Item(text = "Hat", checked = true))
+        from.attachments.add(Attachment(kind = Attachment.IMAGE, file = "p.jpg", w = 10, h = 10))
+        from.tidyPics()
+        val before = from.toJson().toString()
+        Merge.into(into, from, 42L)
+        assertEquals("Trip", into.title)
+        val kinds = into.blocks.map { it.kind }
+        assertEquals(listOf(Block.TEXT, Block.RULE, Block.TEXT, Block.CANVAS, Block.LIST), kinds)
+        assertEquals("Packing", into.blocks[2].text)
+        assertEquals(Block.H1, into.blocks[2].style)
+        assertEquals(listOf("Boots", "Hat"), into.allItems.map { it.text })
+        assertEquals(1, into.images.size)
+        assertEquals(into.images[0].id, into.blocks[3].pics[0].id)
+        // Labels joined once each, whatever their case.
+        assertEquals(listOf("Travel", "Home"), into.labels)
+        assertEquals(1_800_000_000_000L, into.remindAt)
+        assertEquals(42L, from.trashed)
+        // The dropped note itself is untouched but for going to the trash.
+        from.trashed = 0L
+        assertEquals(before, from.toJson().toString())
+        // Into a note with nothing in it: no divider, and its title taken.
+        val blank = Note()
+        Merge.into(blank, Note(title = "Idea", body = "Paint the fence"), 1L)
+        assertEquals("Idea", blank.title)
+        assertEquals(listOf(Block.TEXT), blank.blocks.map { it.kind })
+        assertEquals("Paint the fence", blank.text)
+    }
 }

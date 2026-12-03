@@ -690,7 +690,10 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private var fingerX = 0f
     private var fingerY = 0f
     private var over: NoteCard? = null
+    private var overMiddle = false
     private var overSince = 0L
+    /** The card it will be merged into if let go now. */
+    private var mergeInto: NoteCard? = null
     /** The card it last traded places with: not again until the finger has left it (no flicking back and forth). */
     private var tradedWith: NoteCard? = null
     private var moved = false
@@ -767,14 +770,30 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         hover(c, gx, gy)
     }
 
-    /** The card under the finger: held over a moment, the carried card takes its place. */
+    /**
+     * The card under the finger. Near its edges, after a moment, the carried card takes its place; held
+     * still over its middle for half a second, it glows, and letting go there merges the two.
+     */
     private fun hover(c: NoteCard, gx: Float, gy: Float) {
         val now = android.os.SystemClock.uptimeMillis()
         val t = seq.firstOrNull { it is NoteCard && it !== c && it.visibility == View.VISIBLE &&
             gx >= it.left && gx < it.right && gy >= it.top && gy < it.bottom } as NoteCard?
-        if (t !== over) { over = t; overSince = now; tradedWith = null }
-        if (t == null || t === tradedWith || sectionOf(t) != sectionOf(c)) return
-        if (now - overSince < 120) return
+        val mx = if (t?.compact == true) 0.25f else 0.3f
+        val my = if (t?.compact == true) 0.32f else 0.3f
+        val middle = t != null && gx > t.left + t.width * mx && gx < t.right - t.width * mx &&
+            gy > t.top + t.height * my && gy < t.bottom - t.height * my
+        if (t !== over || middle != overMiddle) {
+            if (t !== over) tradedWith = null
+            over = t; overMiddle = middle; overSince = now
+            setMerge(null)
+        }
+        if (t == null) return
+        if (middle && canMerge(c.note, t.note)) {
+            if (now - overSince >= 500) setMerge(t)
+            return
+        }
+        if (t === tradedWith || sectionOf(t) != sectionOf(c)) return
+        if (now - overSince < 90) return
         val from = seq.indexOf(c)
         val to = seq.indexOf(t)
         if (from < 0 || to < 0) return
@@ -786,9 +805,25 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         grid.requestLayout()
     }
 
+    /** Neither locked (what's in a locked note stays in it), and nothing in the trash. */
+    private fun canMerge(a: Note, b: Note) = !a.locked && !b.locked && !a.inTrash && !b.inTrash
+
+    private fun setMerge(t: NoteCard?) {
+        if (t === mergeInto) return
+        mergeInto?.merging = false
+        mergeInto = t
+        val c = drag ?: return
+        if (t != null) { t.merging = true; Buzz.buzz(t, Buzz.Kind.TICK) }
+        // Over a card it would go into, the carried one shrinks a little and lets the light through.
+        Motion.squeeze(c, if (t != null) 0.9f else 1.035f)
+        c.alpha = if (t != null) 0.82f else 1f
+    }
+
     override fun drop(c: NoteCard) {
         if (drag !== c) return
         drag = null
+        val into = mergeInto
+        if (into != null) { sinkInto(c, into); return }
         keepOrder(c)
         // It settles into its place and back down onto the board.
         settling = true
@@ -806,6 +841,62 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             grid.sequence = null
             seq.clear()
             if (deferred || moved) { deferred = false; refresh() }
+        }
+    }
+
+    /** Let go over a glowing card: it shrinks into the middle of it and the two notes become one. */
+    private fun sinkInto(c: NoteCard, into: NoteCard) {
+        into.merging = false
+        mergeInto = null
+        settling = true
+        Buzz.buzz(into, Buzz.Kind.CONFIRM)
+        Motion.squeeze(c, 0.35f)
+        liftRun?.cancel()
+        val fx = c.translationX
+        val fy = c.translationY
+        val tx = into.left + into.width / 2f - c.width / 2f - c.left
+        val ty = into.top + into.height / 2f - c.height / 2f - c.top
+        val a0 = c.alpha
+        val z0 = c.translationZ
+        val s = Motion.leave(0f)
+        s.to(1f)
+        Motion.run(c, s, { k ->
+            c.translationX = fx + (tx - fx) * k
+            c.translationY = fy + (ty - fy) * k
+            c.alpha = a0 * (1f - k)
+            c.translationZ = z0 * (1f - k)
+        }) {
+            settling = false
+            grid.dragging = null
+            grid.sequence = null
+            seq.clear()
+            c.translationX = 0f; c.translationY = 0f; c.translationZ = 0f
+            Motion.squeeze(c, 1f, from = 1f)
+            grid.forget(c)
+            merge(c.note, into.note)
+            c.alpha = 1f
+            deferred = false
+            refresh()
+        }
+    }
+
+    /** [from] is poured into [into] and goes to the trash; the pill can put both back exactly as they were. */
+    private fun merge(from: Note, into: Note) {
+        val keepFrom = from.toJson().toString()
+        val keepInto = into.toJson().toString()
+        val name = Sort.name(into).let { if (it.length > 24) it.take(23).trimEnd() + "…" else it }
+        Merge.into(into, from, System.currentTimeMillis())
+        Reminders.cancel(context, from)
+        Store.put(context, from, touch = false)
+        Store.put(context, into)
+        Reminders.schedule(context, into)
+        host.undo.show(if (name.isEmpty()) "Merged" else "Merged into $name") {
+            val a = Note.fromJson(org.json.JSONObject(keepInto))
+            val b = Note.fromJson(org.json.JSONObject(keepFrom))
+            Store.put(context, a, touch = false)
+            Store.put(context, b, touch = false)
+            Reminders.schedule(context, a)
+            Reminders.schedule(context, b)
         }
     }
 
@@ -1048,6 +1139,15 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     fun demoSearchOpen() { openSearch() }
     fun demoPlaces() { openPlaces() }
     fun demoSort() { openSort() }
+    /** A card carried over another's middle long enough that the other glows, ready to merge. */
+    fun demoMerge() {
+        demoDrag()
+        val c = drag ?: return
+        val t = (0 until grid.childCount).map { grid.getChildAt(it) }.filterIsInstance<NoteCard>().firstOrNull { it !== c && !it.note.pinned && !it.note.locked } ?: return
+        t.getLocationOnScreen(at)
+        dragTo(c, at[0] + t.width / 2f, at[1] + t.height / 2f)
+        postDelayed({ setMerge(t) }, 100)
+    }
     /** A card held up and carried over the next one, as if mid-move. */
     fun demoDrag() {
         val list = (0 until grid.childCount).map { grid.getChildAt(it) }.filterIsInstance<NoteCard>().filter { !it.note.pinned }
@@ -1069,4 +1169,28 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     /** Goes to a place by its key ("trash", "label:Home"); Settings' Trash tile uses it too. */
     fun demoPlace(key: String) { go(Filter.fromKey(key, Store.labels)) }
     fun firstCard(): NoteCard? = (0 until grid.childCount).map { grid.getChildAt(it) }.firstOrNull { it is NoteCard } as? NoteCard
+}
+
+/**
+ * One note poured into another: what's dropped goes in under a divider (its title as a heading, if both
+ * have one), with its photos, voice notes and labels; it goes to the trash.
+ */
+object Merge {
+    fun into(into: Note, from: Note, now: Long) {
+        // A copy, so the two never share a list, a photo or a line.
+        val add = Note.fromJson(from.toJson())
+        val heading = if (into.title.isNotBlank() && add.title.isNotBlank()) Block.styled(Block.H1, add.title.trim()) else null
+        if (into.title.isBlank()) into.title = add.title
+        val nothing = into.blocks.all { it.kind == Block.TEXT && it.text.isBlank() }
+        if (nothing) into.blocks.clear() else into.blocks.add(Block.rule())
+        heading?.let { into.blocks.add(it) }
+        for (b in add.blocks) if (!(b.kind == Block.TEXT && b.text.isBlank())) into.blocks.add(Block.fromJson(b.toJson().put("id", newId())))
+        if (into.blocks.isEmpty() || into.blocks.last().kind == Block.RULE) into.blocks.add(Block.text())
+        for (a in add.attachments) if (into.attachment(a.id) == null) into.attachments.add(a)
+        for (l in add.labels) if (into.labels.none { it.equals(l, true) }) into.labels.add(l)
+        if (into.remindAt == 0L && add.remindAt > 0L) { into.remindAt = add.remindAt; into.repeat = add.repeat }
+        if (into.color == 0) into.color = add.color
+        into.tidyPics()
+        from.trashed = now
+    }
 }
