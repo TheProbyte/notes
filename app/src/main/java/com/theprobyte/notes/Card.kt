@@ -23,6 +23,9 @@ import kotlin.math.abs
  * with its first canvas (photos and drawing) across the top, its title, its words and list items in
  * the order they come, a voice note's waveform, and its reminder and labels. Drawn on Canvas; everything is laid out once per change.
  *
+ * [compact]: one line instead (its title or first line, small marks for what's in it, its labels),
+ * for seeing many notes at once.
+ *
  * Tap opens it. Hold selects it. Slide it sideways to archive it (or, in the archive, bring it back).
  */
 @SuppressLint("ViewConstructor")
@@ -37,7 +40,8 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
 
     private val d = resources.displayMetrics.density
     private val glass = Glass(22 * d, d)
-    override val touch get() = glass.touch
+    private val slim = Glass(18 * d, d)
+    override val touch get() = (if (compact) slim else glass).touch
     private val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Fonts.display; textSize = 17.5f * d; color = Retro.INK }
     private val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Fonts.body; textSize = 14f * d; color = Retro.blend(Retro.INK, Retro.DIM, 0.3f) }
     private val metaPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Fonts.body; textSize = 12.5f * d; color = Retro.DIM }
@@ -67,6 +71,14 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
     /** How many lines of text a card shows (fewer in one column, where cards are wider). */
     var maxBodyLines = 9
 
+    /** One line, in the compact list. */
+    var compact = false
+        set(v) { if (v != field) { field = v; laidFor = -1; requestLayout(); invalidate() } }
+    private var line = ""
+    private var lineTitled = false
+    private val marks = ArrayList<Glyphs.G>()
+    private val chipPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Fonts.body; textSize = 11.5f * d; color = Retro.DIM }
+
     init {
         paintGlass()
         isClickable = true
@@ -85,11 +97,13 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
 
     private fun paintGlass() {
         val col = NoteColor.ALL[note.color]
-        glass.glow = if (col != 0) col else null
-        glass.glowX = 0f
-        glass.glowY = 0f
-        if (chosen) glass.rimColor = Retro.MUSTARD else glass.rimReset()
-        glass.fill = if (col != 0) Retro.withAlpha(Retro.blend(Retro.SHEET, col, 0.08f), 0.94f) else Retro.withAlpha(Retro.SHEET, 0.94f)
+        for (g in listOf(glass, slim)) {
+            g.glow = if (col != 0) col else null
+            g.glowX = 0f
+            g.glowY = 0f
+            if (chosen) g.rimColor = Retro.MUSTARD else g.rimReset()
+            g.fill = if (col != 0) Retro.withAlpha(Retro.blend(Retro.SHEET, col, 0.08f), 0.94f) else Retro.withAlpha(Retro.SHEET, 0.94f)
+        }
     }
 
     private fun sl(s: CharSequence, p: TextPaint, w: Int, lines: Int, spacing: Float = 1.12f): StaticLayout =
@@ -99,6 +113,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
 
     private fun lay(w: Int) {
         laidFor = w
+        if (compact) { layLine(); return }
         val inner = (w - 2 * pad).toInt()
         val n = note
         art = n.blocks.firstOrNull { it.kind == Block.CANVAS && !it.isBlank }
@@ -142,9 +157,23 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         if (n.labels.size > 2) meta.add(null to "+${n.labels.size - 2}")
     }
 
+    /** The compact line: what it's called, and small marks for a list, photos, a drawing, a voice note and a reminder. */
+    private fun layLine() {
+        val n = note
+        lineTitled = n.title.isNotBlank()
+        line = Sort.name(n).ifEmpty { if (n.images.isNotEmpty()) "Photo" else if (n.drawn) "Drawing" else if (n.voices.isNotEmpty()) "Voice note" else "Empty note" }
+        marks.clear()
+        if (n.hasList) marks.add(Glyphs.G.CHECKLIST)
+        if (n.images.isNotEmpty()) marks.add(Glyphs.G.IMAGE)
+        if (n.drawn) marks.add(Glyphs.G.BRUSH)
+        if (n.voices.isNotEmpty()) marks.add(Glyphs.G.MIC)
+        if (n.remindAt > 0) marks.add(Glyphs.G.BELL)
+    }
+
     override fun onMeasure(wSpec: Int, hSpec: Int) {
         val w = MeasureSpec.getSize(wSpec)
         if (laidFor != w) lay(w)
+        if (compact) { setMeasuredDimension(w, (54 * d).toInt()); return }
         var h = 0f
         val bodyish = title != null || rows.isNotEmpty() || note.voices.isNotEmpty() || meta.isNotEmpty()
         h += photoH
@@ -161,7 +190,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
 
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
         rf.set(0f, 0f, w.toFloat(), h.toFloat())
-        clip.round(rf, 22 * d)
+        clip.round(rf, (if (compact) 18 else 22) * d)
     }
 
     private fun rowHeight(r: Row): Float = when {
@@ -170,7 +199,45 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         else -> maxOf(r.layout!!.height.toFloat(), 18 * d)
     }
 
+    /**
+     * One line: the name on the left (a title in the display face, a first line in the body face),
+     * the labels as small chips and the marks on the right, the name giving way to them.
+     */
+    private fun drawLine(c: Canvas) {
+        slim.setBounds(0, 0, width, height)
+        slim.draw(c)
+        val cy = height / 2f
+        var right = width - pad
+        ink.style = Paint.Style.STROKE
+        ink.strokeWidth = 1.5f * d
+        ink.color = Retro.DIM
+        for (g in marks.asReversed()) {
+            Glyphs.draw(c, g, right - 8 * d, cy, 15 * d, ink)
+            right -= 22 * d
+        }
+        if (marks.isNotEmpty()) right -= 4 * d
+        // Labels, as many as fit while the name keeps at least half the row.
+        val keep = pad + (width - 2 * pad) * 0.5f
+        for (l in note.labels.asReversed()) {
+            val w = chipPaint.measureText(l) + 16 * d
+            if (right - w < keep) break
+            rf.set(right - w, cy - 11 * d, right, cy + 11 * d)
+            ink.style = Paint.Style.FILL
+            ink.color = Retro.withAlpha(Retro.INK, 0.07f)
+            c.drawRoundRect(rf, 11 * d, 11 * d, ink)
+            c.drawText(l, rf.left + 8 * d, cy + 4 * d, chipPaint)
+            right -= w + 5 * d
+        }
+        val p = if (lineTitled) titlePaint else bodyPaint
+        val was = p.textSize
+        if (lineTitled) p.textSize = 16 * d
+        val shown = TextUtils.ellipsize(line, p, (right - pad - 6 * d).coerceAtLeast(0f), TextUtils.TruncateAt.END)
+        c.drawText(shown, 0, shown.length, pad + 2 * d, cy + p.textSize * 0.35f, p)
+        p.textSize = was
+    }
+
     override fun onDraw(c: Canvas) {
+        if (compact) { drawLine(c); return }
         glass.setBounds(0, 0, width, height)
         glass.draw(c)
         var y = 0f

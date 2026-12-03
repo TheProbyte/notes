@@ -24,7 +24,9 @@ class Masonry(ctx: Context) : ViewGroup(ctx) {
     private val d = resources.displayMetrics.density
     var columns = 2
         set(v) { field = v; requestLayout() }
-    private val gap = (10 * d).toInt()
+    /** Room between cards (less between the compact list's lines). */
+    var gap = (10 * d).toInt()
+        set(v) { field = v; requestLayout() }
     private val was = HashMap<View, IntArray>()
     private val runs = HashMap<View, Motion.Runner>()
     /** New cards rise in (off for the first fill, which has its own staggered entrance). */
@@ -76,12 +78,14 @@ class Masonry(ctx: Context) : ViewGroup(ctx) {
             }
             seen.add(c)
             val old = was[c]
-            if (still(c)) { runs.remove(c)?.cancel(); c.translationX = 0f; c.translationY = 0f }
+            if (quiet) { runs.remove(c)?.cancel(); c.translationX = 0f; c.translationY = 0f; c.alpha = 1f }
+            else if (still(c)) { runs.remove(c)?.cancel(); c.translationX = 0f; c.translationY = 0f }
             else if (old != null && (old[0] != x || old[1] != y) && Motion.on) glide(c, old[0] - x, old[1] - y)
             else if (old == null && animateNew && Motion.on) rise(c)
             was[c] = intArrayOf(x, y)
         }
         was.keys.retainAll(seen)
+        quiet = false
     }
 
     private fun glide(c: View, dx: Int, dy: Int) {
@@ -104,6 +108,9 @@ class Masonry(ctx: Context) : ViewGroup(ctx) {
 
     /** Forgets where [v] was, so it lands in place without gliding (a card coming back from its note). */
     fun forget(v: View) { was.remove(v) }
+    /** The next layout puts every card straight in its place, none gliding or rising (the board changed its look). */
+    fun landAll() { quiet = true; requestLayout() }
+    private var quiet = false
 }
 
 /** The board: your notes as glass cards, places and labels to switch between, search, and a new note, all low on the screen. */
@@ -131,6 +138,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private val prefs = NotesApp.prefs(context)
     /** How the board is ordered (one of [Sort]'s). */
     private var sort = prefs.boardSort
+    /** The board as single lines rather than cards. */
+    private var compact = prefs.compact
     private val kindsRow = kindPills()
     private val normalRow = FrameLayout(context)
     private val searchField = Ui.input(context, "Search notes").apply {
@@ -175,7 +184,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         col.addView(head, Ui.lp())
         col.addView(grid, Ui.lp())
         col.addView(empty, Ui.lp(top = (90 * d).toInt()).apply { leftMargin = (30 * d).toInt(); rightMargin = (30 * d).toInt() })
-        grid.columns = NotesApp.prefs(context).columns
+        grid.columns = columns()
         grid.still = { v -> v is NoteCard && v.note.id == landingId }
 
         // Dock.
@@ -328,6 +337,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             MenuPop.Row(if (f.place == Filter.Place.ALL) "All notes" else name, glyphOf(f), colourOf(f),
                 detail = if (n == 0) null else "$n", on = f.key() == filter.key()) { go(f) }
         } + MenuPop.Row("Sort", Glyphs.G.SORT, detail = Sort.NAMES[sort], gap = true) { post { openSort() } } +
+            (if (compact) MenuPop.Row("Cards", Glyphs.G.GRID) { setCompact(false) } else MenuPop.Row("Compact view", Glyphs.G.ROWS) { setCompact(true) }) +
             MenuPop.Row("Settings", Glyphs.G.GEAR) { host.push(SettingsScreen(host)) }
         pop(rows)
     }
@@ -352,6 +362,24 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         pop(Sort.NAMES.mapIndexed { i, name ->
             MenuPop.Row(name, glyphs[i], Retro.MUSTARD, on = i == sort) { setSort(i) }
         })
+    }
+
+    private fun columns() = if (compact) 1 else prefs.columns
+
+    /** Cards, or the compact list of single lines; the board fades across. */
+    private fun setCompact(on: Boolean) {
+        if (on == compact) return
+        compact = on
+        prefs.compact = on
+        page.scroll.scrollTo(0, 0)
+        // Every card lands in its new place at once (no gliding across), and the board fades up into it.
+        grid.landAll()
+        refresh()
+        if (!Motion.on) return
+        grid.alpha = 0f
+        val s = Motion.text(0f)
+        s.to(1f)
+        Motion.run(grid, s, { k -> grid.alpha = k; grid.translationY = 8 * d * (1f - k) })
     }
 
     private fun setSort(to: Int) {
@@ -529,7 +557,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         if (!Store.loaded) return
         if (filter.place == Filter.Place.LABEL && filter.label !in Store.labels) filter = Filter(query = filter.query, kinds = filter.kinds)
         buildPlaces()
-        grid.columns = NotesApp.prefs(context).columns
+        grid.columns = columns()
+        grid.gap = ((if (compact) 6 else 10) * d).toInt()
         val list = Search.board(Store.all(), filter, sort)
         selected.retainAll(list.map { it.id }.toSet())
         val views = ArrayList<View>()
@@ -603,6 +632,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private fun card(n: Note): NoteCard {
         val c = cards.getOrPut(n.id) { NoteCard(context, n, this) }
         val lines = if (grid.columns == 1) 6 else 9
+        c.compact = compact
         if (c.note !== n || bound[n.id] != n.rev || c.maxBodyLines != lines) {
             c.maxBodyLines = lines
             c.bind(n)
