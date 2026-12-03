@@ -136,7 +136,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private val grid = Masonry(context)
     private val empty = Ui.text(context, "", 16f, Fonts.body, Retro.DIM).apply { gravity = Gravity.CENTER; setLineSpacing(0f, 1.3f) }
     private val cards = HashMap<String, NoteCard>()
-    private val bound = HashMap<String, Int>()
+    /** What each card was last drawn from: its note's version, and the labels' colours'. */
+    private val bound = HashMap<String, Long>()
     private val headers = HashMap<String, TextView>()
     private var filter = Filter()
     private val selected = LinkedHashSet<String>()
@@ -316,7 +317,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
 
     private fun colourOf(f: Filter) = when (f.place) {
         Filter.Place.ALL -> Retro.MUSTARD
-        Filter.Place.LABEL -> Retro.TEAL
+        Filter.Place.LABEL -> f.label?.let { Store.labelTint(it) }?.takeIf { it != 0 } ?: Retro.TEAL
         Filter.Place.REMINDERS -> Retro.ORANGE
         Filter.Place.ARCHIVE -> Retro.AVOCADO
         Filter.Place.TRASH -> Retro.BRICK
@@ -654,10 +655,11 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         val c = cards.getOrPut(n.id) { NoteCard(context, n, this) }
         val lines = if (grid.columns == 1) 6 else 9
         c.compact = compact
-        if (c.note !== n || bound[n.id] != n.rev || c.maxBodyLines != lines) {
+        val rev = (n.rev.toLong() shl 32) or Store.labelRev.toLong()
+        if (c.note !== n || bound[n.id] != rev || c.maxBodyLines != lines) {
             c.maxBodyLines = lines
             c.bind(n)
-            bound[n.id] = n.rev
+            bound[n.id] = rev
         }
         c.chosen = n.id in selected
         return c
@@ -1139,6 +1141,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     fun demoSearchOpen() { openSearch() }
     fun demoPlaces() { openPlaces() }
     fun demoSort() { openSort() }
+    fun demoLabels() { firstCard()?.let { Sheets.labels(host, this, listOf(it.note)) { } } }
     /** A card carried over another's middle long enough that the other glows, ready to merge. */
     fun demoMerge() {
         demoDrag()

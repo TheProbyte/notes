@@ -67,8 +67,11 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
     private var photoH = 0
     private var art: Block? = null
     private val painter = CanvasArt(ctx) { invalidate() }
-    /** A chip in the card's footer: a line drawing or a ring ([ring] of the way round, for a list's ticks), and words. */
-    private class Meta(val glyph: Glyphs.G?, val text: String, val ring: Float = -1f)
+    /**
+     * A chip in the card's footer: a line drawing or a ring ([ring] of the way round, for a list's
+     * ticks), and words; a label's chip is lit in the label's colour ([tint]) with a dot of it.
+     */
+    private class Meta(val glyph: Glyphs.G?, val text: String, val ring: Float = -1f, val tint: Int = 0)
     private val meta = ArrayList<Meta>()
     private val arc = RectF()
     /** How many of the list items are ticked, and how many there are (0 of 0: no list). */
@@ -129,14 +132,20 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         invalidate()
     }
 
+    /** Lit in the note's colour; with none of its own, faintly tinted in its first coloured label's. */
     private fun paintGlass() {
         val col = NoteColor.ALL[note.color]
+        val label = if (col != 0) 0 else note.labels.firstNotNullOfOrNull { l -> Store.labelTint(l).takeIf { it != 0 } } ?: 0
         for (g in listOf(glass, slim)) {
             g.glow = if (col != 0) col else null
             g.glowX = 0f
             g.glowY = 0f
             if (chosen) g.rimColor = Retro.MUSTARD else g.rimReset()
-            g.fill = if (col != 0) Retro.withAlpha(Retro.blend(Retro.SHEET, col, 0.08f), 0.94f) else Retro.withAlpha(Retro.SHEET, 0.94f)
+            g.fill = when {
+                col != 0 -> Retro.withAlpha(Retro.blend(Retro.SHEET, col, 0.08f), 0.94f)
+                label != 0 -> Retro.withAlpha(Retro.blend(Retro.SHEET, label, 0.07f), 0.94f)
+                else -> Retro.withAlpha(Retro.SHEET, 0.94f)
+            }
         }
     }
 
@@ -187,7 +196,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         countTicks()
         if (items > 0) meta.add(Meta(null, "$ticks of $items", ticks.toFloat() / items))
         if (n.remindAt > 0) meta.add(Meta(Glyphs.G.BELL, Reminders.describe(n.remindAt, n.repeat).substringBefore(" ·")))
-        for (l in n.labels.take(2)) meta.add(Meta(null, l))
+        for (l in n.labels.take(2)) meta.add(Meta(null, l, tint = Store.labelTint(l)))
         if (n.labels.size > 2) meta.add(Meta(null, "+${n.labels.size - 2}"))
     }
 
@@ -281,13 +290,16 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         // Labels, as many as fit while the name keeps at least half the row.
         val keep = pad + (width - 2 * pad) * 0.5f
         for (l in note.labels.asReversed()) {
-            val w = chipPaint.measureText(l) + 16 * d
+            val tint = Store.labelTint(l)
+            val w = chipPaint.measureText(l) + 16 * d + (if (tint != 0) 9 * d else 0f)
             if (right - w < keep) break
             rf.set(right - w, cy - 11 * d, right, cy + 11 * d)
             ink.style = Paint.Style.FILL
-            ink.color = Retro.withAlpha(Retro.INK, 0.07f)
+            ink.color = if (tint != 0) Retro.withAlpha(tint, 0.17f) else Retro.withAlpha(Retro.INK, 0.07f)
             c.drawRoundRect(rf, 11 * d, 11 * d, ink)
-            c.drawText(l, rf.left + 8 * d, cy + 4 * d, chipPaint)
+            var tx = rf.left + 8 * d
+            if (tint != 0) { ink.color = tint; c.drawCircle(tx + 2.5f * d, cy, 2.5f * d, ink); tx += 9 * d }
+            c.drawText(l, tx, cy + 4 * d, chipPaint)
             right -= w + 5 * d
         }
         val p = if (lineTitled) titlePaint else bodyPaint
@@ -404,13 +416,18 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
                 val s = m.text
                 val g = m.glyph
                 val tw = metaPaint.measureText(s)
-                val w = tw + 18 * d + (if (g != null || m.ring >= 0f) 18 * d else 0f)
+                val w = tw + 18 * d + (if (g != null || m.ring >= 0f) 18 * d else if (m.tint != 0) 11 * d else 0f)
                 if (x + w > width - pad && x > pad) break
                 rf.set(x, y, x + w, y + 26 * d)
                 ink.style = Paint.Style.FILL
-                ink.color = Retro.withAlpha(Retro.INK, 0.07f)
+                ink.color = if (m.tint != 0) Retro.withAlpha(m.tint, 0.17f) else Retro.withAlpha(Retro.INK, 0.07f)
                 c.drawRoundRect(rf, 13 * d, 13 * d, ink)
                 var tx = x + 9 * d
+                if (m.tint != 0 && g == null && m.ring < 0f) {
+                    ink.color = m.tint
+                    c.drawCircle(tx + 3 * d, rf.centerY(), 3 * d, ink)
+                    tx += 11 * d
+                }
                 if (g != null) {
                     ink.color = Retro.DIM
                     ink.strokeWidth = 1.5f * d

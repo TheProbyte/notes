@@ -35,6 +35,16 @@ object Store {
     /** Your labels, in the order you made them. */
     val labels: List<String> get() = labelList
 
+    /**
+     * Each label's colour, an index into [NoteColor.ALL] (none if missing). Replaced whole on every
+     * change, so a backup being written on another thread reads it safely.
+     */
+    @Volatile var labelColors: Map<String, Int> = emptyMap()
+        private set
+    /** Goes up when a label's colour changes, so cards know to repaint. */
+    var labelRev = 0
+        private set
+
     fun all(): Collection<Note> = notes.values
     fun get(id: String?): Note? = if (id == null) null else notes[id]
 
@@ -48,6 +58,7 @@ object Store {
             db = d
             val read = ArrayList<Note>()
             val names = ArrayList<String>()
+            val colors = HashMap<String, Int>()
             var rows = 0
             try {
                 d.readableDatabase.rawQuery("SELECT json FROM notes", null).use { c ->
@@ -59,6 +70,9 @@ object Store {
                 d.readableDatabase.rawQuery("SELECT value FROM meta WHERE key = 'labels'", null).use { c ->
                     if (c.moveToFirst()) JSONArray(c.getString(0)).let { a -> for (i in 0 until a.length()) names.add(a.getString(i)) }
                 }
+                d.readableDatabase.rawQuery("SELECT value FROM meta WHERE key = 'labelColors'", null).use { c ->
+                    if (c.moveToFirst()) colors.putAll(readColors(org.json.JSONObject(c.getString(0))))
+                }
             } catch (e: Exception) {
             }
             main.post {
@@ -66,6 +80,7 @@ object Store {
                 for (n in read) notes[n.id] = n
                 labelList.clear()
                 labelList.addAll(names)
+                labelColors = colors
                 // Labels a note has that aren't in the list (an import, say) join it.
                 for (n in read) for (l in n.labels) if (labelList.none { it.equals(l, true) }) labelList.add(l)
                 loaded = true
@@ -167,11 +182,53 @@ object Store {
         return t
     }
 
+    /** A label's colour as an index into [NoteColor.ALL] (0: none). */
+    fun labelColor(name: String): Int = (labelColors[name] ?: labelColors.entries.firstOrNull { it.key.equals(name, true) }?.value ?: 0)
+        .coerceIn(0, NoteColor.ALL.size - 1)
+
+    /** A label's colour itself, or 0 if it has none. */
+    fun labelTint(name: String): Int = NoteColor.ALL[labelColor(name)]
+
+    fun setLabelColor(name: String, color: Int) {
+        val m = HashMap(labelColors)
+        m.keys.removeAll { it.equals(name, true) }
+        if (color != 0) m[name] = color
+        labelColors = m
+        labelRev++
+        writeLabelColors()
+        changed()
+    }
+
+    private fun writeLabelColors() {
+        val json = org.json.JSONObject(labelColors as Map<*, *>).toString()
+        writer.execute {
+            try {
+                db?.writableDatabase?.insertWithOnConflict("meta", null, ContentValues().apply { put("key", "labelColors"); put("value", json) },
+                    SQLiteDatabase.CONFLICT_REPLACE)
+            } catch (e: Exception) { }
+        }
+    }
+
+    fun readColors(o: org.json.JSONObject?): Map<String, Int> {
+        val out = HashMap<String, Int>()
+        if (o == null) return out
+        for (k in o.keys()) { val v = o.optInt(k); if (v in 1 until NoteColor.ALL.size) out[k] = v }
+        return out
+    }
+
     fun renameLabel(ctx: Context, from: String, to: String) {
         val t = to.trim()
         if (t.isEmpty() || t == from) return
         val i = labelList.indexOf(from)
         if (i < 0) return
+        // Its colour goes with it (onto one that's there already, only if that one has none).
+        val col = labelColor(t).takeIf { labelList.any { l -> l.equals(t, true) && l != from } && it != 0 } ?: labelColor(from)
+        val m = HashMap(labelColors)
+        m.keys.removeAll { it.equals(from, true) || it.equals(t, true) }
+        if (col != 0) m[t] = col
+        labelColors = m
+        labelRev++
+        writeLabelColors()
         if (labelList.any { it.equals(t, true) && it != from }) {
             // Renamed onto one that's there already: the two become one.
             labelList.removeAt(i)
@@ -185,6 +242,7 @@ object Store {
         changed()
     }
 
+    /** Takes [name] off every note. Its colour is remembered, so Undo brings it back as it was. */
     fun deleteLabel(ctx: Context, name: String) {
         labelList.remove(name)
         for (n in notes.values.filter { name in it.labels }) { n.labels.remove(name); put(ctx, n, touch = false) }

@@ -24,30 +24,69 @@ object Sheets {
     // ---- Colour ----
 
     /** Thirteen swatches of lit glass; the current one ringed. Tapping one is the choice, at once. */
-    fun colour(host: MainActivity, screen: Screen, current: Int, pick: (Int) -> Unit): Sheet {
+    fun colour(host: MainActivity, screen: Screen, current: Int, title: String = "Colour", pick: (Int) -> Unit): Sheet {
         val ctx = host
         val d = ctx.resources.displayMetrics.density
         val s = Sheet(ctx)
-        s.body.addView(Ui.title(ctx, "Colour", 24f), Ui.lp(bottom = (6 * d).toInt()))
+        s.body.addView(Ui.title(ctx, title, 24f), Ui.lp(bottom = (6 * d).toInt()))
         val name = Ui.text(ctx, NoteColor.NAMES[current.coerceIn(0, NoteColor.NAMES.size - 1)], 14f, Fonts.body, Retro.DIM)
         s.body.addView(name, Ui.lp(bottom = (16 * d).toInt()))
+        s.body.addView(swatches(ctx, current) { i ->
+            name.text = NoteColor.NAMES[i]
+            pick(i)
+            s.postDelayed({ s.close() }, 220)
+        }, Ui.lp(bottom = (8 * d).toInt()))
+        return show(screen, s)
+    }
+
+    /** The note colours as round swatches, flowing onto as many rows as they need; the current one ringed. */
+    fun swatches(ctx: Context, current: Int, pick: (Int) -> Unit): View {
+        val d = ctx.resources.displayMetrics.density
         val grid = Flow(ctx, (12 * d).toInt(), (12 * d).toInt())
-        val swatches = ArrayList<Swatch>()
+        val all = ArrayList<Swatch>()
         for (i in NoteColor.ALL.indices) {
             val sw = Swatch(ctx, NoteColor.ALL[i], i == current)
+            sw.contentDescription = NoteColor.NAMES[i]
             sw.setOnClickListener {
                 Buzz.buzz(it, Buzz.Kind.TICK)
-                for (o in swatches) o.on = o === sw
-                name.text = NoteColor.NAMES[i]
+                for (o in all) o.on = o === sw
                 pick(i)
-                s.postDelayed({ s.close() }, 220)
             }
             Ui.pressable(sw, 0.9f)
-            swatches.add(sw)
+            all.add(sw)
             grid.addView(sw)
         }
-        s.body.addView(grid, Ui.lp(bottom = (8 * d).toInt()))
-        return show(screen, s)
+        return grid
+    }
+
+    /** A label's colour as a small lit dot (none: a faint dashed ring), for tapping to choose one. */
+    class LabelDot(ctx: Context, color: Int) : View(ctx) {
+        private val d = resources.displayMetrics.density
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val dash = android.graphics.DashPathEffect(floatArrayOf(2.5f * d, 2.5f * d), 0f)
+        var color = color
+            set(v) { field = v; invalidate() }
+
+        override fun onDraw(c: Canvas) {
+            val cx = width / 2f
+            val cy = height / 2f
+            val r = 8.5f * d
+            val col = NoteColor.ALL.getOrElse(color) { 0 }
+            if (col == 0) {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 1.4f * d
+                p.pathEffect = dash
+                p.color = Retro.withAlpha(Retro.INK, 0.32f)
+                c.drawCircle(cx, cy, r, p)
+                p.pathEffect = null
+                return
+            }
+            p.style = Paint.Style.FILL
+            p.color = Retro.withAlpha(col, 0.22f)
+            c.drawCircle(cx, cy, r + 4 * d, p)
+            p.color = col
+            c.drawCircle(cx, cy, r, p)
+        }
     }
 
     /** A round of glass lit in a note colour (none: clear glass with a slash). */
@@ -92,8 +131,9 @@ object Sheets {
     // ---- Labels ----
 
     /**
-     * Labels for [notes]: each one a row with a tick (ticked if every note has it); a new one is typed
-     * at the bottom. [done] once something changed, for the notes to be kept.
+     * Labels for [notes]: each one a row with a tick (ticked if every note has it) and its colour on the
+     * right (tap it to choose one); a new one is typed at the bottom. [done] once something changed,
+     * for the notes to be kept.
      */
     fun labels(host: MainActivity, screen: Screen, notes: List<Note>, done: () -> Unit): Sheet {
         val ctx = host
@@ -112,6 +152,14 @@ object Sheets {
             check.set(notes.all { n -> n.labels.any { it.equals(name, true) } }, animate = false)
             r.addView(check, LinearLayout.LayoutParams((40 * d).toInt(), (48 * d).toInt()))
             r.addView(Ui.text(ctx, name, 16f), LinearLayout.LayoutParams(0, Ui.WRAP, 1f).apply { leftMargin = (8 * d).toInt() })
+            val dot = LabelDot(ctx, Store.labelColor(name))
+            dot.contentDescription = "Colour for $name"
+            dot.setOnClickListener {
+                Buzz.buzz(it, Buzz.Kind.TICK)
+                colour(host, screen, Store.labelColor(name), "Colour for $name") { c -> Store.setLabelColor(name, c); dot.color = c }
+            }
+            Ui.pressable(dot, 0.88f)
+            r.addView(dot, LinearLayout.LayoutParams((44 * d).toInt(), (48 * d).toInt()))
             Ui.pressable(r, 0.98f)
             r.setOnClickListener {
                 val on = !check.checked

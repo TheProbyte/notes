@@ -56,6 +56,7 @@ object DebugHooks {
             "search" -> { val b = board(a); b.postDelayed({ b.demoSearch("tomato") }, 700) }
             "plus" -> { val b = board(a); b.postDelayed({ b.demoPlus() }, 700) }
             "places" -> { val b = board(a); b.postDelayed({ b.demoPlaces() }, 700) }
+            "labels_colour" -> { val b = board(a); b.postDelayed({ b.demoLabels() }, 700) }
             "merge" -> { val b = board(a); b.postDelayed({ b.demoMerge() }, 700) }
             "drag_card" -> { val b = board(a); b.postDelayed({ b.demoDrag() }, 700) }
             "board_sort" -> { val b = board(a); b.postDelayed({ b.demoSort() }, 700) }
@@ -113,6 +114,9 @@ object DebugHooks {
         val now = System.currentTimeMillis()
         val h = 3600_000L
         for (l in listOf("Home", "Work", "Ideas", "Travel")) Store.addLabel(l)
+        Store.setLabelColor("Home", 3)
+        Store.setLabelColor("Travel", 5)
+        Store.setLabelColor("Ideas", 7)
         fun add(n: Note, ago: Long) { n.tidyPics(); n.created = now - ago - h; n.edited = now - ago; Store.put(a, n, touch = false) }
 
         add(Note(title = "Groceries", isList = true, color = 4, pinned = true, labels = mutableListOf("Home")).apply {
