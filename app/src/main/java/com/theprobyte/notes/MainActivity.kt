@@ -261,6 +261,12 @@ open class MainActivity : Activity() {
         super.onStop()
         Voice.stopPlaying()
         (top() as? NoteScreen)?.saveNow()
+        // Leaving Notes closes a locked note, so opening it again asks again (not while its PIN is being
+        // typed, or a photo picked or taken for it).
+        if (!quick && !Locks.asking && pickers.isEmpty() && multi.isEmpty() && stack.any { (it as? NoteScreen)?.note?.locked == true }) {
+            popTo { it is BoardScreen }
+            board()?.uncovered()
+        }
         if (!isChangingConfigurations) Backup.auto(this)
     }
 

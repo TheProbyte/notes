@@ -43,6 +43,8 @@ object DebugHooks {
         val p = NotesApp.prefs(a)
         p.columns = if (shot == "board_one") 1 else 2
         p.boardFilter = ""
+        p.boardSort = Sort.EDITED
+        p.compact = shot == "board_compact"
         // Colours from a made-up wallpaper (a blue sea) for "wall" only; Bloom's for the rest.
         val wall = shot == "wall" || shot == "wall_look"
         p.wallColors = wall
@@ -50,16 +52,26 @@ object DebugHooks {
         Retro.applyRing(if (wall) p.wallPhotoColors else null)
         // The smoothness meter only for its own shot.
         Smoothness.set(a, shot == "smoothness")
+        // One note locked, for "locked" only.
+        for (n in Store.all()) {
+            val lock = shot == "locked" && n.title == "Q3 review"
+            if (n.locked != lock) { n.locked = lock; Store.put(a, n, touch = false) }
+        }
         when (shot) {
-            "board", "board_one" -> board(a)
+            "board", "board_one", "board_compact", "locked" -> board(a)
             "select" -> { val b = board(a); b.postDelayed({ b.demoSelect(2) }, 700) }
             "search" -> { val b = board(a); b.postDelayed({ b.demoSearch("tomato") }, 700) }
             "plus" -> { val b = board(a); b.postDelayed({ b.demoPlus() }, 700) }
             "places" -> { val b = board(a); b.postDelayed({ b.demoPlaces() }, 700) }
+            "labels_colour" -> { val b = board(a); b.postDelayed({ b.demoLabels() }, 700) }
+            "merge" -> { val b = board(a); b.postDelayed({ b.demoMerge() }, 700) }
+            "drag_card" -> { val b = board(a); b.postDelayed({ b.demoDrag() }, 700) }
+            "board_sort" -> { val b = board(a); b.postDelayed({ b.demoSort() }, 700) }
             "ring_places" -> { val b = board(a); b.postDelayed({ b.demoPlaceRing() }, 700) }
             "archive" -> { val b = board(a); b.postDelayed({ b.demoPlace("archive") }, 500) }
             "trash" -> { val b = board(a); b.postDelayed({ b.demoPlace("trash") }, 500) }
             "reminders" -> { val b = board(a); b.postDelayed({ b.demoPlace("reminders") }, 500) }
+            "places_smart" -> { val b = board(a); b.postDelayed({ b.demoPlace("photos") }, 500) }
             "label" -> { val b = board(a); b.postDelayed({ b.demoPlace("label:Home") }, 500) }
             "note" -> open(a, "Sunday plan")
             "note_format" -> open(a, "Sunday plan") { it.demoSelect() }
@@ -199,6 +211,9 @@ object DebugHooks {
         val now = System.currentTimeMillis()
         val h = 3600_000L
         for (l in listOf("Home", "Work", "Ideas", "Travel")) Store.addLabel(l)
+        Store.setLabelColor("Home", 3)
+        Store.setLabelColor("Travel", 5)
+        Store.setLabelColor("Ideas", 7)
         fun add(n: Note, ago: Long) { n.tidyPics(); n.created = now - ago - h; n.edited = now - ago; Store.put(a, n, touch = false) }
 
         add(Note(title = "Groceries", isList = true, color = 4, pinned = true, labels = mutableListOf("Home")).apply {

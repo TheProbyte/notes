@@ -49,6 +49,16 @@ class Prefs(ctx: Context) {
         get() = int("columns", 2)
         set(v) = put("columns", v)
 
+    /** How the board is ordered: one of [Sort]'s (by last edit unless you choose otherwise). */
+    var boardSort: Int
+        get() = int("boardSort", Sort.EDITED).coerceIn(0, Sort.NAMES.size - 1)
+        set(v) = put("boardSort", v)
+
+    /** The board as a list of single lines (many notes at a glance) instead of cards. */
+    var compact: Boolean
+        get() = bool("compact", false)
+        set(v) = put("compact", v)
+
     /** Ticked items move to the bottom of a list (as in Keep). */
     var tickedToBottom: Boolean
         get() = bool("tickedToBottom", true)

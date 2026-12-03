@@ -24,7 +24,9 @@ class Masonry(ctx: Context) : ViewGroup(ctx) {
     private val d = resources.displayMetrics.density
     var columns = 2
         set(v) { field = v; requestLayout() }
-    private val gap = (10 * d).toInt()
+    /** Room between cards (less between the compact list's lines). */
+    var gap = (10 * d).toInt()
+        set(v) { if (v != field) { field = v; requestLayout() } }
     private val was = HashMap<View, IntArray>()
     private val runs = HashMap<View, Motion.Runner>()
     /** New cards rise in (off for the first fill, which has its own staggered entrance). */
@@ -32,15 +34,25 @@ class Masonry(ctx: Context) : ViewGroup(ctx) {
     /** Cards that land in place without moving (one a note is shrinking back into). */
     var still: (View) -> Boolean = { false }
 
+    /**
+     * While a card is being moved: the order to lay the cards out in (the card in its new place), kept
+     * apart from the children's own order so the card under the finger is never taken out and put back.
+     */
+    var sequence: List<View>? = null
+    /** The card being moved: it stays under the finger while the others make room. */
+    var dragging: View? = null
+        set(v) { field = v; if (v != null) runs.remove(v)?.cancel() }
+
     private fun full(v: View) = v !is NoteCard
+
+    private fun order(): List<View> = sequence ?: List(childCount) { getChildAt(it) }
 
     override fun onMeasure(wSpec: Int, hSpec: Int) {
         val w = MeasureSpec.getSize(wSpec)
         val colW = (w - gap * (columns - 1)) / columns
         val h = IntArray(columns)
-        for (i in 0 until childCount) {
-            val c = getChildAt(i)
-            if (c.visibility == GONE) continue
+        for (c in order()) {
+            if (c.visibility == GONE || c.parent !== this) continue
             if (full(c)) {
                 c.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.UNSPECIFIED)
                 val top = h.max()
@@ -59,9 +71,8 @@ class Masonry(ctx: Context) : ViewGroup(ctx) {
         val colW = (w - gap * (columns - 1)) / columns
         val h = IntArray(columns)
         val seen = HashSet<View>()
-        for (i in 0 until childCount) {
-            val c = getChildAt(i)
-            if (c.visibility == GONE) continue
+        for (c in order()) {
+            if (c.visibility == GONE || c.parent !== this) continue
             val x: Int
             val y: Int
             if (full(c)) {
@@ -76,12 +87,18 @@ class Masonry(ctx: Context) : ViewGroup(ctx) {
             }
             seen.add(c)
             val old = was[c]
-            if (still(c)) { runs.remove(c)?.cancel(); c.translationX = 0f; c.translationY = 0f }
+            if (c === dragging) {
+                // Laid out somewhere new, it stays where it's drawn (under the finger).
+                if (old != null) { c.translationX += old[0] - x; c.translationY += old[1] - y }
+            }
+            else if (quiet) { runs.remove(c)?.cancel(); c.translationX = 0f; c.translationY = 0f; c.alpha = 1f }
+            else if (still(c)) { runs.remove(c)?.cancel(); c.translationX = 0f; c.translationY = 0f }
             else if (old != null && (old[0] != x || old[1] != y) && Motion.on) glide(c, old[0] - x, old[1] - y)
             else if (old == null && animateNew && Motion.on) rise(c)
             was[c] = intArrayOf(x, y)
         }
         was.keys.retainAll(seen)
+        quiet = false
     }
 
     private fun glide(c: View, dx: Int, dy: Int) {
@@ -104,6 +121,9 @@ class Masonry(ctx: Context) : ViewGroup(ctx) {
 
     /** Forgets where [v] was, so it lands in place without gliding (a card coming back from its note). */
     fun forget(v: View) { was.remove(v) }
+    /** The next layout puts every card straight in its place, none gliding or rising (the board changed its look). */
+    fun landAll() { quiet = true; requestLayout() }
+    private var quiet = false
 }
 
 /** The board: your notes as glass cards, places and labels to switch between, search, and a new note, all low on the screen. */
@@ -116,7 +136,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private val grid = Masonry(context)
     private val empty = Ui.text(context, "", 16f, Fonts.body, Retro.DIM).apply { gravity = Gravity.CENTER; setLineSpacing(0f, 1.3f) }
     private val cards = HashMap<String, NoteCard>()
-    private val bound = HashMap<String, Int>()
+    /** What each card was last drawn from: its note's version, and the labels' colours'. */
+    private val bound = HashMap<String, Long>()
     private val headers = HashMap<String, TextView>()
     private var filter = Filter()
     private val selected = LinkedHashSet<String>()
@@ -128,6 +149,11 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private val placesHolder = FrameLayout(context)
     private var placesSig = ""
     private var placesMenu: MenuPop? = null
+    private val prefs = NotesApp.prefs(context)
+    /** How the board is ordered (one of [Sort]'s). */
+    private var sort = prefs.boardSort
+    /** The board as single lines rather than cards. */
+    private var compact = prefs.compact
     private val kindsRow = kindPills()
     private val normalRow = FrameLayout(context)
     private val searchField = Ui.input(context, "Search notes").apply {
@@ -172,7 +198,11 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         col.addView(head, Ui.lp())
         col.addView(grid, Ui.lp())
         col.addView(empty, Ui.lp(top = (90 * d).toInt()).apply { leftMargin = (30 * d).toInt(); rightMargin = (30 * d).toInt() })
-        grid.columns = NotesApp.prefs(context).columns
+        grid.columns = columns()
+        // A card being moved can be carried past the board's edges.
+        grid.clipChildren = false
+        col.clipChildren = false
+        col.clipToPadding = false
         grid.still = { v -> v is NoteCard && v.note.id == landingId }
 
         // Dock.
@@ -248,11 +278,12 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         post { pending = false; refresh() }
     }
 
-    // ---- Places (All, labels, Reminders, Archive, Trash) and kinds ----
+    // ---- Places (All, notes by what's in them, labels, Reminders, Archive, Trash) and kinds ----
 
     private fun places(): List<Pair<String, Filter>> {
         val out = ArrayList<Pair<String, Filter>>()
         out.add("All" to Filter())
+        for (p in Filter.SMART) out.add(nameOf(Filter(p)) to Filter(p))
         for (l in Store.labels) out.add(l to Filter(Filter.Place.LABEL, l))
         out.add("Reminders" to Filter(Filter.Place.REMINDERS))
         out.add("Archive" to Filter(Filter.Place.ARCHIVE))
@@ -266,6 +297,10 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         Filter.Place.REMINDERS -> "Reminders"
         Filter.Place.ARCHIVE -> "Archive"
         Filter.Place.TRASH -> "Trash"
+        Filter.Place.PHOTOS -> "Photos"
+        Filter.Place.DRAWINGS -> "Drawings"
+        Filter.Place.VOICE -> "Voice notes"
+        Filter.Place.LISTS -> "Lists"
     }
 
     private fun glyphOf(f: Filter) = when (f.place) {
@@ -274,14 +309,23 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         Filter.Place.REMINDERS -> Glyphs.G.BELL
         Filter.Place.ARCHIVE -> Glyphs.G.ARCHIVE
         Filter.Place.TRASH -> Glyphs.G.TRASH
+        Filter.Place.PHOTOS -> Glyphs.G.IMAGE
+        Filter.Place.DRAWINGS -> Glyphs.G.BRUSH
+        Filter.Place.VOICE -> Glyphs.G.MIC
+        Filter.Place.LISTS -> Glyphs.G.CHECKLIST
     }
 
     private fun colourOf(f: Filter) = when (f.place) {
         Filter.Place.ALL -> Retro.MUSTARD
-        Filter.Place.LABEL -> Retro.TEAL
+        Filter.Place.LABEL -> f.label?.let { Store.labelTint(it) }?.takeIf { it != 0 } ?: Retro.TEAL
         Filter.Place.REMINDERS -> Retro.ORANGE
         Filter.Place.ARCHIVE -> Retro.AVOCADO
         Filter.Place.TRASH -> Retro.BRICK
+        // As the + ring makes them: a photo orange, a drawing mauve, a voice note green, a list teal.
+        Filter.Place.PHOTOS -> Retro.ORANGE
+        Filter.Place.DRAWINGS -> NoteColor.ALL[7]
+        Filter.Place.VOICE -> Retro.AVOCADO
+        Filter.Place.LISTS -> Retro.TEAL
     }
 
     /** The place button says where you are; changing place, the old name lifts away as the new one rises. */
@@ -297,16 +341,27 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         } else placeButton.swap(nameOf(filter), glyphOf(filter), colourOf(filter))
     }
 
-    /** Every place, with how many notes are in each; Settings at the foot. */
+    /**
+     * Every place, with how many notes are in each (photos, drawings, voice notes and lists only once
+     * there are some); Sort and Settings at the foot.
+     */
     private fun openPlaces() {
         if (placesMenu != null) return
         host.hideKeyboard()
         val all = Store.all()
-        val rows = places().map { (name, f) ->
-            val n = Search.board(all, f).size
+        val rows = places().mapNotNull { (name, f) ->
+            val n = all.count { Search.shows(it, f) }
+            if (f.smart && n == 0 && f.key() != filter.key()) return@mapNotNull null
             MenuPop.Row(if (f.place == Filter.Place.ALL) "All notes" else name, glyphOf(f), colourOf(f),
                 detail = if (n == 0) null else "$n", on = f.key() == filter.key()) { go(f) }
-        } + MenuPop.Row("Settings", Glyphs.G.GEAR, gap = true) { host.push(SettingsScreen(host)) }
+        } + MenuPop.Row("Sort", Glyphs.G.SORT, detail = Sort.NAMES[sort], gap = true) { post { openSort() } } +
+            (if (compact) MenuPop.Row("Cards", Glyphs.G.GRID) { setCompact(false) } else MenuPop.Row("Compact view", Glyphs.G.ROWS) { setCompact(true) }) +
+            MenuPop.Row("Settings", Glyphs.G.GEAR) { host.push(SettingsScreen(host)) }
+        pop(rows)
+    }
+
+    /** A small list over the board from the place button; the board softens behind it. */
+    private fun pop(rows: List<MenuPop.Row>): MenuPop {
         lateinit var m: MenuPop
         m = MenuPop(context, placeButton, rows, { host.note(it) }, {
             if (placesMenu === m) { placesMenu = null; Motion.blurBehind(page, false) }
@@ -315,16 +370,57 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         // The board softens behind the list, so the places read clearly over it.
         Motion.blurBehind(page, true)
         m.open(this)
+        return m
     }
 
-    /** Hold the place button: the places bloom around your thumb; slide to one and let go. */
+    /** The places list's Sort: how the board is ordered, the one it's in now lit. */
+    private fun openSort() {
+        if (placesMenu != null) return
+        val glyphs = listOf(Glyphs.G.EDIT, Glyphs.G.CLOCK, Glyphs.G.TEXT, Glyphs.G.GRIP)
+        pop(Sort.NAMES.mapIndexed { i, name ->
+            MenuPop.Row(name, glyphs[i], Retro.MUSTARD, on = i == sort) { setSort(i) }
+        })
+    }
+
+    private fun columns() = if (compact) 1 else prefs.columns
+
+    /** Cards, or the compact list of single lines; the board fades across. */
+    private fun setCompact(on: Boolean) {
+        if (on == compact) return
+        compact = on
+        prefs.compact = on
+        page.scroll.scrollTo(0, 0)
+        // Every card lands in its new place at once (no gliding across), and the board fades up into it.
+        grid.landAll()
+        refresh()
+        if (!Motion.on) return
+        grid.alpha = 0f
+        val s = Motion.text(0f)
+        s.to(1f)
+        Motion.run(grid, s, { k -> grid.alpha = k; grid.translationY = 8 * d * (1f - k) })
+    }
+
+    private fun setSort(to: Int) {
+        if (to == sort) return
+        sort = to
+        prefs.boardSort = to
+        page.scroll.smoothScrollTo(0, 0)
+        refresh()
+    }
+
+    /**
+     * Hold the place button: the places bloom around your thumb; slide to one and let go. Six at most:
+     * All notes, two of your labels or kinds of note (a label first, then whichever of photos,
+     * drawings, voice notes and lists you have), Reminders, Archive and Trash.
+     */
     private fun openPlaceRing(x: Float, y: Float): ThumbRing {
         val pick = ArrayList<ThumbRing.Action>()
         pick.add(ThumbRing.Action("All notes", glyphOf(Filter()), colourOf(Filter())) { go(Filter()) })
-        for (l in Store.labels.take(2)) {
-            val f = Filter(Filter.Place.LABEL, l)
-            pick.add(ThumbRing.Action(l, Glyphs.G.LABEL, Retro.TEAL) { go(f) })
-        }
+        val all = Store.all()
+        val labels = Store.labels.map { Filter(Filter.Place.LABEL, it) }
+        val kinds = Filter.SMART.map { Filter(it) }.filter { f -> all.any { Search.shows(it, f) } }
+        val extra = (labels.take(1) + kinds + labels.drop(1)).take(2)
+        for (f in extra) pick.add(ThumbRing.Action(nameOf(f), glyphOf(f), colourOf(f)) { go(f) })
         for (f in listOf(Filter(Filter.Place.REMINDERS), Filter(Filter.Place.ARCHIVE), Filter(Filter.Place.TRASH)))
             pick.add(ThumbRing.Action(nameOf(f), glyphOf(f), colourOf(f)) { go(f) })
         lateinit var r: ThumbRing
@@ -477,13 +573,16 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
 
     fun refresh() {
         if (!Store.loaded) return
+        // A card is being moved (or settling): the board catches up once it's down.
+        if (drag != null || settling) { deferred = true; return }
         if (filter.place == Filter.Place.LABEL && filter.label !in Store.labels) filter = Filter(query = filter.query, kinds = filter.kinds)
         buildPlaces()
-        grid.columns = NotesApp.prefs(context).columns
-        val list = Search.board(Store.all(), filter)
+        grid.columns = columns()
+        grid.gap = ((if (compact) 6 else 10) * d).toInt()
+        val list = Search.board(Store.all(), filter, sort)
         selected.retainAll(list.map { it.id }.toSet())
         val views = ArrayList<View>()
-        val sectioned = !filter.searching && (filter.place == Filter.Place.ALL || filter.place == Filter.Place.LABEL)
+        sectioned = !filter.searching && (filter.place == Filter.Place.ALL || filter.place == Filter.Place.LABEL || filter.smart)
         val pinned = if (sectioned) list.filter { it.pinned } else emptyList()
         if (pinned.isNotEmpty()) {
             views.add(header("Pinned"))
@@ -502,14 +601,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         cards.keys.retainAll(list.map { it.id }.toSet())
         bound.keys.retainAll(cards.keys)
         // Headings and counts.
-        title.text = when {
-            filter.query.isNotBlank() || filter.kinds.isNotEmpty() -> "Search"
-            filter.place == Filter.Place.LABEL -> filter.label
-            filter.place == Filter.Place.REMINDERS -> "Reminders"
-            filter.place == Filter.Place.ARCHIVE -> "Archive"
-            filter.place == Filter.Place.TRASH -> "Trash"
-            else -> "Notes"
-        }
+        title.text = placeTitle()
         val count = list.size
         sub.text = when {
             filter.searching -> "$count found"
@@ -524,6 +616,10 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             filter.place == Filter.Place.ARCHIVE -> "Nothing archived. Slide a card sideways to archive it"
             filter.place == Filter.Place.REMINDERS -> "No reminders. Open a note and tap the bell"
             filter.place == Filter.Place.LABEL -> "Nothing labelled ${filter.label} yet"
+            filter.place == Filter.Place.PHOTOS -> "No photos yet. Hold + for a photo note"
+            filter.place == Filter.Place.DRAWINGS -> "No drawings yet. Hold + for a drawing"
+            filter.place == Filter.Place.VOICE -> "No voice notes yet. Hold + to record one"
+            filter.place == Filter.Place.LISTS -> "No lists yet. Hold + for a list"
             else -> "No notes yet. Tap + to write one, or hold it for a list, a photo or a voice note"
         }
         // In the trash, holding to empty it takes the +'s place in the middle.
@@ -539,6 +635,16 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         }
     }
 
+    private fun placeTitle(): String = when {
+        filter.query.isNotBlank() || filter.kinds.isNotEmpty() -> "Search"
+        filter.place == Filter.Place.LABEL -> filter.label ?: "Label"
+        filter.place == Filter.Place.REMINDERS -> "Reminders"
+        filter.place == Filter.Place.ARCHIVE -> "Archive"
+        filter.place == Filter.Place.TRASH -> "Trash"
+        filter.smart -> nameOf(filter)
+        else -> "Notes"
+    }
+
     private fun plural(n: Int) = if (n == 1) "note" else "notes"
 
     private fun header(s: String): TextView = headers.getOrPut(s) {
@@ -548,10 +654,12 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private fun card(n: Note): NoteCard {
         val c = cards.getOrPut(n.id) { NoteCard(context, n, this) }
         val lines = if (grid.columns == 1) 6 else 9
-        if (c.note !== n || bound[n.id] != n.rev || c.maxBodyLines != lines) {
+        c.compact = compact
+        val rev = (n.rev.toLong() shl 32) or Store.labelRev.toLong()
+        if (c.note !== n || bound[n.id] != rev || c.maxBodyLines != lines) {
             c.maxBodyLines = lines
             c.bind(n)
-            bound[n.id] = n.rev
+            bound[n.id] = rev
         }
         c.chosen = n.id in selected
         return c
@@ -569,7 +677,256 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     override fun hold(c: NoteCard) {
         Buzz.buzz(c, Buzz.Kind.LONG)
         host.hideKeyboard()
+        wasChosen = c.note.id in selected
         toggle(c)
+    }
+
+    // ---- Moving a card by hand: hold it, then move ----
+
+    private var drag: NoteCard? = null
+    /** Whether the held card was chosen before the hold (moving it puts that back). */
+    private var wasChosen = false
+    private var sectioned = false
+    private var grabX = 0f
+    private var grabY = 0f
+    private var fingerX = 0f
+    private var fingerY = 0f
+    private var over: NoteCard? = null
+    private var overMiddle = false
+    private var overSince = 0L
+    /** The card it will be merged into if let go now. */
+    private var mergeInto: NoteCard? = null
+    /** The card it last traded places with: not again until the finger has left it (no flicking back and forth). */
+    private var tradedWith: NoteCard? = null
+    private var moved = false
+    private var settling = false
+    private var deferred = false
+    private var scrollRest = 0f
+    private val seq = ArrayList<View>()
+    private val at = IntArray(2)
+    private val dragClock = Motion.Clock()
+    private val liftK = Motion.pop(0f)
+    private var liftRun: Motion.Runner? = null
+    private val dragTick = object : Runnable {
+        override fun run() { if (drag == null) return; dragFrame(); postOnAnimation(this) }
+    }
+
+    override fun canDrag(c: NoteCard): Boolean =
+        drag == null && !settling && !filter.searching && filter.place != Filter.Place.TRASH && filter.place != Filter.Place.REMINDERS
+
+    /** Which part of the board a card is in (pinned or the rest): it's moved within its own part. */
+    private fun sectionOf(c: NoteCard) = if (sectioned && c.note.pinned && !c.note.archived) 1 else 0
+
+    override fun lift(c: NoteCard, x: Float, y: Float) {
+        // Picking it up lets go of the choosing the hold began.
+        if (wasChosen) selected.add(c.note.id) else selected.remove(c.note.id)
+        c.chosen = c.note.id in selected
+        syncSelection()
+        if (selected.isEmpty()) title.text = placeTitle()
+        drag = c
+        c.getLocationOnScreen(at)
+        grabX = x - at[0]; grabY = y - at[1]
+        fingerX = x; fingerY = y
+        seq.clear()
+        for (i in 0 until grid.childCount) seq.add(grid.getChildAt(i))
+        grid.sequence = seq
+        grid.dragging = c
+        over = null; tradedWith = null; moved = false; scrollRest = 0f
+        Buzz.buzz(c, Buzz.Kind.SOFT)
+        // It lifts: a little bigger, casting a shadow.
+        Motion.squeeze(c, 1.035f)
+        liftRun?.cancel()
+        liftK.to(1f)
+        liftRun = Motion.run(c, liftK, { k -> c.translationZ = 14 * d * k.coerceAtLeast(0f) })
+        dragClock.rest()
+        postOnAnimation(dragTick)
+    }
+
+    override fun dragTo(c: NoteCard, x: Float, y: Float) { fingerX = x; fingerY = y }
+
+    /** Each frame while a card is carried: the page scrolls near its ends, the card follows the finger, the others make room. */
+    private fun dragFrame() {
+        val c = drag ?: return
+        val dt = dragClock.dt().coerceAtMost(0.05f)
+        val sv = page.scroll
+        sv.getLocationOnScreen(at)
+        val top = at[1].toFloat()
+        page.dock.getLocationOnScreen(at)
+        val bottom = at[1].toFloat()
+        val edge = 90 * d
+        val speed = when {
+            fingerY < top + edge -> -((top + edge - fingerY) / edge).coerceIn(0f, 1f)
+            fingerY > bottom - edge -> ((fingerY - bottom + edge) / edge).coerceIn(0f, 1f)
+            else -> 0f
+        }
+        if (speed != 0f) {
+            scrollRest += speed * speed * Math.signum(speed) * 1400 * d * dt
+            val px = scrollRest.toInt()
+            if (px != 0) { sv.scrollBy(0, px); scrollRest -= px }
+        } else scrollRest = 0f
+        grid.getLocationOnScreen(at)
+        val gx = fingerX - at[0]
+        val gy = fingerY - at[1]
+        c.translationX = gx - grabX - c.left
+        c.translationY = gy - grabY - c.top
+        hover(c, gx, gy)
+    }
+
+    /**
+     * The card under the finger. Near its edges, after a moment, the carried card takes its place; held
+     * still over its middle for half a second, it glows, and letting go there merges the two.
+     */
+    private fun hover(c: NoteCard, gx: Float, gy: Float) {
+        val now = android.os.SystemClock.uptimeMillis()
+        val t = seq.firstOrNull { it is NoteCard && it !== c && it.visibility == View.VISIBLE &&
+            gx >= it.left && gx < it.right && gy >= it.top && gy < it.bottom } as NoteCard?
+        val mx = if (t?.compact == true) 0.25f else 0.3f
+        val my = if (t?.compact == true) 0.32f else 0.3f
+        val middle = t != null && gx > t.left + t.width * mx && gx < t.right - t.width * mx &&
+            gy > t.top + t.height * my && gy < t.bottom - t.height * my
+        if (t !== over || middle != overMiddle) {
+            if (t !== over) tradedWith = null
+            over = t; overMiddle = middle; overSince = now
+            setMerge(null)
+        }
+        if (t == null) return
+        if (middle && canMerge(c.note, t.note)) {
+            if (now - overSince >= 500) setMerge(t)
+            return
+        }
+        if (t === tradedWith || sectionOf(t) != sectionOf(c)) return
+        if (now - overSince < 90) return
+        val from = seq.indexOf(c)
+        val to = seq.indexOf(t)
+        if (from < 0 || to < 0) return
+        seq.removeAt(from)
+        seq.add(to, c)
+        tradedWith = t
+        moved = true
+        Buzz.buzz(c, Buzz.Kind.SOFT)
+        grid.requestLayout()
+    }
+
+    /** Neither locked (what's in a locked note stays in it), and nothing in the trash. */
+    private fun canMerge(a: Note, b: Note) = !a.locked && !b.locked && !a.inTrash && !b.inTrash
+
+    private fun setMerge(t: NoteCard?) {
+        if (t === mergeInto) return
+        mergeInto?.merging = false
+        mergeInto = t
+        val c = drag ?: return
+        if (t != null) { t.merging = true; Buzz.buzz(t, Buzz.Kind.TICK) }
+        // Over a card it would go into, the carried one shrinks a little and lets the light through.
+        Motion.squeeze(c, if (t != null) 0.9f else 1.035f)
+        c.alpha = if (t != null) 0.82f else 1f
+    }
+
+    override fun drop(c: NoteCard) {
+        if (drag !== c) return
+        drag = null
+        val into = mergeInto
+        if (into != null) { sinkInto(c, into); return }
+        keepOrder(c)
+        // It settles into its place and back down onto the board.
+        settling = true
+        Motion.squeeze(c, 1f)
+        liftRun?.cancel()
+        liftK.to(0f)
+        liftRun = Motion.run(c, liftK, { k -> c.translationZ = 14 * d * k.coerceAtLeast(0f) })
+        val fx = c.translationX
+        val fy = c.translationY
+        val s = Motion.settle(1f)
+        s.to(0f)
+        Motion.run(c, s, { k -> c.translationX = fx * k; c.translationY = fy * k }) {
+            settling = false
+            grid.dragging = null
+            grid.sequence = null
+            seq.clear()
+            if (deferred || moved) { deferred = false; refresh() }
+        }
+    }
+
+    /** Let go over a glowing card: it shrinks into the middle of it and the two notes become one. */
+    private fun sinkInto(c: NoteCard, into: NoteCard) {
+        into.merging = false
+        mergeInto = null
+        settling = true
+        Buzz.buzz(into, Buzz.Kind.CONFIRM)
+        Motion.squeeze(c, 0.35f)
+        liftRun?.cancel()
+        val fx = c.translationX
+        val fy = c.translationY
+        val tx = into.left + into.width / 2f - c.width / 2f - c.left
+        val ty = into.top + into.height / 2f - c.height / 2f - c.top
+        val a0 = c.alpha
+        val z0 = c.translationZ
+        val s = Motion.leave(0f)
+        s.to(1f)
+        Motion.run(c, s, { k ->
+            c.translationX = fx + (tx - fx) * k
+            c.translationY = fy + (ty - fy) * k
+            c.alpha = a0 * (1f - k)
+            c.translationZ = z0 * (1f - k)
+        }) {
+            settling = false
+            grid.dragging = null
+            grid.sequence = null
+            seq.clear()
+            c.translationX = 0f; c.translationY = 0f; c.translationZ = 0f
+            Motion.squeeze(c, 1f, from = 1f)
+            grid.forget(c)
+            merge(c.note, into.note)
+            c.alpha = 1f
+            deferred = false
+            refresh()
+        }
+    }
+
+    /** [from] is poured into [into] and goes to the trash; the pill can put both back exactly as they were. */
+    private fun merge(from: Note, into: Note) {
+        val keepFrom = from.toJson().toString()
+        val keepInto = into.toJson().toString()
+        val name = Sort.name(into).let { if (it.length > 24) it.take(23).trimEnd() + "…" else it }
+        Merge.into(into, from, System.currentTimeMillis())
+        Reminders.cancel(context, from)
+        Store.put(context, from, touch = false)
+        Store.put(context, into)
+        Reminders.schedule(context, into)
+        host.undo.show(if (name.isEmpty()) "Merged" else "Merged into $name") {
+            val a = Note.fromJson(org.json.JSONObject(keepInto))
+            val b = Note.fromJson(org.json.JSONObject(keepFrom))
+            Store.put(context, a, touch = false)
+            Store.put(context, b, touch = false)
+            Reminders.schedule(context, a)
+            Reminders.schedule(context, b)
+        }
+    }
+
+    /**
+     * Keeps where the card was put. Sorted any other way, the board turns to By hand first, every card
+     * keeping the place it has now (the pill can take that back).
+     */
+    private fun keepOrder(c: NoteCard) {
+        if (!moved) return
+        val cards = seq.filterIsInstance<NoteCard>()
+        val switching = sort != Sort.HAND
+        val changes = ArrayList<Pair<Note, Long>>()
+        if (switching) {
+            for (part in 0..1) {
+                val notes = cards.filter { sectionOf(it) == part }.map { it.note }
+                if (notes.isNotEmpty()) changes.addAll(Order.drop(notes, notes.first(), renumber = true))
+            }
+        } else changes.addAll(Order.drop(cards.filter { sectionOf(it) == sectionOf(c) }.map { it.note }, c.note, renumber = false))
+        val before = changes.map { it.first to it.first.order }
+        for ((n, o) in changes) { n.order = o; Store.put(context, n, touch = false) }
+        if (!switching) return
+        val was = sort
+        sort = Sort.HAND
+        prefs.boardSort = Sort.HAND
+        host.undo.show("Sorted by hand now") {
+            for ((n, o) in before) { n.order = o; Store.put(context, n, touch = false) }
+            setSort(was)
+        }
     }
 
     private fun toggle(c: NoteCard) {
@@ -595,7 +952,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         c.translationX = 0f
         c.alpha = 1f
         grid.forget(c)
-        if (f == Filter.Place.REMINDERS || f == Filter.Place.LABEL || f == Filter.Place.ALL) refresh()
+        if (f == Filter.Place.REMINDERS || f == Filter.Place.LABEL || f == Filter.Place.ALL || f in Filter.SMART) refresh()
     }
 
     private fun syncSelection() {
@@ -708,9 +1065,17 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     /** Where [v] shows on the board, as drawn (a card pressed small is as small as it looks), not counting the board's own step back. */
     private fun rectOf(v: View): RectF = Ui.rectIn(v, this)
 
-    /** Opens [n]: it grows out of its card if the card is on screen; otherwise it rises. */
+    /**
+     * Opens [n]: it grows out of its card if the card is on screen; otherwise it rises. A locked note
+     * asks for your fingerprint (or PIN) first, every time, and opens only if it's you.
+     */
     fun open(n: Note) {
         host.hideKeyboard()
+        if (n.locked) { Locks.unlock(host, Locks.name(n)) { if (Store.get(n.id) === n) openNow(n) }; return }
+        openNow(n)
+    }
+
+    private fun openNow(n: Note) {
         val c = cards[n.id]
         val r = c?.takeIf { it.isAttachedToWindow && it.isShown }?.let { rectOf(it) }
         val onScreen = r != null && r.bottom > 0 && r.top < height
@@ -723,6 +1088,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         val n = Note(isList = kind == "list")
         if (filter.place == Filter.Place.LABEL) filter.label?.let { n.labels.add(it) }
         if (filter.place == Filter.Place.ARCHIVE) n.archived = false
+        // Sorted by hand, a new note goes at the top.
+        if (sort == Sort.HAND) n.order = Order.top(Store.all())
         val r = if (plus.isShown) rectOf(plus) else null
         host.push(NoteScreen(host, n, from = r, start = kind, isNew = true))
     }
@@ -744,6 +1111,14 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         stale = false
         refresh()
         post { landingId = null }
+    }
+
+    /** A note on top was taken away at once (a locked note, on leaving Notes): the board stands as it was, every card showing. */
+    fun uncovered() {
+        scaleX = 1f; scaleY = 1f
+        for (c in cards.values) c.alpha = 1f
+        stale = false
+        refresh()
     }
 
     /** Scrolls so [id]'s card is in view (after a note is edited and moves to the top). */
@@ -776,6 +1151,27 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     }
     fun demoSearchOpen() { openSearch() }
     fun demoPlaces() { openPlaces() }
+    fun demoSort() { openSort() }
+    fun demoLabels() { firstCard()?.let { Sheets.labels(host, this, listOf(it.note)) { } } }
+    /** A card carried over another's middle long enough that the other glows, ready to merge. */
+    fun demoMerge() {
+        demoDrag()
+        val c = drag ?: return
+        val t = (0 until grid.childCount).map { grid.getChildAt(it) }.filterIsInstance<NoteCard>().firstOrNull { it !== c && !it.note.pinned && !it.note.locked } ?: return
+        t.getLocationOnScreen(at)
+        dragTo(c, at[0] + t.width / 2f, at[1] + t.height / 2f)
+        postDelayed({ setMerge(t) }, 100)
+    }
+    /** A card held up and carried over the next one, as if mid-move. */
+    fun demoDrag() {
+        val list = (0 until grid.childCount).map { grid.getChildAt(it) }.filterIsInstance<NoteCard>().filter { !it.note.pinned }
+        val c = list.getOrNull(0) ?: return
+        val t = list.getOrNull(1) ?: return
+        c.getLocationOnScreen(at)
+        lift(c, at[0] + c.width / 2f, at[1] + c.height / 2f)
+        t.getLocationOnScreen(at)
+        dragTo(c, at[0] + t.width * 0.5f, at[1] + t.height * 0.85f)
+    }
     fun demoPlaceRing() {
         val a = IntArray(2)
         placeButton.getLocationOnScreen(a)
@@ -787,4 +1183,28 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     /** Goes to a place by its key ("trash", "label:Home"); Settings' Trash tile uses it too. */
     fun demoPlace(key: String) { go(Filter.fromKey(key, Store.labels)) }
     fun firstCard(): NoteCard? = (0 until grid.childCount).map { grid.getChildAt(it) }.firstOrNull { it is NoteCard } as? NoteCard
+}
+
+/**
+ * One note poured into another: what's dropped goes in under a divider (its title as a heading, if both
+ * have one), with its photos, voice notes and labels; it goes to the trash.
+ */
+object Merge {
+    fun into(into: Note, from: Note, now: Long) {
+        // A copy, so the two never share a list, a photo or a line.
+        val add = Note.fromJson(from.toJson())
+        val heading = if (into.title.isNotBlank() && add.title.isNotBlank()) Block.styled(Block.H1, add.title.trim()) else null
+        if (into.title.isBlank()) into.title = add.title
+        val nothing = into.blocks.all { it.kind == Block.TEXT && it.text.isBlank() }
+        if (nothing) into.blocks.clear() else into.blocks.add(Block.rule())
+        heading?.let { into.blocks.add(it) }
+        for (b in add.blocks) if (!(b.kind == Block.TEXT && b.text.isBlank())) into.blocks.add(Block.fromJson(b.toJson().put("id", newId())))
+        if (into.blocks.isEmpty() || into.blocks.last().kind == Block.RULE) into.blocks.add(Block.text())
+        for (a in add.attachments) if (into.attachment(a.id) == null) into.attachments.add(a)
+        for (l in add.labels) if (into.labels.none { it.equals(l, true) }) into.labels.add(l)
+        if (into.remindAt == 0L && add.remindAt > 0L) { into.remindAt = add.remindAt; into.repeat = add.repeat }
+        if (into.color == 0) into.color = add.color
+        into.tidyPics()
+        from.trashed = now
+    }
 }

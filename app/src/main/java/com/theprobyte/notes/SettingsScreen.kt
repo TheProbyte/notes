@@ -449,13 +449,14 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
         val rows = ArrayList<View>()
         for (l in Store.labels) {
             val n = Store.all().count { !it.inTrash && it.labels.any { x -> x.equals(l, true) } }
-            rows.add(SettingsUi.link(context, l, if (n == 1) "1 note" else "$n notes") { editLabel(l) })
+            val col = Store.labelColor(l)
+            rows.add(SettingsUi.link(context, l, (if (n == 1) "1 note" else "$n notes") + (if (col != 0) " · " + NoteColor.NAMES[col] else "")) { editLabel(l) })
         }
         if (rows.isNotEmpty()) list.addView(keep("labels", SettingsUi.group(context, rows)), Ui.lp())
         else list.addView(keep("labels", note("No labels yet. Make one here, or from a note's labels.")), Ui.lp())
         gap()
         list.addView(Ui.button(context, "New label", filled = true, glyph = Glyphs.G.PLUS) { newLabel() }, Ui.lp(h = (52 * d).toInt()))
-        list.addView(note("Renaming a label renames it on every note. Deleting one takes it off them, and can be undone."), Ui.lp())
+        list.addView(note("Renaming a label renames it on every note. Deleting one takes it off them, and can be undone. A label can have a colour: its chips are lit in it."), Ui.lp())
     }
 
     private fun sheet(): Sheet {
@@ -485,6 +486,9 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
         val name = Ui.input(context, "Name")
         name.setText(label)
         s.body.addView(Ui.pill(context, "Name", name), Ui.lp(bottom = (14 * d).toInt()))
+        // Its colour: its chips on cards are lit in it, and notes with no colour of their own take a little of it.
+        s.body.addView(Ui.label(context, "Colour"), Ui.lp(bottom = (8 * d).toInt()))
+        s.body.addView(Sheets.swatches(context, Store.labelColor(label)) { c -> Store.setLabelColor(label, c); build() }, Ui.lp(bottom = (16 * d).toInt()))
         val row = Ui.hbox(context)
         row.addView(HoldPill(context, "Hold to delete", Retro.BRICK, 600L, { host.note(it) }) {
             val at = Store.labels.indexOf(label)

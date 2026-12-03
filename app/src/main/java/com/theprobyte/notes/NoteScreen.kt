@@ -401,7 +401,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             c.past = note.repeat == Repeat.NONE && note.remindAt < System.currentTimeMillis()
             chips.addView(c)
         }
-        for (l in note.labels) chips.addView(Chip(context, l, Glyphs.G.LABEL) { labels() })
+        for (l in note.labels) chips.addView(Chip(context, l, Glyphs.G.LABEL, Store.labelTint(l)) { labels() })
         if (note.archived) chips.addView(Chip(context, "Archived", Glyphs.G.ARCHIVE) { archive(false) })
         if (trash) {
             val left = ((Store.goesOn(note) - System.currentTimeMillis()) / (24 * 3600 * 1000L)).coerceAtLeast(0)

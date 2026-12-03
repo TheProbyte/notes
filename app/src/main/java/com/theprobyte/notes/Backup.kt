@@ -32,6 +32,7 @@ object Backup {
         Store.drain()
         ZipOutputStream(out.buffered()).use { z ->
             val root = JSONObject().put("app", "notes").put("version", 1).put("labels", JSONArray(labels))
+                .put("labelColors", JSONObject(Store.labelColors.filterKeys { k -> labels.any { it.equals(k, true) } } as Map<*, *>))
             val arr = JSONArray()
             for (n in notes) arr.put(n.toJson())
             root.put("notes", arr)
@@ -53,8 +54,12 @@ object Backup {
 
     class Restored(val added: Int, val updated: Int)
 
+    /** The labels' colours from the backup [read] last, for [merge] to put in place. */
+    @Volatile private var readColors: Map<String, Int> = emptyMap()
+
     /** Reads a backup; notes newer here are kept, missing ones added, files copied in. Background thread. */
     fun read(ctx: Context, uri: Uri): Pair<List<Note>, List<String>> {
+        readColors = emptyMap()
         val notes = ArrayList<Note>()
         val labels = ArrayList<String>()
         val dir = Store.media(ctx)
@@ -66,6 +71,7 @@ object Backup {
                         e.name == "notes.json" -> {
                             val o = JSONObject(z.readBytes().toString(Charsets.UTF_8))
                             o.optJSONArray("labels")?.let { a -> for (i in 0 until a.length()) labels.add(a.getString(i)) }
+                            readColors = Store.readColors(o.optJSONObject("labelColors"))
                             o.optJSONArray("notes")?.let { a -> for (i in 0 until a.length()) notes.add(Note.fromJson(a.getJSONObject(i))) }
                         }
                         e.name.startsWith("media/") -> {
@@ -91,6 +97,9 @@ object Backup {
         var added = 0
         var updated = 0
         for (l in labels) Store.addLabel(l)
+        // A label's colour comes over only if it has none here.
+        for ((l, c) in readColors) if (Store.labelColor(l) == 0) Store.setLabelColor(l, c)
+        readColors = emptyMap()
         for (n in notes) {
             val have = Store.get(n.id)
             if (have == null) { Store.put(ctx, n, touch = false); added++; Reminders.schedule(ctx, n) }
