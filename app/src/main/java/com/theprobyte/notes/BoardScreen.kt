@@ -26,7 +26,7 @@ class Masonry(ctx: Context) : ViewGroup(ctx) {
         set(v) { field = v; requestLayout() }
     /** Room between cards (less between the compact list's lines). */
     var gap = (10 * d).toInt()
-        set(v) { field = v; requestLayout() }
+        set(v) { if (v != field) { field = v; requestLayout() } }
     private val was = HashMap<View, IntArray>()
     private val runs = HashMap<View, Motion.Runner>()
     /** New cards rise in (off for the first fill, which has its own staggered entrance). */
