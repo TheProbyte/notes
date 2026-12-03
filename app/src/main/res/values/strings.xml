@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only what Android itself reads from resources; Notes' own words live in its code. -->
+<resources>
+    <string name="app_name">Notes</string>
+    <string name="widget_about">Your pinned and newest notes</string>
+    <string name="tile_label">New note</string>
+</resources>
