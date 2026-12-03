@@ -32,6 +32,10 @@ class ChecklistView(ctx: Context, private val note: Note, private val host: Main
     private val rows = HashMap<String, Row>()
     private var showTicked = true
     private var building = false
+    // Where each row was before a rebuild, and the rows sliding to their new places (declared above init: build runs there).
+    private val was = HashMap<Row, Float>()
+    private val slides = HashMap<Row, Motion.Runner>()
+    private var built = false
 
     init {
         orientation = VERTICAL
@@ -55,10 +59,6 @@ class ChecklistView(ctx: Context, private val note: Note, private val host: Main
     }
 
     private val ticksBelow get() = NotesApp.prefs(context).tickedToBottom
-
-    private val was = HashMap<Row, Float>()
-    private val slides = HashMap<Row, Motion.Runner>()
-    private var built = false
 
     /** Where [r] sits now, in this view's own coordinates (its slide included). */
     private fun yOf(r: Row): Float {
