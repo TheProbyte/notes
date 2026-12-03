@@ -48,9 +48,11 @@ object Store {
             db = d
             val read = ArrayList<Note>()
             val names = ArrayList<String>()
+            var rows = 0
             try {
                 d.readableDatabase.rawQuery("SELECT json FROM notes", null).use { c ->
                     while (c.moveToNext()) {
+                        rows++
                         try { read.add(Note.fromJson(org.json.JSONObject(c.getString(0)))) } catch (e: Exception) { }
                     }
                 }
@@ -69,6 +71,8 @@ object Store {
                 loaded = true
                 version++
                 purgeTrash(app)
+                // Only when every note was read: a note that couldn't be would look as if its photos were unused.
+                if (rows == read.size) sweepMedia(app)
                 val w = ArrayList(waiting)
                 waiting.clear()
                 for (f in w) f()
@@ -126,6 +130,20 @@ object Store {
         }
         Widget.refresh(ctx)
         changed()
+    }
+
+    /**
+     * Photos and recordings no note uses any more (the original of a photo you cropped, once the undo is
+     * long past), a day after they were last touched.
+     */
+    private fun sweepMedia(ctx: Context) {
+        val used = HashSet<String>()
+        for (n in notes.values) for (a in n.attachments) used.add(a.file)
+        val dir = media(ctx)
+        val cut = System.currentTimeMillis() - 24 * 3600 * 1000L
+        writer.execute {
+            for (f in dir.listFiles() ?: emptyArray()) if (f.isFile && f.name !in used && f.lastModified() < cut) f.delete()
+        }
     }
 
     /** Notes in the trash for more than a week are deleted, as in Keep. */
