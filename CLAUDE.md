@@ -49,11 +49,12 @@ code habits. Read this before changing anything.
 | `BoardScreen.kt` | The board: `Masonry` of `NoteCard`s (`Card.kt`), places in the dock; gear, a big + (hold it for the ring) and a search circle that opens into the field; selecting, swipe to archive |
 | `ThumbRing.kt` | Hold-and-slide bubbles around the thumb (Bloom's arc, from Vault), with `Hold.attach` |
 | `SettingsScreen.kt` | Settings as in Vault: the hub (status cards, a glass tile per page, `SettingsIndex` search in the dock) and `SettingsPageScreen` per `SettingsPage` |
-| `NoteScreen.kt` | A note, grown from its card as glass over the board; the dock's tools; formatting (`Format.kt`) |
-| `ChecklistView.kt`, `Sheets.kt`, `ImageScreen.kt` | Lists (drag, tuck, tick); colour, labels and reminder sheets; a photo |
+| `NoteScreen.kt` | A note, grown from its card as glass over the board; the dock's tools; undo and redo for typing; formatting (`Format.kt`); `PhotoGrid` (hold to move a photo, pinch to make it wide or small) |
+| `ChecklistView.kt`, `Sheets.kt`, `ImageScreen.kt` | Lists (drag, tuck, tick); colour, labels and reminder sheets; a photo (crop and turn it: `Media.edit` saves a new file, the old one is kept for undo and swept a day later) |
 | `Reminders.kt`, `Voice.kt`, `Media.kt` | Exact alarms and notifications; recording and playing; photos and the file provider |
 | `Backup.kt`, `Importer.kt`, `Updater.kt` | Backups and restore; Google Takeout (Keep) import; in-app updates |
 | `Widget.kt` | The home screen widget and the quick settings tile |
+| `UndoPill.kt` | The pill above the dock (`Screen.dockHeight`); flick it away |
 | `Theme.kt`, `Ui.kt`, `Motion.kt` (`Motion.show`: spring fades for bars and rows), `Spring.kt`, `Sheet.kt`, `Glyphs.kt`, `UndoPill.kt`, `Bits.kt` | The house kit, from Vault |
 
 ## Kotlin traps (each one broke Bloom at least once)
