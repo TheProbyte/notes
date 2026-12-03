@@ -7,10 +7,16 @@ import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.VelocityTracker
+import android.view.ViewConfiguration
 import android.widget.FrameLayout
 import android.widget.TextView
 
-/** Bloom's bottom pill: "Moved to Trash    UNDO", or a short note like "Copied · clears in 60 s". */
+/**
+ * Bloom's bottom pill: "Moved to Trash    UNDO", or a short note like "Copied · clears in 60 s". It
+ * floats just above the dock, never over its buttons, and can be flicked away sideways or down.
+ */
 @SuppressLint("ViewConstructor")
 class UndoPill(ctx: Context) : TextView(ctx) {
 
@@ -21,6 +27,8 @@ class UndoPill(ctx: Context) : TextView(ctx) {
     /** The keyboard or gesture bar at the bottom: sit above it. */
     var bottomInset = 0
         set(v) { field = v; reposition() }
+    /** How tall the dock on screen is now: the pill floats above it. */
+    var lift: () -> Int = { 0 }
 
     init {
         typeface = Fonts.bodyMedium
@@ -61,6 +69,7 @@ class UndoPill(ctx: Context) : TextView(ctx) {
         reposition()
         removeCallbacks(hideLater)
         animate().cancel()
+        translationX = 0f
         if (visibility != VISIBLE) {
             alpha = 0f
             translationY = 18f * d
@@ -74,7 +83,7 @@ class UndoPill(ctx: Context) : TextView(ctx) {
 
     private fun reposition() {
         (layoutParams as? FrameLayout.LayoutParams)?.let {
-            val want = bottomInset + (24 * d).toInt()
+            val want = bottomInset + lift() + (8 * d).toInt()
             if (it.bottomMargin != want) { it.bottomMargin = want; layoutParams = it }
         }
     }
@@ -94,6 +103,87 @@ class UndoPill(ctx: Context) : TextView(ctx) {
             alpha = k.coerceIn(0f, 1f)
             translationY = (1f - k) * (if (to > 0f) 18f else 14f) * d
         }, done)
+    }
+
+    // ---- Flicking it away: it follows your finger, and goes if you flick or drag it far enough ----
+
+    private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
+    private var downX = 0f
+    private var downY = 0f
+    private var dragging = false
+    private var vt: VelocityTracker? = null
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = e.rawX; downY = e.rawY; dragging = false
+                vt?.recycle(); vt = VelocityTracker.obtain()
+                // While your finger is on it, it stays.
+                removeCallbacks(hideLater)
+                slider?.cancel()
+            }
+            MotionEvent.ACTION_MOVE -> {
+                vt?.addMovement(e)
+                val dx = e.rawX - downX
+                val dy = e.rawY - downY
+                if (!dragging && (kotlin.math.abs(dx) > slop || dy > slop)) { dragging = true; parent?.requestDisallowInterceptTouchEvent(true) }
+                if (dragging) {
+                    translationX = dx
+                    // Down it moves freely; up it barely gives.
+                    translationY = if (dy > 0) dy else dy * 0.15f
+                    alpha = (1f - maxOf(kotlin.math.abs(dx) / (width * 0.9f), dy / (height * 2.2f))).coerceIn(0.15f, 1f)
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                vt?.addMovement(e)
+                vt?.computeCurrentVelocity(1000)
+                val vx = vt?.xVelocity ?: 0f
+                val vy = vt?.yVelocity ?: 0f
+                vt?.recycle(); vt = null
+                if (!dragging) {
+                    if (e.actionMasked == MotionEvent.ACTION_UP) performClick()
+                    postDelayed(hideLater, 2500L)
+                    return true
+                }
+                dragging = false
+                val fast = 900 * d
+                val away = kotlin.math.abs(translationX) > width * 0.33f || kotlin.math.abs(vx) > fast || translationY > height * 0.9f || vy > fast
+                if (away) flyOff(if (kotlin.math.abs(translationX) > translationY || kotlin.math.abs(vx) > vy) (if (translationX + vx * 0.1f >= 0f) 1 else -1) else 0)
+                else settleBack()
+            }
+        }
+        return true
+    }
+
+    /** Off the side it was flicked to ([dir] -1 or 1), or down (0), then gone; nothing is undone. */
+    private fun flyOff(dir: Int) {
+        onUndo = null
+        Buzz.buzz(this, Buzz.Kind.SOFT)
+        val x0 = translationX; val y0 = translationY; val a0 = alpha
+        val x1 = if (dir == 0) x0 else dir * (width + 40 * d)
+        val y1 = if (dir == 0) y0 + height * 2.5f else y0
+        val s = Motion.leave(0f)
+        s.to(1f)
+        slider?.cancel()
+        slider = Motion.run(this, s, { k ->
+            translationX = x0 + (x1 - x0) * k
+            translationY = y0 + (y1 - y0) * k
+            alpha = (a0 * (1f - k)).coerceIn(0f, 1f)
+        }) { visibility = GONE; translationX = 0f; translationY = 0f }
+    }
+
+    private fun settleBack() {
+        val x0 = translationX; val y0 = translationY; val a0 = alpha
+        val s = Motion.pop(0f)
+        s.to(1f)
+        slider?.cancel()
+        slider = Motion.run(this, s, { k ->
+            translationX = x0 * (1f - k)
+            translationY = y0 * (1f - k)
+            alpha = (a0 + (1f - a0) * k).coerceIn(0f, 1f)
+        })
+        postDelayed(hideLater, 2500L)
     }
 
     fun dismiss() {
