@@ -35,7 +35,7 @@ sleep 6
 for s in board board_one select search plus places ring_places label reminders archive trash note note_format list photo voice recording reminder typing mixed pick draw ring_note colour more new image crop pill settings settings_look settings_backup settings_updates settings_search search_open wall wall_look plain; do
   shot "$s"
 done
-for s in history export_pdf; do shot "$s"; done
+for s in history export_pdf smoothness; do shot "$s"; done
 for s in ${EXTRA_SHOTS:-}; do shot "$s"; done
 
 # Reminders in the shade: a list to tick, a plain note, a locked one.

@@ -72,6 +72,11 @@ class Prefs(ctx: Context) {
         get() = long("lastUpdateCheck", 0L)
         set(v) = put("lastUpdateCheck", v)
 
+    /** A small meter at the top saying how smooth the last few seconds were (Settings › Help). */
+    var showSmoothness: Boolean
+        get() = bool("smoothness", false)
+        set(v) = put("smoothness", v)
+
     /** The filter the board was last left on ("" = all notes). */
     var boardFilter: String
         get() = sp.getString("boardFilter", "") ?: ""

@@ -190,6 +190,7 @@ open class MainActivity : Activity() {
         undo = UndoPill(this)
         undo.lift = { stack.lastOrNull()?.dockHeight() ?: 0 }
         root.addView(undo, FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+        Smoothness.attach(this, root)
         root.setOnApplyWindowInsetsListener { _, insets ->
             // While the keyboard slides, the frames below move everything with it instead.
             if (!imeMoving) applyInsets(insets)

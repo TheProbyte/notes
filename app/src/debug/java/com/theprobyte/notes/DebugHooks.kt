@@ -48,6 +48,8 @@ object DebugHooks {
         p.wallColors = wall
         if (wall) p.wallPhotoColors = intArrayOf(0xFF4F8FD6.toInt(), 0xFF5CC8B4.toInt(), 0xFFE9A35B.toInt(), 0xFFB9C96A.toInt(), 0xFFD9584A.toInt())
         Retro.applyRing(if (wall) p.wallPhotoColors else null)
+        // The smoothness meter only for its own shot.
+        Smoothness.set(a, shot == "smoothness")
         when (shot) {
             "board", "board_one" -> board(a)
             "select" -> { val b = board(a); b.postDelayed({ b.demoSelect(2) }, 700) }
@@ -104,6 +106,11 @@ object DebugHooks {
                 Reminders.notify(a, note("Dentist"))
                 Reminders.notify(a, Note(title = "Bank details", body = "Never shown", locked = true))
                 Reminders.notify(a, note("Groceries"))
+            }
+            "smoothness" -> {
+                val b = board(a)
+                b.postDelayed({ b.open(note("Sunday plan")) }, 600)
+                b.postDelayed({ if (a.top() is NoteScreen) a.pop() }, 1600)
             }
             "history" -> { seedHistory(); open(a, "Sunday plan") { n -> HistorySheet(a, n.note) { }.show(n).demoBack(2) } }
             // For measuring smoothness: a note grown out of its card and shrunk back, 3 times.

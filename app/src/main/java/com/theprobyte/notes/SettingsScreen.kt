@@ -49,6 +49,7 @@ object SettingsIndex {
         Entry(SettingsPage.APP, "role", "Default notes app", "default notes app role lock screen stylus new note"),
         Entry(SettingsPage.UPDATES, "update", "Updates", "update check new version release download install latest"),
         Entry(SettingsPage.HELP, "crash", "Crash log", "crash log error bug claude"),
+        Entry(SettingsPage.HELP, "smooth", "Show smoothness", "smoothness smooth frames fps jank slow lag meter performance"),
     )
 
     fun search(q: String): List<Entry> {
@@ -692,5 +693,8 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
                 SettingsUi.link(context, "Clear it", null) { CrashLog.clear(context); build() },
             )
         } else group(keep("crash", Ui.row(context, "No crashes", "If Notes ever crashes, what went wrong shows here to copy")))
+        gap()
+        group(keep("smooth", Ui.row(context, "Show smoothness", "A small meter at the top: how many frames were slow in the last 5 seconds",
+            Toggle(context, prefs.showSmoothness) { v -> Smoothness.set(host, v) })))
     }
 }
