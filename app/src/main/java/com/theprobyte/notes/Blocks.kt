@@ -46,6 +46,8 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
 
     init {
         orientation = VERTICAL
+        // A picked photo's frame and corners reach a little past its canvas.
+        clipChildren = false
         build()
     }
 

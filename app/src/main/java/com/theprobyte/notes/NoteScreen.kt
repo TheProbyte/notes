@@ -151,6 +151,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         titleField.setOnEditorActionListener { _, _, _ -> editor.focusStart(); true }
         col.addView(titleField, Ui.lp(bottom = (12 * d).toInt()))
         col.addView(editor, Ui.lp())
+        col.clipChildren = false
+        col.clipToPadding = false
         col.addView(voices, Ui.lp(top = (14 * d).toInt()))
 
         // Tapping the empty space under it all goes to the end, as in a paper notebook.
@@ -664,10 +666,11 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
 
     // ---- Drawing ----
 
-    /** Draws on the canvas whose photo is picked, or on a new canvas at the cursor. */
+    /** Draws on the canvas whose photo is picked, or the one by the cursor (a new one if there's none). */
     private fun draw() {
         host.hideKeyboard()
-        val c = picked ?: (editor.viewOf(editor.canvasHere(reuse = false)) as? CanvasView) ?: return
+        // Drawing again carries on in the drawing that's there (next to the cursor, or the last one).
+        val c = picked ?: (editor.viewOf(editor.canvasHere(reuse = true)) as? CanvasView) ?: return
         editor.unpick()
         drawingOn = c
         c.drawing = true

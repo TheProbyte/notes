@@ -181,7 +181,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         val mid = Gravity.CENTER_VERTICAL
         normalRow.addView(placeButton, FrameLayout.LayoutParams(Ui.WRAP, (52 * d).toInt(), Gravity.START or mid))
         normalRow.addView(plus, FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.CENTER))
-        normalRow.addView(emptyTrash, FrameLayout.LayoutParams(Ui.MATCH, (52 * d).toInt(), Gravity.CENTER).apply {
+        normalRow.addView(emptyTrash, FrameLayout.LayoutParams(Ui.MATCH, (52 * d).toInt(), Gravity.START or mid).apply {
             leftMargin = (62 * d).toInt(); rightMargin = (62 * d).toInt()
         })
         // In the trash, holding to empty it fills the room between the place button and search.
@@ -308,8 +308,12 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
                 detail = if (n == 0) null else "$n", on = f.key() == filter.key()) { go(f) }
         } + MenuPop.Row("Settings", Glyphs.G.GEAR, gap = true) { host.push(SettingsScreen(host)) }
         lateinit var m: MenuPop
-        m = MenuPop(context, placeButton, rows, { host.note(it) }, { if (placesMenu === m) placesMenu = null })
+        m = MenuPop(context, placeButton, rows, { host.note(it) }, {
+            if (placesMenu === m) { placesMenu = null; Motion.blurBehind(page, false) }
+        })
         placesMenu = m
+        // The board softens behind the list, so the places read clearly over it.
+        Motion.blurBehind(page, true)
         m.open(this)
     }
 
