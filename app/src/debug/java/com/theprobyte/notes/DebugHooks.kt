@@ -86,6 +86,7 @@ object DebugHooks {
             "crop" -> open(a, "Coast walk") { n -> val i = ImageScreen(a, n.note, n.note.images.first(), false); a.push(i); i.postDelayed({ i.demoEdit() }, 900) }
             "pill" -> { val b = board(a); b.postDelayed({ a.undo.show("Archived") {} }, 700) }
             "quick" -> a.push(NoteScreen.fresh(a, "text"))
+            "history" -> { seedHistory(); open(a, "Sunday plan") { n -> HistorySheet(a, n.note) { }.show(n).demoBack(2) } }
             // For measuring smoothness: a note grown out of its card and shrunk back, 3 times.
             "motion_open" -> {
                 val b = board(a)
@@ -98,6 +99,23 @@ object DebugHooks {
     }
 
     // ---- Made-up notes ----
+
+    private var historySeeded = false
+
+    /** "Sunday plan" as it was yesterday morning and earlier today, for its history. */
+    private fun seedHistory() {
+        if (historySeeded) return
+        historySeeded = true
+        val n = note("Sunday plan")
+        val now = System.currentTimeMillis()
+        val day = java.util.Calendar.getInstance().apply { add(java.util.Calendar.DAY_OF_YEAR, -1); set(java.util.Calendar.HOUR_OF_DAY, 9); set(java.util.Calendar.MINUTE, 12) }.timeInMillis
+        Store.rememberVersion(n.copy().apply { title = "Sunday"; blocks = arrayListOf(Block.text("Farmers market at 9")) }, day)
+        Store.rememberVersion(n.copy().apply {
+            blocks = arrayListOf(Block.text("Farmers market at 9, then the long walk along the river."),
+                Block.list(listOf(Item(text = "Call Mum"), Item(text = "Book the table", checked = true))))
+        }, now - 3 * 3600_000L)
+        Store.rememberVersion(n.copy().apply { blocks[0].text = blocks[0].text.replace("7 people", "6 people") }, now - 40 * 60_000L)
+    }
 
     private var seeded = false
 
