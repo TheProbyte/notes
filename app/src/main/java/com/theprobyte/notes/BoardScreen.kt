@@ -136,7 +136,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private val emptyTrash = HoldPill(context, "Hold to empty the trash", Retro.BRICK, 900L, { host.note(it) }) { emptyTrash() }
         .apply { glyph = Glyphs.G.TRASH }
     private val selectRow = Ui.hbox(context)
-    private val selectCount = Ui.text(context, "", 16f, Fonts.bodyMedium)
+    private val selectCount = Ui.text(context, "", 22f, Fonts.display).apply { isSingleLine = true; gravity = Gravity.CENTER }
+    private var searchWell: View? = null
     // Covered by a note, the board waits (it would only be blurred); it catches up when it's back on top.
     private var stale = false
     private val listen: () -> Unit = { if (host.top() === this) refreshSoon() else stale = true }
@@ -163,6 +164,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         dock.addView(placesHolder, Ui.lp(bottom = (10 * d).toInt()))
         normalRow.addView(RoundButton(context, Glyphs.G.GEAR) { host.push(SettingsScreen(host)) }.apply { size = 52 })
         val well = Ui.pill(context, null, searchField, clearSearch)
+        searchWell = well
         well.setPadding((16 * d).toInt(), (6 * d).toInt(), (6 * d).toInt(), (6 * d).toInt())
         val lead = GlyphTap(context, Glyphs.G.SEARCH, Retro.DIM) { host.showKeyboard(searchField) }
         well.addView(lead, 0, LinearLayout.LayoutParams((30 * d).toInt(), (40 * d).toInt()))
@@ -186,7 +188,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
 
         // Selecting: what you can do to the chosen notes.
         selectRow.addView(RoundButton(context, Glyphs.G.CLOSE) { clearSelection() }.apply { size = 48 })
-        selectRow.addView(selectCount, LinearLayout.LayoutParams(0, Ui.WRAP, 1f).apply { leftMargin = (12 * d).toInt() })
+        // How many are chosen: a number, with the tools on the right.
+        selectRow.addView(selectCount, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
         dock.addView(selectRow, Ui.lp())
         selectRow.visibility = View.GONE
 
@@ -352,6 +355,9 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         val trash = filter.place == Filter.Place.TRASH
         plus.visibility = if (trash) View.GONE else View.VISIBLE
         emptyTrash.visibility = if (trash && count > 0) View.VISIBLE else View.GONE
+        // In the trash, Empty takes the search field's place (there's little to search there).
+        searchWell?.visibility = if (emptyTrash.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        emptyTrash.layoutParams = (emptyTrash.layoutParams as LinearLayout.LayoutParams).apply { width = 0; weight = 1f; leftMargin = (8 * d).toInt() }
         syncSelection()
         if (!builtOnce) {
             builtOnce = true
@@ -423,7 +429,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private fun syncSelection() {
         val on = selected.isNotEmpty()
         if (on) {
-            selectCount.text = "${selected.size} selected"
+            selectCount.text = "${selected.size}"
+            title.text = if (selected.size == 1) "1 selected" else "${selected.size} selected"
             // The tools for what's chosen, made fresh each time (they depend on where you are).
             while (selectRow.childCount > 2) selectRow.removeViewAt(2)
             val chosen = selected.mapNotNull { Store.get(it) }
@@ -455,7 +462,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         if (selected.isEmpty()) return
         selected.clear()
         for (c in cards.values) c.chosen = false
-        syncSelection()
+        // The heading goes back from "2 selected" to the place's name.
+        refresh()
     }
 
     private fun chosen() = selected.mapNotNull { Store.get(it) }
