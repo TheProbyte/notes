@@ -132,7 +132,8 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
     }
 
     private fun look(v: View, off: Int) {
-        if (found >= LiquidGlass.MAX || v.visibility != View.VISIBLE) return
+        // A button fading away (the + under the opening search field) stops bending the frost.
+        if (found >= LiquidGlass.MAX || v.visibility != View.VISIBLE || v.alpha < 0.4f) return
         if ((v is Lit && v !is ViewGroup) || v.background is Lens) {
             if (v.width > 0 && v.height > 0) {
                 at.set(0, 0, v.width, v.height)

@@ -42,6 +42,7 @@ object DebugHooks {
     private fun go(a: MainActivity, shot: String) {
         val p = NotesApp.prefs(a)
         p.columns = if (shot == "board_one") 1 else 2
+        p.boardFilter = ""
         // Colours from a made-up wallpaper (a blue sea) for "wall" only; Bloom's for the rest.
         val wall = shot == "wall" || shot == "wall_look"
         p.wallColors = wall
