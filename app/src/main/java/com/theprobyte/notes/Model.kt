@@ -98,7 +98,8 @@ class Pic(val id: String, var x: Float, var y: Float, var w: Float) {
  * A line drawn with a finger. [pts] are x, y pairs and [width] its thickness, in its [Drawing]'s own
  * space (where 1 is the canvas's width while the drawing is at its first size).
  */
-class Stroke(val color: Int, val width: Float, val pen: Int, val pts: FloatArray) {
+class Stroke(val color: Int, val width: Float, val pen: Int, val pts: FloatArray, val ws: FloatArray? = null) {
+    /** [ws]: how thick it is at each point, as a part of [width] (thinner where the finger went fast); null is even. */
     companion object {
         const val PEN = 0
         const val MARKER = 1
@@ -139,7 +140,8 @@ class Drawing(val id: String = newId(), var x: Float = 0f, var y: Float = 0f, va
 
     fun toJson(): JSONObject = JSONObject().put("id", id).put("x", q(x)).put("y", q(y)).put("s", q(s)).put("k", JSONArray().apply {
         for (k in strokes) put(JSONObject().put("c", k.color).put("w", q(k.width)).put("k", k.pen)
-            .put("p", JSONArray().apply { for (v in k.pts) put((v * 10000).roundToInt()) }))
+            .put("p", JSONArray().apply { for (v in k.pts) put((v * 10000).roundToInt()) })
+            .also { j -> k.ws?.let { w -> j.put("v", JSONArray().apply { for (v in w) put((v * 100).roundToInt()) }) } })
     })
 
     fun copy(): Drawing = fromJson(toJson())
@@ -154,7 +156,8 @@ class Drawing(val id: String = newId(), var x: Float = 0f, var y: Float = 0f, va
                 val j = a.getJSONObject(i)
                 val p = j.optJSONArray("p") ?: continue
                 val pts = FloatArray(p.length() / 2 * 2) { k -> p.getInt(k) / 10000f }
-                if (pts.size >= 2) out.add(Stroke(j.optInt("c"), j.optDouble("w", 0.01).toFloat(), j.optInt("k"), pts))
+                val ws = j.optJSONArray("v")?.let { v -> if (v.length() * 2 == pts.size) FloatArray(v.length()) { k -> v.getInt(k) / 100f } else null }
+                if (pts.size >= 2) out.add(Stroke(j.optInt("c"), j.optDouble("w", 0.01).toFloat(), j.optInt("k"), pts, ws))
             }
             return out
         }

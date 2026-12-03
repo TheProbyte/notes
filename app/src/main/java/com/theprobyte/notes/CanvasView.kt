@@ -9,6 +9,7 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Region
 import android.graphics.Shader
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
@@ -20,14 +21,17 @@ import kotlin.math.abs
 import kotlin.math.hypot
 
 /**
- * A canvas in a note: photos and GIFs set wherever you like, and drawing.
+ * A canvas in a note: photos and GIFs, drawings and words, each set wherever you like.
  *
- * Tap a photo to pick it: a frame with four corners comes round it. Drag it to move it, drag a corner
- * (or pinch) to size it. It snaps to the edges and the middle, to the other photos' edges and to
- * the usual widths (whole, half, a third), with a thin line showing what it lined up with. Tap it
- * again to open it. Holding an unpicked photo picks it up straight away. A plain drag scrolls the page.
+ * Tap one to pick it: a frame with four corners comes round it. Drag it to move it, drag a corner
+ * (or pinch) to size it. It snaps to the edges and the middle, to the others' edges and to the usual
+ * widths (whole, half, a third), with a thin line showing what it lined up with. Tap it again to open
+ * it (a photo), draw on it (a drawing) or change its words. Holding something unpicked picks it up
+ * straight away. A plain drag scrolls the page.
  *
- * While [drawing], a finger draws with the [pen] in [color] (or rubs strokes out, [erasing]); the
+ * While [drawing], a finger draws with the [pen] in [color] into one drawing (the one you started
+ * on, or a new one); or rubs strokes out, lassoes part of a drawing to lift it out, or puts words
+ * down, by [tool]. Holding still at the end of a stroke tidies it into a line, an oval or a box. The
  * canvas grows as you draw near its bottom, and the bar at the bottom pulls it taller or shorter.
  */
 @SuppressLint("ViewConstructor")
@@ -35,34 +39,46 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
     interface Events {
         /** Something moved, was sized or drawn: keep it (and a step for undo). */
         fun changed()
-        /** A photo was picked (or none is now). */
-        fun picked(v: CanvasView, p: Pic?)
+        /** A photo, drawing or words were picked (or nothing is now). */
+        fun picked(v: CanvasView, thing: Any?)
         /** A picked photo was tapped again. */
         fun open(a: Attachment)
+        /** A picked drawing was tapped again: draw on it. */
+        fun editDrawing(v: CanvasView, k: Drawing)
+        /** Words to write or change: [k] null for new words at [x], [y] (parts of the width). */
+        fun editCaption(v: CanvasView, k: Caption?, x: Float, y: Float)
+        /** Part of a drawing was lassoed and lifted out as a drawing of its own (null: nothing was inside). */
+        fun lassoed(v: CanvasView, k: Drawing?)
     }
+
+    enum class Tool { PEN, ERASE, LASSO, WORDS }
 
     private val d = resources.displayMetrics.density
     private val w get() = width.toFloat().coerceAtLeast(1f)
 
-    /** Drawing with a finger instead of moving photos. */
+    /** Drawing with a finger instead of moving things. */
     var drawing = false
         set(v) {
             if (field == v) return
             field = v
             if (v) { select(null); block.tall = maxOf(block.tall, Arrange.bottom(block, note) + 0.08f, 0.62f) }
-            else block.tall = Arrange.bottom(block, note)
+            else { block.tall = Arrange.bottom(block, note); target = null; block.drawings.removeAll { it.strokes.isEmpty() } }
             requestLayout(); invalidate()
             if (!v) systemGestureExclusionRects = emptyList()
         }
     var pen: Ink.Pen = Ink.PENS[1]
     var color: Int = Retro.INK
-    var erasing = false
+    var tool = Tool.PEN
+        set(v) { field = v; invalidate() }
+    /** The drawing new strokes go into (set to draw on a picked drawing; otherwise found or made by the first stroke). */
+    var target: Drawing? = null
+        set(v) { field = v; invalidate() }
 
-    var selected: Pic? = null
+    var selected: Any? = null
         private set
     private val sel = Motion.pop(0f)
     private var selRun: Motion.Runner? = null
-    /** 1 while a photo is held up (moving or sizing): its shadow deepens. */
+    /** 1 while something is held up (moving or sizing): its shadow deepens. */
     private val lift = Motion.press(0f)
     private var liftRun: Motion.Runner? = null
 
@@ -75,16 +91,24 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
     private val shadow = Paint(Paint.ANTI_ALIAS_FLAG)
     private val frame = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2 * d }
     private val knob = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val guide = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 1.2f * d; pathEffect = android.graphics.DashPathEffect(floatArrayOf(5 * d, 4 * d), 0f) }
+    private val dash = android.graphics.DashPathEffect(floatArrayOf(5 * d, 4 * d), 0f)
+    private val guide = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 1.2f * d; pathEffect = dash }
+    private val reachPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.2f * d; pathEffect = dash }
+    private val lassoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.6f * d; pathEffect = dash }
     private val m = Matrix()
     private val r = RectF()
+    private val r2 = RectF()
     private val clip = Path()
     private val radius = 12 * d
+    private val box = FloatArray(4)
 
-    // The stroke being drawn, in this view's pixels.
+    // The stroke being drawn, in this view's pixels, with when each point came and how thick it is there.
     private var pts = FloatArray(512)
+    private var times = LongArray(256)
+    private var ws = FloatArray(256)
     private var n = 0
     private val live = Path()
+    private var shaped = Shapes.NONE
 
     init {
         isClickable = !readOnly
@@ -114,11 +138,57 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
         if (shownTall() * w > height + 1) requestLayout()
     }
 
-    private fun aspect(p: Pic) = Arrange.aspect(note.attachment(p.id))
+    // ---- Things: photos, drawings and words, all moved and sized by their frame ----
 
-    private fun rectOf(p: Pic, out: RectF) {
-        out.set(p.x * w, p.y * w, (p.x + p.w) * w, (p.y + p.w * aspect(p)) * w)
+    private fun aspectOfPic(p: Pic) = Arrange.aspect(note.attachment(p.id))
+
+    /** Where [t] reaches, as parts of the width. */
+    private fun unitFrame(t: Any, out: RectF): RectF {
+        when (t) {
+            is Pic -> out.set(t.x, t.y, t.x + t.w, t.y + t.w * aspectOfPic(t))
+            is Drawing -> { t.bounds(box); out.set(box[0], box[1], box[2], box[3]) }
+            is Caption -> out.set(t.x, t.y, t.x + Ink.captionWidth(t), t.bottom)
+            else -> out.setEmpty()
+        }
+        return out
     }
+
+    /** [t]'s frame in this view's pixels. */
+    private fun frameOf(t: Any, out: RectF): RectF {
+        unitFrame(t, out)
+        out.set(out.left * w, out.top * w, out.right * w, out.bottom * w)
+        return out
+    }
+
+    /** Height over width of [t]'s frame. */
+    private fun aspectOf(t: Any): Float {
+        unitFrame(t, r2)
+        return if (r2.width() <= 0f) 1f else r2.height() / r2.width()
+    }
+
+    /** Puts [t] with its frame's top left at [left], [top] and [width] wide (parts of the canvas width), keeping its shape. */
+    private fun put(t: Any, left: Float, top: Float, width: Float) {
+        when (t) {
+            is Pic -> { t.x = left; t.y = top; t.w = width }
+            is Drawing -> {
+                t.bounds(box)
+                val ll = t.inX(box[0]); val lt = t.inY(box[1]); val lr = t.inX(box[2])
+                val span = (lr - ll).coerceAtLeast(0.0001f)
+                t.s = (width / span).coerceIn(0.02f, 50f)
+                t.x = left - ll * t.s
+                t.y = top - lt * t.s
+            }
+            is Caption -> {
+                val cw = Ink.captionWidth(t)
+                if (cw > 0f) t.size = (t.size * width / cw).coerceIn(0.015f, 0.4f)
+                t.x = left; t.y = top
+            }
+        }
+    }
+
+    private fun minWidth(t: Any) = if (t is Pic) 0.12f else 0.04f
+
+    private fun things(): List<Any> = block.pics + block.drawings.filter { it.strokes.isNotEmpty() } + block.captions.filter { it.text.isNotBlank() }
 
     // ---- Drawing it ----
 
@@ -135,17 +205,44 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
                 c.drawRoundRect(r, 3 * d, 3 * d, wash)
             }
         }
-        for (p in block.pics) drawPic(c, p)
-        Ink.draw(c, block, w)
-        if (n >= 2 && !erasing) c.drawPath(live, Ink.style(color, pen.width * w, pen.kind))
         val s = selected
-        if (s != null && s in block.pics) drawFrame(c, s)
+        for (p in block.pics) drawPic(c, p)
+        for (k in block.drawings) if (k === s) lifted(c, k) else Ink.draw(c, k, w)
+        Ink.drawCaptions(c, block, w)
+        if (n >= 2 && tool == Tool.PEN) Ink.drawLive(c, pts, if (pen.kind == Stroke.PEN && shaped == Shapes.NONE) ws else null, n, color, pen.width * w, pen.kind, live)
+        if (n >= 2 && tool == Tool.LASSO) {
+            lassoPaint.color = Retro.withAlpha(Retro.MUSTARD, 0.9f)
+            c.drawPath(live, lassoPaint)
+        }
+        // While drawing, the drawing you're adding to shows its reach, faintly.
+        val t = target
+        if (drawing && t != null && t.strokes.isNotEmpty()) {
+            frameOf(t, r)
+            r.inset(-8 * d, -8 * d)
+            reachPaint.color = Retro.withAlpha(Retro.INK, 0.18f)
+            c.drawRoundRect(r, 10 * d, 10 * d, reachPaint)
+        }
+        if (s != null && !drawing) drawFrame(c, s)
         drawGuides(c)
+    }
+
+    /** A picked drawing floats a little: a soft dark copy under its strokes. */
+    private fun lifted(c: Canvas, k: Drawing) {
+        val lk = lift.value.coerceIn(0f, 1f)
+        if (lk > 0.01f) {
+            c.save()
+            c.translate(0f, (2 + 4 * lk) * d)
+            val was = Ink.shadowOn(Retro.withAlpha(android.graphics.Color.BLACK, 0.35f * lk))
+            Ink.draw(c, k, w)
+            Ink.shadowOn(was)
+            c.restore()
+        }
+        Ink.draw(c, k, w)
     }
 
     private fun drawPic(c: Canvas, p: Pic) {
         val a = note.attachment(p.id) ?: return
-        rectOf(p, r)
+        frameOf(p, r)
         if (p === selected) {
             val k = lift.value.coerceIn(0f, 1f)
             shadow.color = Retro.withAlpha(android.graphics.Color.BLACK, 0.22f + 0.2f * k)
@@ -181,14 +278,13 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
         c.drawRoundRect(r, radius, radius, img)
     }
 
-    private fun drawFrame(c: Canvas, p: Pic) {
+    private fun drawFrame(c: Canvas, t: Any) {
         val k = sel.value.coerceIn(0f, 1.2f)
         if (k <= 0.01f) return
-        rectOf(p, r)
-        val out = 3 * d
-        r.inset(-out, -out)
+        grabFrame(t, r)
         frame.color = Retro.withAlpha(Retro.MUSTARD, 0.9f * k.coerceAtMost(1f))
-        c.drawRoundRect(r, radius + out, radius + out, frame)
+        val rr = if (t is Pic) radius + 3 * d else 10 * d
+        c.drawRoundRect(r, rr, rr, frame)
         // The four corners you drag.
         for (i in 0..3) {
             val x = if (i % 2 == 0) r.left else r.right
@@ -200,7 +296,7 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
         }
     }
 
-    // Lines showing what a photo lined up with (in parts of the width), or NaN.
+    // Lines showing what something lined up with (in parts of the width), or NaN.
     private var guideX = Float.NaN
     private var guideY = Float.NaN
 
@@ -224,27 +320,36 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
 
     // ---- Picking ----
 
-    fun select(p: Pic?) {
-        if (p === selected) return
-        selected = p
+    fun select(t: Any?) {
+        if (t === selected) return
+        selected = t
         selRun?.cancel()
-        if (p != null) { sel.snap(0f); sel.to(1f); Buzz.buzz(this, Buzz.Kind.TICK) } else sel.snap(0f)
+        if (t != null) { sel.snap(0f); sel.to(1f); Buzz.buzz(this, Buzz.Kind.TICK) } else sel.snap(0f)
         selRun = Motion.run(this, sel, { invalidate() })
-        events.picked(this, p)
+        events.picked(this, t)
         invalidate()
     }
 
-    private fun picAt(x: Float, y: Float): Pic? {
-        for (p in block.pics.asReversed()) {
-            rectOf(p, r)
-            if (r.contains(x, y)) return p
-        }
+    /** What's under the finger: words first, then the lines of a drawing, then a photo, then anywhere in a drawing's reach. */
+    private fun thingAt(x: Float, y: Float): Any? {
+        for (k in block.captions.asReversed()) if (k.text.isNotBlank() && frameOf(k, r).apply { inset(-8 * d, -8 * d) }.contains(x, y)) return k
+        for (k in block.drawings.asReversed()) if (k.strokes.any { Ink.hits(it, k.inX(x / w), k.inY(y / w), 16 * d / w / k.s) }) return k
+        for (p in block.pics.asReversed()) if (frameOf(p, r).contains(x, y)) return p
+        for (k in block.drawings.asReversed()) if (k.strokes.isNotEmpty() && frameOf(k, r).apply { inset(-6 * d, -6 * d) }.contains(x, y)) return k
         return null
     }
 
-    /** Which corner of [p] is under the finger (0 top left, 1 top right, 2 bottom left, 3 bottom right), or -1. */
-    private fun cornerAt(p: Pic, x: Float, y: Float): Int {
-        rectOf(p, r)
+    /** The frame [t] is moved by and drawn with, in pixels: a photo's hugs it; a drawing's and words' leave a little room. */
+    private fun grabFrame(t: Any, out: RectF): RectF {
+        frameOf(t, out)
+        val o = if (t is Pic) 3 * d else 9 * d
+        out.inset(-o, -o)
+        return out
+    }
+
+    /** Which corner of [t] is under the finger (0 top left, 1 top right, 2 bottom left, 3 bottom right), or -1. */
+    private fun cornerAt(t: Any, x: Float, y: Float): Int {
+        grabFrame(t, r)
         val reach = 26 * d
         for (i in 0..3) {
             val cx = if (i % 2 == 0) r.left else r.right
@@ -256,16 +361,17 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
 
     // ---- Touch ----
 
-    private enum class Act { NONE, WAIT, MOVE, SIZE, PINCH, DRAW, ERASE, TALL }
+    private enum class Act { NONE, WAIT, MOVE, SIZE, PINCH, DRAW, ERASE, LASSO, TALL }
     private var act = Act.NONE
     private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
     private var downX = 0f
     private var downY = 0f
-    private var grab: Pic? = null
+    private var grab: Any? = null
     private var corner = -1
     private var x0 = 0f
     private var y0 = 0f
     private var w0 = 0f
+    private var a0 = 1f
     private var tall0 = 0f
     private var erased = false
     private val holdToMove = Runnable {
@@ -276,9 +382,10 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
         start(Act.MOVE, p)
     }
 
-    private fun start(a: Act, p: Pic) {
+    private fun start(a: Act, t: Any) {
         act = a
-        x0 = p.x; y0 = p.y; w0 = p.w
+        unitFrame(t, r2)
+        x0 = r2.left; y0 = r2.top; w0 = r2.width(); a0 = aspectOf(t)
         parent?.requestDisallowInterceptTouchEvent(true)
         liftTo(1f)
     }
@@ -291,23 +398,22 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
 
     private val scaler = ScaleGestureDetector(ctx, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScaleBegin(det: ScaleGestureDetector): Boolean {
-            val p = selected ?: return false
+            val t = selected ?: return false
             if (drawing || readOnly) return false
             removeCallbacks(holdToMove)
-            start(Act.PINCH, p)
+            start(Act.PINCH, t)
             return true
         }
 
         override fun onScale(det: ScaleGestureDetector): Boolean {
-            val p = selected ?: return false
-            val a = aspect(p)
-            val cx = p.x + p.w / 2f
-            val cy = p.y + p.w * a / 2f
-            var nw = (p.w * det.scaleFactor).coerceIn(0.12f, 1f)
-            nw = snapWidth(p, nw)
-            p.w = nw
-            p.x = (cx - nw / 2f).coerceIn(0f, 1f - nw)
-            p.y = (cy - nw * a / 2f).coerceAtLeast(0f)
+            val t = selected ?: return false
+            unitFrame(t, r2)
+            val a = aspectOf(t)
+            val cx = r2.centerX()
+            val cy = r2.centerY()
+            var nw = (r2.width() * det.scaleFactor).coerceIn(minWidth(t), 1f)
+            nw = snapWidth(t, nw)
+            put(t, (cx - nw / 2f).coerceIn(0f, (1f - nw).coerceAtLeast(0f)), (cy - nw * a / 2f).coerceAtLeast(0f), nw)
             grow()
             invalidate()
             return true
@@ -317,7 +423,7 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (readOnly) {
-            if (e.actionMasked == MotionEvent.ACTION_UP && hypot(e.x - downX, e.y - downY) < slop) picAt(e.x, e.y)?.let { p -> note.attachment(p.id)?.let { events.open(it) } }
+            if (e.actionMasked == MotionEvent.ACTION_UP && hypot(e.x - downX, e.y - downY) < slop) (thingAt(e.x, e.y) as? Pic)?.let { p -> note.attachment(p.id)?.let { events.open(it) } }
             if (e.actionMasked == MotionEvent.ACTION_DOWN) { downX = e.x; downY = e.y }
             return true
         }
@@ -337,20 +443,32 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
         if (drawing) {
             parent?.requestDisallowInterceptTouchEvent(true)
             if (e.y > height - 30 * d && abs(e.x - w / 2f) < 60 * d) { act = Act.TALL; tall0 = block.tall; return }
-            if (erasing) { act = Act.ERASE; erased = false; erase(e.x, e.y); return }
-            act = Act.DRAW
-            n = 0
-            add(e.x, e.y)
+            when (tool) {
+                Tool.ERASE -> { act = Act.ERASE; erased = false; erase(e.x, e.y) }
+                Tool.WORDS -> act = Act.WAIT
+                Tool.LASSO -> { act = Act.LASSO; n = 0; add(e.x, e.y, e.eventTime) }
+                Tool.PEN -> {
+                    act = Act.DRAW
+                    n = 0
+                    shaped = Shapes.NONE
+                    // A stroke that starts on a drawing joins it; one that starts in the clear begins a new one.
+                    if (target == null || target !in block.drawings) {
+                        target = block.drawings.lastOrNull { k -> k.strokes.isNotEmpty() && frameOf(k, r).apply { inset(-24 * d, -24 * d) }.contains(e.x, e.y) }
+                    }
+                    add(e.x, e.y, e.eventTime)
+                    holdAt(e.x, e.y)
+                }
+            }
             return
         }
         val s = selected
         if (s != null) {
             corner = cornerAt(s, e.x, e.y)
             if (corner >= 0) { start(Act.SIZE, s); return }
-            rectOf(s, r)
+            grabFrame(s, r)
             if (r.contains(e.x, e.y)) { start(Act.MOVE, s); return }
         }
-        grab = picAt(e.x, e.y)
+        grab = thingAt(e.x, e.y)
         act = Act.WAIT
         if (grab != null) postDelayed(holdToMove, Motion.HOLD_MS)
     }
@@ -361,9 +479,18 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
             Act.MOVE -> move(e)
             Act.SIZE -> size(e)
             Act.DRAW -> {
-                for (i in 0 until e.historySize) add(e.getHistoricalX(i), e.getHistoricalY(i))
-                add(e.x, e.y)
+                if (shaped == Shapes.LINE) {
+                    // A line that was tidied keeps following the finger at its far end.
+                    pts[2] = e.x.coerceIn(0f, w); pts[3] = e.y.coerceAtLeast(0f)
+                    live.reset(); live.moveTo(pts[0], pts[1]); live.lineTo(pts[2], pts[3])
+                    invalidate()
+                } else if (shaped == Shapes.NONE) {
+                    for (i in 0 until e.historySize) add(e.getHistoricalX(i), e.getHistoricalY(i), e.getHistoricalEventTime(i))
+                    add(e.x, e.y, e.eventTime)
+                    holdAt(e.x, e.y)
+                }
             }
+            Act.LASSO -> { for (i in 0 until e.historySize) add(e.getHistoricalX(i), e.getHistoricalY(i), e.getHistoricalEventTime(i)); add(e.x, e.y, e.eventTime) }
             Act.ERASE -> erase(e.x, e.y)
             Act.TALL -> {
                 block.tall = maxOf(tall0 + (e.y - downY) / w, Arrange.bottom(block, note) + 0.02f, 0.3f)
@@ -375,15 +502,25 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
 
     private fun up(e: MotionEvent, cancelled: Boolean) {
         removeCallbacks(holdToMove)
+        removeCallbacks(tidy)
         val was = act
         act = Act.NONE
         when (was) {
             Act.WAIT -> if (!cancelled) {
-                val p = picAt(e.x, e.y)
-                when {
-                    p == null -> select(null)
-                    p === selected -> note.attachment(p.id)?.let { events.open(it) }
-                    else -> select(p)
+                if (drawing && tool == Tool.WORDS) {
+                    val hit = block.captions.lastOrNull { it.text.isNotBlank() && frameOf(it, r).apply { inset(-8 * d, -8 * d) }.contains(e.x, e.y) }
+                    events.editCaption(this, hit, e.x / w, e.y / w)
+                } else {
+                    val t = thingAt(e.x, e.y)
+                    when {
+                        t == null -> select(null)
+                        t === selected -> when (t) {
+                            is Pic -> note.attachment(t.id)?.let { events.open(it) }
+                            is Drawing -> events.editDrawing(this, t)
+                            is Caption -> events.editCaption(this, t, t.x, t.y)
+                        }
+                        else -> select(t)
+                    }
                 }
             }
             Act.MOVE, Act.SIZE, Act.PINCH -> {
@@ -392,7 +529,8 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
                 requestLayout()
                 events.changed()
             }
-            Act.DRAW -> finishStroke()
+            Act.DRAW -> if (cancelled) { n = 0; live.reset() } else finishStroke()
+            Act.LASSO -> if (!cancelled) finishLasso() else { n = 0; live.reset() }
             Act.ERASE -> if (erased) { requestLayout(); events.changed() }
             Act.TALL -> events.changed()
             else -> {}
@@ -417,70 +555,67 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
         return out to line
     }
 
-    private fun others(p: Pic) = block.pics.filter { it !== p }
+    /** The frames of everything else on the canvas (parts of the width). */
+    private fun others(t: Any): List<RectF> = things().filter { it !== t }.map { unitFrame(it, RectF()) }
 
     private fun move(e: MotionEvent) {
-        val p = selected ?: return
-        val a = aspect(p)
-        val h = p.w * a
+        val t = selected ?: return
+        val h = w0 * a0
         var x = x0 + (e.x - downX) / w
         var y = y0 + (e.y - downY) / w
-        val o = others(p)
+        val o = others(t)
         val g = Arrange.GAP
-        val lefts = (listOf(0f) + o.map { it.x } + o.map { it.x + it.w + g }).toFloatArray()
-        val mids = (listOf(0.5f) + o.map { it.x + it.w / 2f }).toFloatArray()
-        val rights = (listOf(1f) + o.map { it.x + it.w } + o.map { it.x - g }).toFloatArray()
-        val (sx, lx) = snap(x, floatArrayOf(0f, p.w / 2f, p.w), listOf(lefts, mids, rights))
+        val lefts = (listOf(0f) + o.map { it.left } + o.map { it.right + g }).toFloatArray()
+        val mids = (listOf(0.5f) + o.map { it.centerX() }).toFloatArray()
+        val rights = (listOf(1f) + o.map { it.right } + o.map { it.left - g }).toFloatArray()
+        val (sx, lx) = snap(x, floatArrayOf(0f, w0 / 2f, w0), listOf(lefts, mids, rights))
         x = sx
-        val oh = o.map { it.w * aspect(it) }
-        val tops = (listOf(0f) + o.map { it.y } + o.mapIndexed { i, it -> it.y + oh[i] + g }).toFloatArray()
-        val ymids = o.mapIndexed { i, it -> it.y + oh[i] / 2f }.toFloatArray()
-        val bottoms = (o.mapIndexed { i, it -> it.y + oh[i] } + o.map { it.y - g }).toFloatArray()
+        val tops = (listOf(0f) + o.map { it.top } + o.map { it.bottom + g }).toFloatArray()
+        val ymids = o.map { it.centerY() }.toFloatArray()
+        val bottoms = (o.map { it.bottom } + o.map { it.top - g }).toFloatArray()
         val (sy, ly) = snap(y, floatArrayOf(0f, h / 2f, h), listOf(tops, ymids, bottoms))
         y = sy
-        p.x = x.coerceIn(0f, 1f - p.w)
-        p.y = y.coerceAtLeast(0f)
+        put(t, x.coerceIn(0f, (1f - w0).coerceAtLeast(0f)), y.coerceAtLeast(0f), w0)
         lines(lx, ly)
         grow()
         invalidate()
     }
 
-    /** The usual widths, and the other photos' widths: a size snaps to them. */
-    private fun snapWidth(p: Pic, nw: Float): Float {
+    /** The usual widths, and the others' widths: a size snaps to them. */
+    private fun snapWidth(t: Any, nw: Float): Float {
         val g = Arrange.GAP
-        val widths = listOf(1f, (1f - g) / 2f, (1f - 2 * g) / 3f, 2f / 3f) + others(p).map { it.w }
+        val widths = listOf(1f, (1f - g) / 2f, (1f - 2 * g) / 3f, 2f / 3f) + others(t).map { it.width() }
         val near = widths.minByOrNull { abs(it - nw) } ?: return nw
         return if (abs(near - nw) < reach) near else nw
     }
 
     private fun size(e: MotionEvent) {
-        val p = selected ?: return
-        val a = aspect(p)
+        val t = selected ?: return
+        val a = a0
         val fx = e.x / w
         val fy = e.y / w
         // The opposite corner stays put.
         val ax = if (corner % 2 == 0) x0 + w0 else x0
         val ay = if (corner < 2) y0 + w0 * a else y0
         val wx = abs(fx - ax)
-        val wy = abs(fy - ay) / a
+        val wy = if (a > 0.001f) abs(fy - ay) / a else 0f
         var nw = maxOf(wx, wy)
         val leftward = corner % 2 == 0
         val upward = corner < 2
-        val most = minOf(if (leftward) ax else 1f - ax, if (upward) ay / a else 10f, 1f)
-        nw = nw.coerceIn(0.12f, most)
+        val least = minWidth(t)
+        val most = minOf(if (leftward) ax else 1f - ax, if (upward && a > 0.001f) ay / a else 10f, 1f).coerceAtLeast(least)
+        nw = nw.coerceIn(least, most)
         // The moving edge lines up with something, or the width with a usual one.
-        val o = others(p)
-        val edgeCands = listOf(0f, 0.5f, 1f) + o.map { it.x } + o.map { it.x + it.w }
+        val o = others(t)
+        val edgeCands = listOf(0f, 0.5f, 1f) + o.map { it.left } + o.map { it.right }
         val edge = if (leftward) ax - nw else ax + nw
         val nearEdge = edgeCands.minByOrNull { abs(it - edge) }
         var line = Float.NaN
-        val sw = snapWidth(p, nw)
+        val sw = snapWidth(t, nw)
         if (nearEdge != null && abs(nearEdge - edge) < reach) { nw = abs(nearEdge - ax); line = nearEdge }
         else if (sw != nw) { nw = sw; line = if (leftward) ax - nw else ax + nw }
-        nw = nw.coerceIn(0.12f, most)
-        p.w = nw
-        p.x = if (leftward) ax - nw else ax
-        p.y = if (upward) ay - nw * a else ay
+        nw = nw.coerceIn(least, most)
+        put(t, if (leftward) ax - nw else ax, if (upward) ay - nw * a else ay, nw)
         lines(line, Float.NaN)
         grow()
         invalidate()
@@ -488,6 +623,7 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
 
     private fun lines(x: Float, y: Float) {
         val snapped = if (!x.isNaN()) x else y
+        // A light tick each time it lines up with something new.
         if (!snapped.isNaN() && snapped != snappedTo) Buzz.buzz(this, Buzz.Kind.TICK)
         snappedTo = snapped
         guideX = x
@@ -496,29 +632,63 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
 
     // ---- Drawing ----
 
-    private fun add(x: Float, y: Float) {
+    private fun add(x: Float, y: Float, t: Long) {
         if (n >= 2 && hypot(x - pts[n - 2], y - pts[n - 1]) < 1.3f * d) return
         if (n + 2 > pts.size) pts = pts.copyOf(pts.size * 2)
+        if (n / 2 + 1 > times.size) { times = times.copyOf(times.size * 2); ws = ws.copyOf(ws.size * 2) }
+        val i = n / 2
         pts[n++] = x.coerceIn(0f, w)
         pts[n++] = y.coerceAtLeast(0f)
+        times[i] = t
+        // Thinner where the finger goes fast, fuller where it lingers (pens only).
+        if (i == 0) ws[0] = 0.7f
+        else {
+            val dt = (t - times[i - 1]).coerceAtLeast(1L).toFloat()
+            val speed = hypot(pts[n - 2] - pts[n - 4], pts[n - 1] - pts[n - 3]) / d / dt
+            val want = (1.18f - 0.32f * speed).coerceIn(0.5f, 1.18f)
+            ws[i] = ws[i - 1] + (want - ws[i - 1]) * 0.3f
+        }
         Ink.smooth(pts, n, live)
         // Near the bottom, the canvas makes more room.
         if (y > height - 48 * d) { block.tall = (y + 140 * d) / w; requestLayout() }
         invalidate()
     }
 
-    /** The drawing new strokes go into while drawing (made with the first stroke). */
-    private var target: Drawing? = null
+    // Holding still at the end of a stroke tidies it.
+    private var holdX = 0f
+    private var holdY = 0f
+    private val tidy = Runnable {
+        if (act != Act.DRAW || shaped != Shapes.NONE) return@Runnable
+        val got = Shapes.tidy(pts, n) ?: return@Runnable
+        shaped = got.first
+        val s = got.second
+        if (s.size > pts.size) pts = pts.copyOf(s.size)
+        s.copyInto(pts)
+        n = s.size
+        if (shaped == Shapes.LINE) { live.reset(); live.moveTo(pts[0], pts[1]); live.lineTo(pts[2], pts[3]) }
+        else Ink.smooth(pts, n, live)
+        Buzz.buzz(this, Buzz.Kind.SOFT)
+        invalidate()
+    }
+
+    private fun holdAt(x: Float, y: Float) {
+        if (n > 2 && hypot(x - holdX, y - holdY) < 3 * d) return
+        holdX = x; holdY = y
+        removeCallbacks(tidy)
+        postDelayed(tidy, 420L)
+    }
 
     private fun finishStroke() {
         if (n >= 2) {
             val ww = w
             val t = target?.takeIf { it in block.drawings } ?: Drawing().also { block.drawings.add(it); target = it }
             val norm = FloatArray(n) { i -> if (i % 2 == 0) t.inX(pts[i] / ww) else t.inY(pts[i] / ww) }
-            t.strokes.add(Stroke(color, pen.width / t.s, pen.kind, norm))
+            val widths = if (pen.kind == Stroke.PEN && shaped == Shapes.NONE && n >= 6) Shapes.widths(pts, times, n, d) else null
+            t.strokes.add(Stroke(color, pen.width / t.s, pen.kind, norm, widths))
             events.changed()
         }
         n = 0
+        shaped = Shapes.NONE
         live.reset()
         invalidate()
     }
@@ -533,28 +703,85 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
         if (any) { erased = true; Buzz.buzz(this, Buzz.Kind.TICK); invalidate() }
     }
 
-    // ---- What the dock does to the picked photo ----
+    /** The loop drawn round part of a drawing: the strokes mostly inside it become a drawing of their own. */
+    private fun finishLasso() {
+        if (n < 6) { n = 0; live.reset(); events.lassoed(this, null); return }
+        val loop = Path()
+        loop.moveTo(pts[0], pts[1])
+        var i = 2
+        while (i + 1 < n) { loop.lineTo(pts[i], pts[i + 1]); i += 2 }
+        loop.close()
+        val bounds = RectF()
+        loop.computeBounds(bounds, true)
+        val region = Region()
+        region.setPath(loop, Region((bounds.left - 1).toInt(), (bounds.top - 1).toInt(), (bounds.right + 1).toInt(), (bounds.bottom + 1).toInt()))
+        val caught = ArrayList<Stroke>()
+        for (k in block.drawings) {
+            val it = k.strokes.iterator()
+            while (it.hasNext()) {
+                val st = it.next()
+                var inside = 0
+                var j = 0
+                while (j + 1 < st.pts.size) {
+                    val px = (k.x + st.pts[j] * k.s) * w
+                    val py = (k.y + st.pts[j + 1] * k.s) * w
+                    if (region.contains(px.toInt(), py.toInt())) inside++
+                    j += 2
+                }
+                if (inside * 10 >= st.pts.size / 2 * 6) {
+                    it.remove()
+                    // Into the canvas's own space, so the new drawing starts where it was, at its size.
+                    val p = FloatArray(st.pts.size) { q -> if (q % 2 == 0) k.x + st.pts[q] * k.s else k.y + st.pts[q] * k.s }
+                    caught.add(Stroke(st.color, st.width * k.s, st.pen, p, st.ws))
+                }
+            }
+        }
+        n = 0
+        live.reset()
+        if (caught.isEmpty()) { events.lassoed(this, null); return }
+        block.drawings.removeAll { it.strokes.isEmpty() }
+        val out = Drawing(strokes = caught)
+        block.drawings.add(out)
+        target = null
+        events.changed()
+        events.lassoed(this, out)
+    }
 
-    /** The picked photo goes in front of the others. */
+    // ---- What the dock does to the picked thing ----
+
+    /** The picked thing goes in front of the others of its kind. */
     fun toFront() {
-        val p = selected ?: return
-        block.pics.remove(p); block.pics.add(p)
+        when (val t = selected) {
+            is Pic -> { block.pics.remove(t); block.pics.add(t) }
+            is Drawing -> { block.drawings.remove(t); block.drawings.add(t) }
+            is Caption -> { block.captions.remove(t); block.captions.add(t) }
+            else -> return
+        }
         invalidate(); events.changed()
     }
 
-    /** The picked photo fills the width (or, if it already does, goes back to half). */
+    /** The picked thing fills the width (or, if it already does, goes back to half). */
     fun fitWidth() {
-        val p = selected ?: return
-        val from = RectF(p.x, p.y, p.x + p.w, 0f)
-        val full = p.w > 0.99f
+        val t = selected ?: return
+        val from = unitFrame(t, RectF())
+        val full = from.width() > 0.99f
         val to = if (full) (1f - Arrange.GAP) / 2f else 1f
         val s = Motion.sheet(0f)
         s.to(1f)
         Motion.run(this, s, { k ->
-            p.w = from.width() + (to - from.width()) * k
-            p.x = (from.left * (1f - k)).coerceIn(0f, 1f - p.w)
+            val nw = from.width() + (to - from.width()) * k
+            put(t, (from.left * (1f - k)).coerceIn(0f, (1f - nw).coerceAtLeast(0f)), from.top, nw)
             grow(); invalidate()
         }, { requestLayout(); events.changed() })
+    }
+
+    /** Where [t] shows on screen (window coordinates), for a photo to open out of. */
+    fun rectOnScreen(t: Any): RectF {
+        val at = IntArray(2)
+        getLocationInWindow(at)
+        val out = frameOf(t, RectF())
+        out.offset(at[0].toFloat(), at[1].toFloat())
+        return out
     }
 
     /** Forgets the photos it read (the note is going away). */

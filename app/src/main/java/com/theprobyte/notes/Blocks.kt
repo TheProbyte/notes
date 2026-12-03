@@ -27,9 +27,15 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         fun changed()
         /** The selection moved in a field of words (for the formatting row). */
         fun selection(edit: NoteEdit, a: Int, b: Int)
-        /** A photo on a canvas was picked, or none is now. */
-        fun picked(c: CanvasView?, p: Pic?)
+        /** A photo, drawing or words on a canvas were picked, or nothing is now. */
+        fun picked(c: CanvasView?, thing: Any?)
         fun open(a: Attachment)
+        /** A picked drawing was tapped again: draw on it. */
+        fun editDrawing(c: CanvasView, k: Drawing)
+        /** Words on a canvas to write ([k] null: new, at [x], [y]) or change. */
+        fun editCaption(c: CanvasView, k: Caption?, x: Float, y: Float)
+        /** A lasso lifted part of a drawing out (or caught nothing). */
+        fun lassoed(c: CanvasView, k: Drawing?)
         /** The keyboard handed over GIFs or stickers, to go in at the cursor. */
         fun received(uris: List<Uri>)
     }
@@ -402,13 +408,16 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
 
     override fun changed() = events.changed()
 
-    override fun picked(v: CanvasView, p: Pic?) {
-        if (p != null) for (o in views.values) if (o is CanvasView && o !== v) o.select(null)
-        if (p != null) host.hideKeyboard()
-        events.picked(if (p == null) null else v, p)
+    override fun picked(v: CanvasView, thing: Any?) {
+        if (thing != null) for (o in views.values) if (o is CanvasView && o !== v) o.select(null)
+        if (thing != null) host.hideKeyboard()
+        events.picked(if (thing == null) null else v, thing)
     }
 
     override fun open(a: Attachment) = events.open(a)
+    override fun editDrawing(v: CanvasView, k: Drawing) = events.editDrawing(v, k)
+    override fun editCaption(v: CanvasView, k: Caption?, x: Float, y: Float) = events.editCaption(v, k, x, y)
+    override fun lassoed(v: CanvasView, k: Drawing?) = events.lassoed(v, k)
 
     /** Lets go of any picked photo. */
     fun unpick() { for (o in views.values) (o as? CanvasView)?.select(null) }

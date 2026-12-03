@@ -125,7 +125,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private var drawingOn: CanvasView? = null
     private var penAt = 1
     private var inkAt = 0
-    private var erasing = false
+    private var tool = CanvasView.Tool.PEN
+    private val inks = Ink.colors(host)
     private var photoOpen = false
 
     override val way: Way get() = Way.RISE
@@ -184,13 +185,47 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
 
     override fun selection(edit: NoteEdit, a: Int, b: Int) = selectionMoved(edit, a, b)
 
-    override fun picked(c: CanvasView?, p: Pic?) {
-        picked = if (p != null) c else null
+    override fun picked(c: CanvasView?, thing: Any?) {
+        picked = if (thing != null) c else null
         if (drawingOn != null) return
-        showRow(if (p != null) photoRow else toolsRow)
+        if (thing != null) fillPickRow(thing)
+        showRow(if (thing != null) photoRow else toolsRow)
     }
 
     override fun open(a: Attachment) = openPhoto(a)
+
+    override fun editDrawing(c: CanvasView, k: Drawing) = draw(c, k)
+
+    override fun editCaption(c: CanvasView, k: Caption?, x: Float, y: Float) {
+        if (sheet != null) return
+        sheet = CaptionSheet.open(host, this, k?.text ?: "", k?.color ?: if (inkAt == 0) 0 else inks[inkAt]) { words, colour ->
+            sheet = null
+            val was = k?.text ?: ""
+            when {
+                k == null && words.isBlank() -> return@open
+                k == null -> c.block.captions.add(Caption(x = x.coerceIn(0f, 0.9f), y = y.coerceAtLeast(0f), color = colour, text = words))
+                words.isBlank() -> { c.block.captions.remove(k); c.select(null) }
+                else -> { k.text = words; k.color = colour }
+            }
+            if (words != was || k?.color != colour) {
+                c.requestLayout(); c.invalidate()
+                canvasChanged()
+                if (k != null && words.isBlank()) host.undo.show("Words taken off") {
+                    c.block.captions.add(k.also { it.text = was }); c.requestLayout(); c.invalidate(); canvasChanged()
+                }
+            }
+        }
+    }
+
+    override fun lassoed(c: CanvasView, k: Drawing?) {
+        if (k == null) { host.note("Draw a loop round what you want to lift out"); return }
+        endDraw()
+        c.select(k)
+        host.note("Lifted out. Move it, size it, or hold the bin to take it away")
+    }
+
+    /** A change on a canvas: kept, and a step for undo. */
+    private fun canvasChanged() { dirty = true; saveNow(); commit() }
 
     override fun received(uris: List<Uri>) = importPhotos(uris)
 
@@ -428,48 +463,45 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         dock.addView(toolsRow, Ui.lp())
         Hold.attach(options) { x, y -> openRing(x, y) }
 
-        // A picked photo: done, then open it (crop and turn), whole width, to the front, and hold to take it out.
+        // Something picked on a canvas: its tools (see fillPickRow).
         photoRow.gravity = Gravity.CENTER_VERTICAL
-        photoRow.addView(RoundButton(context, Glyphs.G.CHECK, filled = true) { editor.unpick() }.apply { size = 52 })
-        photoRow.addView(Ui.text(context, "Drag to move, corners to size", 12.5f, Fonts.body, Retro.DIM).apply { maxLines = 2 },
-            LinearLayout.LayoutParams(0, Ui.WRAP, 1f).apply { leftMargin = (12 * d).toInt(); rightMargin = (8 * d).toInt() })
-        fun gap() = LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { leftMargin = (6 * d).toInt() }
-        photoRow.addView(RoundButton(context, Glyphs.G.CROP) { picked?.selected?.let { p -> note.attachment(p.id)?.let { openPhoto(it) } } }.apply { size = 48 }, gap())
-        photoRow.addView(RoundButton(context, Glyphs.G.WIDTH) { picked?.fitWidth() }.apply { size = 48 }, gap())
-        photoRow.addView(RoundButton(context, Glyphs.G.LAYERS) { picked?.toFront() }.apply { size = 48 }, gap())
-        photoRow.addView(HoldRound(context, Glyphs.G.TRASH, Retro.BRICK, 500L, { host.note("Hold to take this photo out") }) { removePicked() }
-            .apply { size = 48 }, gap())
         photoRow.visibility = View.GONE
         dock.addView(photoRow, Ui.lp())
 
-        // Drawing: undo and redo, the pens and the eraser; then the colours, and done.
+        // Drawing: undo and redo, the pens and the eraser; then the lasso, words, the colours, and done.
         val tools = Ui.hbox(context)
         tools.gravity = Gravity.CENTER_VERTICAL
         val pill = Ui.hbox(context)
         pill.background = Glass(22 * d, d, null, Glass.Depth.WELL)
         pill.setPadding((4 * d).toInt(), (2 * d).toInt(), (4 * d).toInt(), (2 * d).toInt())
-        pill.addView(drawUndo, LinearLayout.LayoutParams((40 * d).toInt(), (40 * d).toInt()))
-        pill.addView(drawRedo, LinearLayout.LayoutParams((40 * d).toInt(), (40 * d).toInt()))
+        pill.addView(drawUndo, LinearLayout.LayoutParams((38 * d).toInt(), (40 * d).toInt()))
+        pill.addView(drawRedo, LinearLayout.LayoutParams((38 * d).toInt(), (40 * d).toInt()))
         tools.addView(pill)
         tools.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+        fun chipLp() = LinearLayout.LayoutParams((42 * d).toInt(), (42 * d).toInt()).apply { leftMargin = (3 * d).toInt() }
         for ((i, p) in Ink.PENS.withIndex()) {
             val chip = PenChip(context, p, null) { choosePen(i) }
             pens.add(chip)
-            tools.addView(chip, LinearLayout.LayoutParams((44 * d).toInt(), (44 * d).toInt()).apply { leftMargin = (4 * d).toInt() })
+            tools.addView(chip, chipLp())
         }
-        val rubber = PenChip(context, null, null) { chooseEraser() }
+        val rubber = PenChip(context, null, null) { chooseTool(CanvasView.Tool.ERASE) }
         pens.add(rubber)
-        tools.addView(rubber, LinearLayout.LayoutParams((44 * d).toInt(), (44 * d).toInt()).apply { leftMargin = (4 * d).toInt() })
+        tools.addView(rubber, chipLp())
         drawRow.addView(tools, Ui.lp(bottom = (10 * d).toInt()))
         val colours = Ui.hbox(context)
         colours.gravity = Gravity.CENTER_VERTICAL
-        for ((i, c) in Ink.COLORS.withIndex()) {
+        val lasso = PenChip(context, null, null, Glyphs.G.LASSO) { chooseTool(CanvasView.Tool.LASSO) }
+        val words = PenChip(context, null, null, Glyphs.G.TEXT) { chooseTool(CanvasView.Tool.WORDS) }
+        pens.add(lasso); pens.add(words)
+        colours.addView(lasso, LinearLayout.LayoutParams((40 * d).toInt(), (40 * d).toInt()))
+        colours.addView(words, LinearLayout.LayoutParams((40 * d).toInt(), (40 * d).toInt()).apply { leftMargin = (3 * d).toInt(); rightMargin = (6 * d).toInt() })
+        for ((i, c) in inks.withIndex()) {
             val chip = PenChip(context, null, c) { chooseInk(i) }
             dots.add(chip)
-            colours.addView(chip, LinearLayout.LayoutParams((36 * d).toInt(), (36 * d).toInt()).apply { rightMargin = (4 * d).toInt() })
+            colours.addView(chip, LinearLayout.LayoutParams(0, (32 * d).toInt(), 1f))
         }
-        colours.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
-        colours.addView(RoundButton(context, Glyphs.G.CHECK, filled = true) { endDraw() }.apply { size = 56 })
+        colours.addView(RoundButton(context, Glyphs.G.CHECK, filled = true) { endDraw() }.apply { size = 52 },
+            LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { leftMargin = (6 * d).toInt() })
         drawRow.addView(colours, Ui.lp())
         drawRow.visibility = View.GONE
         dock.addView(drawRow, Ui.lp())
@@ -632,9 +664,71 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         if (r.top < sv.scrollY + 60 * d || r.bottom > sv.scrollY + sv.height - sv.paddingBottom) sv.smoothScrollTo(0, maxOf(0, minOf(top, maxOf(bottom, 0))))
     }
 
+    /** The dock's tools for what's picked: done, a hint, then what suits it, and hold the bin to take it away. */
+    private fun fillPickRow(thing: Any) {
+        photoRow.removeAllViews()
+        photoRow.addView(RoundButton(context, Glyphs.G.CHECK, filled = true) { editor.unpick() }.apply { size = 52 })
+        val hint = when (thing) {
+            is Drawing -> "Drag to move, corners to size, tap to draw on it"
+            is Caption -> "Drag to move, corners to size, tap to change"
+            else -> "Drag to move, corners to size"
+        }
+        photoRow.addView(Ui.text(context, hint, 12.5f, Fonts.body, Retro.DIM).apply { maxLines = 3 },
+            LinearLayout.LayoutParams(0, Ui.WRAP, 1f).apply { leftMargin = (12 * d).toInt(); rightMargin = (8 * d).toInt() })
+        fun gap() = LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { leftMargin = (6 * d).toInt() }
+        fun add(v: View) = photoRow.addView(v, gap())
+        when (thing) {
+            is Pic -> {
+                add(RoundButton(context, Glyphs.G.CROP) { (picked?.selected as? Pic)?.let { p -> note.attachment(p.id)?.let { openPhoto(it) } } }.apply { size = 48 })
+                add(RoundButton(context, Glyphs.G.WIDTH) { picked?.fitWidth() }.apply { size = 48 })
+                add(RoundButton(context, Glyphs.G.LAYERS) { picked?.toFront() }.apply { size = 48 })
+            }
+            is Drawing -> {
+                add(RoundButton(context, Glyphs.G.PEN) { val c = picked; if (c != null) draw(c, thing) }.apply { size = 48 })
+                add(RoundButton(context, Glyphs.G.LAYERS) { picked?.toFront() }.apply { size = 48 })
+            }
+            is Caption -> {
+                add(RoundButton(context, Glyphs.G.EDIT) { val c = picked; if (c != null) editCaption(c, thing, thing.x, thing.y) }.apply { size = 48 })
+            }
+        }
+        val what = when (thing) { is Drawing -> "this drawing"; is Caption -> "these words"; else -> "this photo" }
+        add(HoldRound(context, Glyphs.G.TRASH, Retro.BRICK, 500L, { host.note("Hold to take $what away") }) { removePicked() }.apply { size = 48 })
+    }
+
     private fun removePicked() {
         val c = picked ?: return
-        val p = c.selected ?: return
+        when (val t = c.selected) {
+            is Pic -> removePic(c, t)
+            is Drawing -> {
+                val at = c.block.drawings.indexOf(t)
+                commit()
+                c.block.drawings.remove(t)
+                editor.unpick()
+                c.requestLayout()
+                canvasChanged()
+                host.undo.show("Drawing taken away") {
+                    c.block.drawings.add(at.coerceIn(0, c.block.drawings.size), t)
+                    c.requestLayout(); c.invalidate()
+                    canvasChanged()
+                }
+            }
+            is Caption -> {
+                val at = c.block.captions.indexOf(t)
+                commit()
+                c.block.captions.remove(t)
+                editor.unpick()
+                c.requestLayout()
+                canvasChanged()
+                host.undo.show("Words taken off") {
+                    c.block.captions.add(at.coerceIn(0, c.block.captions.size), t)
+                    c.requestLayout(); c.invalidate()
+                    canvasChanged()
+                }
+            }
+        }
+    }
+
+    private fun removePic(c: CanvasView, p: Pic) {
         val a = note.attachment(p.id) ?: return
         val at = c.block.pics.indexOf(p)
         val fileAt = note.attachments.indexOf(a)
@@ -666,13 +760,17 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
 
     // ---- Drawing ----
 
-    /** Draws on the canvas whose photo is picked, or the one by the cursor (a new one if there's none). */
-    private fun draw() {
+    /**
+     * Draws on [on] (a picked drawing, carried on), or on the canvas whose photo is picked, or the one by
+     * the cursor (a new one if there's none): strokes join a drawing they start on, or begin a new one.
+     */
+    private fun draw(canvas: CanvasView? = null, on: Drawing? = null) {
         host.hideKeyboard()
-        // Drawing again carries on in the drawing that's there (next to the cursor, or the last one).
-        val c = picked ?: (editor.viewOf(editor.canvasHere(reuse = true)) as? CanvasView) ?: return
+        val c = canvas ?: picked ?: (editor.viewOf(editor.canvasHere(reuse = true)) as? CanvasView) ?: return
         editor.unpick()
         drawingOn = c
+        if (tool == CanvasView.Tool.LASSO || tool == CanvasView.Tool.WORDS) tool = CanvasView.Tool.PEN
+        c.target = on
         c.drawing = true
         pensTo(c)
         showRow(drawRow)
@@ -692,18 +790,36 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
 
     private fun pensTo(c: CanvasView) {
         c.pen = Ink.PENS[penAt]
-        c.color = Ink.COLORS[inkAt]
-        c.erasing = erasing
+        c.color = inks[inkAt.coerceIn(0, inks.size - 1)]
+        c.tool = tool
         syncPens()
     }
 
-    private fun choosePen(i: Int) { penAt = i; erasing = false; drawingOn?.let { pensTo(it) } }
-    private fun chooseEraser() { erasing = !erasing; drawingOn?.let { pensTo(it) } }
-    private fun chooseInk(i: Int) { inkAt = i; erasing = false; drawingOn?.let { pensTo(it) } }
+    private fun choosePen(i: Int) { penAt = i; tool = CanvasView.Tool.PEN; drawingOn?.let { pensTo(it) } }
+    /** The eraser, the lasso or words; tapping the one in use goes back to the pen. */
+    private fun chooseTool(t: CanvasView.Tool) {
+        tool = if (tool == t) CanvasView.Tool.PEN else t
+        drawingOn?.let { pensTo(it) }
+        when (tool) {
+            CanvasView.Tool.LASSO -> host.note("Draw a loop round part of a drawing to lift it out")
+            CanvasView.Tool.WORDS -> host.note("Tap where the words should go")
+            else -> {}
+        }
+    }
+    private fun chooseInk(i: Int) { inkAt = i; if (tool == CanvasView.Tool.ERASE || tool == CanvasView.Tool.LASSO) tool = CanvasView.Tool.PEN; drawingOn?.let { pensTo(it) } }
 
     private fun syncPens() {
-        for ((i, p) in pens.withIndex()) { p.on = if (i < Ink.PENS.size) !erasing && i == penAt else erasing; p.ink = Ink.COLORS[inkAt] }
-        for ((i, p) in dots.withIndex()) p.on = i == inkAt && !erasing
+        val pen = tool == CanvasView.Tool.PEN
+        for ((i, p) in pens.withIndex()) {
+            p.on = when (i) {
+                in Ink.PENS.indices -> pen && i == penAt
+                Ink.PENS.size -> tool == CanvasView.Tool.ERASE
+                Ink.PENS.size + 1 -> tool == CanvasView.Tool.LASSO
+                else -> tool == CanvasView.Tool.WORDS
+            }
+            p.ink = inks[inkAt.coerceIn(0, inks.size - 1)]
+        }
+        for ((i, p) in dots.withIndex()) p.on = i == inkAt && tool != CanvasView.Tool.ERASE && tool != CanvasView.Tool.LASSO
     }
 
     // ---- Voice notes ----
@@ -1170,6 +1286,11 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     fun demoPick() {
         val b = note.blocks.firstOrNull { it.kind == Block.CANVAS && it.pics.isNotEmpty() } ?: return
         (editor.viewOf(b) as? CanvasView)?.select(b.pics.last())
+    }
+    /** For screenshots: the first drawing picked, framed, its tools in the dock. */
+    fun demoPickDrawing() {
+        val b = note.blocks.firstOrNull { it.kind == Block.CANVAS && it.inked } ?: return
+        (editor.viewOf(b) as? CanvasView)?.select(b.drawings.first { it.strokes.isNotEmpty() })
     }
     /** For screenshots: drawing, with a few strokes already down. */
     fun demoDraw() {

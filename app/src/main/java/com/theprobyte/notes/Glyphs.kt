@@ -22,7 +22,7 @@ object Glyphs {
     enum class G { BACK, PLUS, MINUS, GEAR, SEARCH, USER, KEY, CODE, GLOBE, EDIT, STAR, STAR_FILLED, TRASH, CARD, NOTE,
         DICE, QR, FOLDER, MORE, FINGER, EYE, LOCK, CHECK, CLOSE, COPY, ID, RESTORE,
         CHECKLIST, IMAGE, MIC, BELL, PALETTE, PIN, PIN_FILLED, ARCHIVE, UNARCHIVE, LABEL, SHARE, PLAY, PAUSE, STOP, GRID, ROWS,
-        TEXT, CAMERA, DOWNLOAD, CLOCK, ROTATE, CROP, UNDO, REDO, PEN, ERASER, LAYERS, WIDTH, BRUSH }
+        TEXT, CAMERA, DOWNLOAD, CLOCK, ROTATE, CROP, UNDO, REDO, PEN, ERASER, LAYERS, WIDTH, BRUSH, LASSO, LOCK_OPEN, FIND, HISTORY, QUOTE, HEADING, RULE, UNTICK }
 
     private val path = Path()
     private val r = RectF()
@@ -185,6 +185,62 @@ object Glyphs {
                 path.moveTo(x(10f), y(13f)); path.lineTo(x(11f), y(18f)); path.lineTo(x(13f), y(18f)); path.lineTo(x(14f), y(13f))
                 c.drawPath(path, p)
                 c.restore()
+            }
+            G.LASSO -> {
+                // A loose loop, dashed, with its tail.
+                val was = p.pathEffect
+                p.pathEffect = android.graphics.DashPathEffect(floatArrayOf(2.6f * s, 2.2f * s), 0f)
+                path.reset()
+                path.addOval(r.apply { set(x(4f), y(4.5f), x(20f), y(15.5f)) }, Path.Direction.CW)
+                c.drawPath(path, p)
+                p.pathEffect = was
+                path.reset()
+                path.moveTo(x(8f), y(14.5f)); path.quadTo(x(6f), y(18f), x(9f), y(20f))
+                c.drawPath(path, p)
+            }
+            G.FIND -> {
+                // A magnifier over lines of text.
+                line(4f, 6f, 13f, 6f); line(4f, 10f, 9f, 10f); line(4f, 14f, 8f, 14f)
+                c.drawCircle(x(15f), y(14f), 4f * s, p)
+                line(18f, 17f, 20.5f, 19.5f)
+            }
+            G.HISTORY -> {
+                // A clock face with an arrow turning back round it.
+                path.reset()
+                path.addArc(r.apply { set(x(4f), y(4f), x(20f), y(20f)) }, 200f, 290f)
+                c.drawPath(path, p)
+                line(4.6f, 8.5f, 4.2f, 4.6f); line(4.6f, 8.5f, 8.4f, 8.2f)
+                line(12f, 8f, 12f, 12.5f); line(12f, 12.5f, 15f, 14.5f)
+            }
+            G.QUOTE -> {
+                // A bar down the side and two lines of words.
+                line(5f, 5f, 5f, 19f)
+                line(9.5f, 8f, 19f, 8f); line(9.5f, 12f, 17f, 12f); line(9.5f, 16f, 15f, 16f)
+            }
+            G.HEADING -> {
+                // A big H.
+                line(6f, 5f, 6f, 19f); line(18f, 5f, 18f, 19f); line(6f, 12f, 18f, 12f)
+            }
+            G.RULE -> {
+                // A line across, with room above and below.
+                line(4f, 12f, 20f, 12f)
+                line(8f, 7f, 16f, 7f); line(8f, 17f, 16f, 17f)
+            }
+            G.UNTICK -> {
+                // A ticked box turning back to an empty one.
+                rect(4f, 4f, 15f, 15f, 3f)
+                line(6.8f, 9.6f, 8.9f, 11.7f); line(8.9f, 11.7f, 12.5f, 7.4f)
+                path.reset()
+                path.moveTo(x(19f), y(9f)); path.quadTo(x(20.5f), y(19f), x(10f), y(19.5f))
+                c.drawPath(path, p)
+                line(10f, 19.5f, 12.5f, 17.5f); line(10f, 19.5f, 12.5f, 21.5f)
+            }
+            G.LOCK_OPEN -> {
+                rect(5f, 11f, 19f, 20f, 2.5f)
+                path.reset()
+                path.moveTo(x(8f), y(11f)); path.lineTo(x(8f), y(8f))
+                path.arcTo(r.apply { set(x(8f), y(4f), x(16f), y(12f)) }, 180f, 160f)
+                c.drawPath(path, p)
             }
             G.ERASER -> {
                 path.reset()

@@ -25,7 +25,25 @@ object Ink {
     /** The colours to draw in: the ink of the page, then Bloom's. */
     val COLORS: IntArray get() = intArrayOf(Retro.INK, Retro.MUSTARD, Retro.ORANGE, Retro.BRICK, Retro.TEAL, 0xFF5FA8D3.toInt(), 0xFFC98BB0.toInt())
 
+    /** The colours offered while drawing: the page's ink, then your wallpaper's (if you picked one in Settings), then Bloom's, 7 in all. */
+    fun colors(ctx: android.content.Context): IntArray {
+        val out = ArrayList<Int>()
+        out.add(Retro.INK)
+        WallPalette.read(ctx)?.let { wall -> for (c in wall) if (out.size < 5 && out.none { near(it, c) }) out.add(c or 0xFF000000.toInt()) }
+        for (c in COLORS) if (out.size < 7 && out.none { near(it, c) }) out.add(c)
+        return out.toIntArray()
+    }
+
+    private fun near(a: Int, b: Int): Boolean {
+        val dr = android.graphics.Color.red(a) - android.graphics.Color.red(b)
+        val dg = android.graphics.Color.green(a) - android.graphics.Color.green(b)
+        val db = android.graphics.Color.blue(a) - android.graphics.Color.blue(b)
+        return dr * dr + dg * dg + db * db < 40 * 40
+    }
+
     private val paths = java.util.WeakHashMap<Stroke, Path>()
+    private val pieces = java.util.WeakHashMap<Stroke, Array<Path>>()
+    private val piece = Path()
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeJoin = Paint.Join.ROUND }
 
     /** A stroke's line, at the size of a canvas 1 wide (made once per stroke). */
@@ -50,12 +68,80 @@ object Ink {
 
     fun paint(k: Stroke): Paint = style(k.color, k.width, k.pen)
 
+    /** One stroke: even ones as a single line; a pen's as short pieces, each as thick as the finger's speed made it there. */
+    fun drawStroke(c: Canvas, k: Stroke) {
+        val ws = k.ws
+        if (ws == null || ws.size * 2 != k.pts.size || k.pts.size < 6) { c.drawPath(path(k), paint(k)); return }
+        val ps = pieces.getOrPut(k) { Array(ws.size) { i -> piecePath(k.pts, k.pts.size, i, Path()) } }
+        val pt = paint(k)
+        for (i in ps.indices) { pt.strokeWidth = k.width * ws[i]; c.drawPath(ps[i], pt) }
+    }
+
+    /**
+     * The [i]th piece of the smoothed line through the first [n] numbers of [pts]: from the middle before
+     * point i to the middle after it, curving through the point (the ends run straight to the end points).
+     */
+    fun piecePath(pts: FloatArray, n: Int, i: Int, into: Path): Path {
+        into.reset()
+        val m = n / 2
+        fun mx(j: Int) = (pts[2 * j] + pts[2 * j + 2]) / 2f
+        fun my(j: Int) = (pts[2 * j + 1] + pts[2 * j + 3]) / 2f
+        when (i) {
+            0 -> { into.moveTo(pts[0], pts[1]); into.lineTo(mx(0), my(0)) }
+            m - 1 -> { into.moveTo(mx(m - 2), my(m - 2)); into.lineTo(pts[2 * m - 2], pts[2 * m - 1]) }
+            else -> { into.moveTo(mx(i - 1), my(i - 1)); into.quadTo(pts[2 * i], pts[2 * i + 1], mx(i), my(i)) }
+        }
+        return into
+    }
+
+    /** A stroke still being drawn (points in pixels, [ws] per point): drawn the same way it will be kept. */
+    fun drawLive(c: Canvas, pts: FloatArray, ws: FloatArray?, n: Int, color: Int, width: Float, pen: Int, live: Path) {
+        val pt = style(color, width, pen)
+        if (ws == null || n < 6) { c.drawPath(live, pt); return }
+        for (i in 0 until n / 2) { pt.strokeWidth = width * ws[i]; c.drawPath(piecePath(pts, n, i, piece), pt) }
+    }
+
+    // ---- Words on a canvas ----
+
+    private val words = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG)
+
+    /** The paint a caption is drawn with, at [w] pixels to the canvas's width. */
+    fun captionPaint(k: Caption, w: Float): android.text.TextPaint {
+        words.typeface = Fonts.bodyMedium
+        words.textSize = k.size * w
+        words.color = if (k.color == 0) Retro.INK else k.color
+        return words
+    }
+
+    /** How wide a caption is, as a part of the canvas's width. */
+    fun captionWidth(k: Caption): Float {
+        val p = captionPaint(k, 1000f)
+        var most = 0f
+        for (line in k.text.split('\n')) most = maxOf(most, p.measureText(line))
+        return (most / 1000f).coerceAtLeast(k.size)
+    }
+
+    /** Every caption on [b] where it sits (all but [skip]). */
+    fun drawCaptions(c: Canvas, b: Block, w: Float, skip: Caption? = null) {
+        for (k in b.captions) {
+            if (k === skip || k.text.isBlank()) continue
+            val p = captionPaint(k, w)
+            var y = k.y * w + k.size * w
+            for (line in k.text.split('\n')) { c.drawText(line, k.x * w, y, p); y += k.size * w * 1.35f }
+        }
+    }
+
     fun style(color: Int, width: Float, pen: Int): Paint {
         p.strokeWidth = width
         p.strokeCap = if (pen == Stroke.HIGHLIGHT) Paint.Cap.SQUARE else Paint.Cap.ROUND
-        p.color = if (pen == Stroke.HIGHLIGHT) Retro.withAlpha(color, 0.36f) else if (pen == Stroke.MARKER) Retro.withAlpha(color, 0.92f) else color
+        p.color = if (over != 0) over else if (pen == Stroke.HIGHLIGHT) Retro.withAlpha(color, 0.36f) else if (pen == Stroke.MARKER) Retro.withAlpha(color, 0.92f) else color
         return p
     }
+
+    private var over = 0
+
+    /** Draws everything in [color] instead of its own until set back (a picked drawing's shadow); 0 is off. Gives the old one. */
+    fun shadowOn(color: Int): Int { val was = over; over = color; return was }
 
     /** Every drawing on [b], on a canvas [w] wide whose top left is where [c] is now (all but [skip]). */
     fun draw(c: Canvas, b: Block, w: Float, skip: Drawing? = null) {
@@ -70,7 +156,7 @@ object Ink {
         c.scale(k.s * w, k.s * w)
         for (pass in 0..1) for (st in k.strokes) {
             if ((st.pen == Stroke.HIGHLIGHT) != (pass == 0)) continue
-            c.drawPath(path(st), paint(st))
+            drawStroke(c, st)
         }
         c.restore()
     }
@@ -132,15 +218,17 @@ class CanvasArt(private val ctx: android.content.Context, private val ready: () 
             c.restore()
         }
         Ink.draw(c, b, w)
+        Ink.drawCaptions(c, b, w)
     }
 }
 
 /**
  * One of the drawing tools in the dock: a pen (a stroke of its own width, in the colour you're using),
- * the eraser (neither [pen] nor [colour]), or a colour (a dot). Ringed while it's the one in use.
+ * the eraser, the lasso or words (neither [pen] nor [colour]: its [tool] glyph, the eraser by default), or a colour (a dot). Ringed while it's the one in use.
  */
 @android.annotation.SuppressLint("ViewConstructor")
-class PenChip(ctx: android.content.Context, private val pen: Ink.Pen?, private val colour: Int?, onTap: () -> Unit) : android.view.View(ctx), Lit {
+class PenChip(ctx: android.content.Context, private val pen: Ink.Pen?, private val colour: Int?, private val tool: Glyphs.G? = null,
+              onTap: () -> Unit) : android.view.View(ctx), Lit {
     private val d = resources.displayMetrics.density
     private val lens = Lens(d)
     override val touch get() = lens.touch
@@ -174,7 +262,7 @@ class PenChip(ctx: android.content.Context, private val pen: Ink.Pen?, private v
         if (pen == null) {
             glyph.color = Retro.INK
             glyph.strokeWidth = 1.8f * d
-            Glyphs.draw(c, Glyphs.G.ERASER, cx, cy, 20 * d, glyph)
+            Glyphs.draw(c, tool ?: Glyphs.G.ERASER, cx, cy, 20 * d, glyph)
             return
         }
         // A little wave drawn with it.

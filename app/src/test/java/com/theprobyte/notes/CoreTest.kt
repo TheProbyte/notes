@@ -234,4 +234,31 @@ class CoreTest {
         assertEquals("hello there", back.voices[0].transcript)
         assertEquals(900L, back.voices[0].words[1])
     }
+
+    @Test fun heldStrokesTidyIntoShapes() {
+        // Nearly straight: a line from end to end.
+        val line = floatArrayOf(0f, 0f, 10f, 0.4f, 20f, -0.3f, 30f, 0.2f, 40f, 0f)
+        assertEquals(Shapes.LINE, Shapes.tidy(line, line.size)!!.first)
+        // Round and closed: an oval.
+        val round = Shapes.oval(50f, 50f, 30f, 20f, 40)
+        assertEquals(Shapes.OVAL, Shapes.tidy(round, round.size)!!.first)
+        // Four sides and closed: a box.
+        val sq = ArrayList<Float>()
+        for (i in 0..10) { sq.add(i * 4f); sq.add(0f) }
+        for (i in 1..10) { sq.add(40f); sq.add(i * 4f) }
+        for (i in 9 downTo 0) { sq.add(i * 4f); sq.add(40f) }
+        for (i in 9 downTo 1) { sq.add(0f); sq.add(i * 4f) }
+        val box = sq.toFloatArray()
+        assertEquals(Shapes.BOX, Shapes.tidy(box, box.size)!!.first)
+        // A scribble stays a scribble.
+        val zig = floatArrayOf(0f, 0f, 10f, 10f, 20f, 0f, 30f, 10f, 40f, 0f, 50f, 10f)
+        assertEquals(null, Shapes.tidy(zig, zig.size))
+    }
+
+    @Test fun fastStrokesAreThinner() {
+        val pts = floatArrayOf(0f, 0f, 2f, 0f, 4f, 0f, 6f, 0f, 46f, 0f, 86f, 0f, 126f, 0f, 166f, 0f, 168f, 0f, 170f, 0f)
+        val times = LongArray(10) { it * 16L }
+        val w = Shapes.widths(pts, times, pts.size, 1f)
+        assertTrue(w[6] < w[3])
+    }
 }

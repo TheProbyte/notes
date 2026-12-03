@@ -82,6 +82,7 @@ object DebugHooks {
             "mixed" -> open(a, "Weekend away")
             "pick" -> open(a, "Coast walk") { it.demoPick() }
             "draw" -> open(a, "Weekend away") { it.demoDraw() }
+            "pick_drawing" -> open(a, "Weekend away") { it.demoPickDrawing() }
             "ring_note" -> open(a, "Sunday plan") { it.demoRing() }
             "crop" -> open(a, "Coast walk") { n -> val i = ImageScreen(a, n.note, n.note.images.first(), false); a.push(i); i.postDelayed({ i.demoEdit() }, 900) }
             "pill" -> { val b = board(a); b.postDelayed({ a.undo.show("Archived") {} }, 700) }
@@ -140,6 +141,8 @@ object DebugHooks {
                     drawings.add(Drawing(strokes = mutableListOf(
                         Stroke(0xFF5FA8D3.toInt(), Ink.PENS[2].width, Stroke.MARKER, pts),
                         Stroke(Retro.INK, Ink.PENS[1].width, Stroke.PEN, floatArrayOf(0.7f, 0.1f, 0.75f, 0.05f, 0.82f, 0.08f, 0.86f, 0.16f, 0.8f, 0.24f, 0.72f, 0.2f, 0.7f, 0.1f)))))
+                    drawings.add(Drawing(x = 0.08f, y = 0.27f, strokes = mutableListOf(Stroke(Retro.MUSTARD, Ink.PENS[1].width, Stroke.PEN, Shapes.oval(0.1f, 0.05f, 0.09f, 0.04f)))))
+                    captions.add(Caption(x = 0.25f, y = 0.29f, color = Retro.MUSTARD, text = "The cabin"))
                 },
             )
         }, 10 * h)
