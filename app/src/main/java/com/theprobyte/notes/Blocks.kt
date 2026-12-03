@@ -55,6 +55,10 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         orientation = VERTICAL
         // A picked photo's frame and corners reach a little past its canvas.
         clipChildren = false
+        // A note ending in a list (or a divider, or a heading) opens with a line under it to carry on writing in.
+        if (!readOnly) note.blocks.lastOrNull()?.let { e ->
+            if (e.kind == Block.LIST || e.kind == Block.RULE || (e.kind == Block.TEXT && e.style != Block.PLAIN)) note.blocks.add(Block.text())
+        }
         build()
     }
 
