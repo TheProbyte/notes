@@ -125,7 +125,7 @@ object Reminders {
         if (n.locked) {
             // Nothing of what's in it: not the title, not a word.
             b.setContentTitle("A locked note")
-        } else if (n.hasList) {
+        } else if (n.allItems.any { it.text.isNotBlank() }) {
             val todo = n.allItems.filter { !it.checked && it.text.isNotBlank() }
             val words = n.blocks.filter { it.kind == Block.TEXT }.joinToString("\n") { it.text.trim() }.trim()
             val title = n.title.ifBlank { words.lineSequence().firstOrNull()?.take(60) ?: "Reminder" }
