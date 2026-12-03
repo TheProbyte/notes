@@ -61,6 +61,7 @@ object Store {
                 }
             } catch (e: Exception) {
             }
+            sweepHistory(d, System.currentTimeMillis())
             main.post {
                 notes.clear()
                 for (n in read) notes[n.id] = n
@@ -101,6 +102,7 @@ object Store {
         val id = n.id
         val edited = n.edited
         writer.execute {
+            if (touch) db?.let { keepVersion(it, id, json, edited) }
             try {
                 db?.writableDatabase?.insertWithOnConflict("notes", null, ContentValues().apply {
                     put("id", id); put("json", json); put("edited", edited)
@@ -126,7 +128,10 @@ object Store {
         val id = n.id
         writer.execute {
             try { db?.writableDatabase?.delete("notes", "id = ?", arrayOf(id)) } catch (e: Exception) { }
-            for (f in files) File(dir, f).delete()
+            db?.let { forgetHistory(it, id) }
+            // A photo an earlier version of another note still shows stays, for as long as that version does.
+            val kept = db?.let { historyFiles(it) }
+            if (kept != null) for (f in files) if (f !in kept) File(dir, f).delete()
         }
         Widget.refresh(ctx)
         changed()
@@ -142,6 +147,8 @@ object Store {
         val dir = media(ctx)
         val cut = System.currentTimeMillis() - 24 * 3600 * 1000L
         writer.execute {
+            // Files an earlier version uses are kept too, so bringing that version back brings its photos.
+            used.addAll(db?.let { historyFiles(it) } ?: return@execute)
             for (f in dir.listFiles() ?: emptyArray()) if (f.isFile && f.name !in used && f.lastModified() < cut) f.delete()
         }
     }
@@ -209,6 +216,117 @@ object Store {
         }
     }
 
+    // ---- History: each note's earlier versions, 7 days of them (the rules are in History) ----
+
+    private var lastHistorySweep = 0L
+
+    /** A note was opened to write in: the version it has now is closed off, so this visit's edits start a new one. */
+    fun opened(n: Note) {
+        if (n.inTrash || n.isEmpty || !loaded) return
+        val id = n.id
+        val json = n.toJson().toString()
+        val edited = n.edited
+        writer.execute {
+            val d = db ?: return@execute
+            try {
+                val o = org.json.JSONObject(json)
+                val key = History.key(o)
+                val newest = newestVersion(d, id)
+                when (History.onOpen(newest, key)) {
+                    History.Step.ADD -> addVersion(d, id, edited, System.currentTimeMillis(), true, key, json, o)
+                    History.Step.SEAL -> d.writableDatabase.execSQL("UPDATE history SET sealed = 1 WHERE row = ?", arrayOf<Any>(newest!!.row))
+                    else -> {}
+                }
+            } catch (e: Exception) { }
+        }
+    }
+
+    /** [n]'s earlier versions, oldest first, handed to [done] on the main thread (after every change asked for so far is written). */
+    fun history(n: Note, done: (List<Version>) -> Unit) {
+        val id = n.id
+        writer.execute {
+            val out = ArrayList<Version>()
+            try {
+                db?.readableDatabase?.rawQuery("SELECT row, note, at, born, sealed, key, json FROM history WHERE note = ? ORDER BY row", arrayOf(id))?.use { c ->
+                    while (c.moveToNext()) out.add(Version(c.getLong(0), c.getString(1), c.getLong(2), c.getLong(3), c.getInt(4) != 0, c.getString(5), c.getString(6)))
+                }
+            } catch (e: Exception) { }
+            main.post { done(out) }
+        }
+    }
+
+    /** Keeps [n] as it is now as one of its earlier versions, from [at] (the demo notes' history). */
+    fun rememberVersion(n: Note, at: Long) {
+        val id = n.id
+        val json = n.toJson().toString()
+        writer.execute {
+            val d = db ?: return@execute
+            try {
+                val o = org.json.JSONObject(json)
+                addVersion(d, id, at, at, true, History.key(o), json, o)
+            } catch (e: Exception) { }
+        }
+    }
+
+    /** On the writer: [json] was just kept for note [id]; it joins the newest version, or starts the next one. */
+    private fun keepVersion(d: Db, id: String, json: String, edited: Long) {
+        try {
+            val now = System.currentTimeMillis()
+            var newest = newestVersion(d, id)
+            if (newest == null) {
+                // No history yet (a note last written more than a week ago, say): how it was before this edit comes first.
+                d.readableDatabase.rawQuery("SELECT json, edited FROM notes WHERE id = ?", arrayOf(id)).use { c ->
+                    if (c.moveToFirst()) {
+                        val was = org.json.JSONObject(c.getString(0))
+                        addVersion(d, id, c.getLong(1), now, true, History.key(was), c.getString(0), was)
+                        newest = newestVersion(d, id)
+                    }
+                }
+            }
+            val o = org.json.JSONObject(json)
+            val key = History.key(o)
+            when (History.onSave(newest, key, now)) {
+                History.Step.ADD -> addVersion(d, id, edited, now, false, key, json, o)
+                History.Step.REPLACE -> d.writableDatabase.update("history", ContentValues().apply {
+                    put("at", edited); put("key", key); put("json", json); put("files", History.files(o).joinToString("/"))
+                }, "row = ?", arrayOf(newest!!.row.toString()))
+                else -> {}
+            }
+            if (now - lastHistorySweep > 6 * 3600_000L) sweepHistory(d, now)
+        } catch (e: Exception) { }
+    }
+
+    private fun newestVersion(d: Db, id: String): Version? =
+        d.readableDatabase.rawQuery("SELECT row, at, born, sealed, key FROM history WHERE note = ? ORDER BY row DESC LIMIT 1", arrayOf(id)).use { c ->
+            if (c.moveToFirst()) Version(c.getLong(0), id, c.getLong(1), c.getLong(2), c.getInt(3) != 0, c.getString(4), "") else null
+        }
+
+    private fun addVersion(d: Db, id: String, at: Long, born: Long, sealed: Boolean, key: String, json: String, o: org.json.JSONObject) {
+        d.writableDatabase.insert("history", null, ContentValues().apply {
+            put("note", id); put("at", at); put("born", born); put("sealed", if (sealed) 1 else 0)
+            put("key", key); put("json", json); put("files", History.files(o).joinToString("/"))
+        })
+    }
+
+    private fun forgetHistory(d: Db, id: String) {
+        try { d.writableDatabase.delete("history", "note = ?", arrayOf(id)) } catch (e: Exception) { }
+    }
+
+    /** Versions started more than 7 days ago go. */
+    private fun sweepHistory(d: Db, now: Long) {
+        lastHistorySweep = now
+        try { d.writableDatabase.delete("history", "born < ?", arrayOf((now - History.KEEP).toString())) } catch (e: Exception) { }
+    }
+
+    /** Every file an earlier version still uses (null if the history couldn't be read: then nothing is swept). */
+    private fun historyFiles(d: Db): Set<String>? = try {
+        val out = HashSet<String>()
+        d.readableDatabase.rawQuery("SELECT files FROM history", null).use { c ->
+            while (c.moveToNext()) for (f in c.getString(0).split('/')) if (f.isNotEmpty()) out.add(f)
+        }
+        out
+    } catch (e: Exception) { null }
+
     /** Waits until everything asked for so far has been written (before a backup reads the files, say). */
     fun drain() {
         val l = CountDownLatch(1)
@@ -221,6 +339,14 @@ object Store {
 
     private class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 1) {
         init { setWriteAheadLoggingEnabled(true) }
+        override fun onOpen(db: SQLiteDatabase) {
+            // Each note's earlier versions (see History): made here, so an older database gets it too.
+            if (!db.isReadOnly) try {
+                db.execSQL("CREATE TABLE IF NOT EXISTS history (row INTEGER PRIMARY KEY AUTOINCREMENT, note TEXT NOT NULL, at INTEGER NOT NULL, " +
+                    "born INTEGER NOT NULL, sealed INTEGER NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, files TEXT NOT NULL)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS history_note ON history (note, row)")
+            } catch (e: Exception) { }
+        }
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL("CREATE TABLE notes (id TEXT PRIMARY KEY, json TEXT NOT NULL, edited INTEGER NOT NULL)")
             db.execSQL("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")

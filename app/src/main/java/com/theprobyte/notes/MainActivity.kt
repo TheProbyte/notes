@@ -422,6 +422,8 @@ open class MainActivity : Activity() {
      * [slide] false: it fades in where it is (something on it is already moving into place).
      */
     fun push(s: Screen, slide: Boolean = true) {
+        // A note opened to write in starts a fresh version in its history.
+        if (s is NoteScreen) Store.opened(s.note)
         val below = stack.lastOrNull()
         if (s.glass && below != null) {
             // Glass: the new screen plays its own way in, and the one below stays in view behind it.
