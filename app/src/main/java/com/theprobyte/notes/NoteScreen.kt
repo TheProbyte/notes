@@ -1756,10 +1756,19 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         if (Voice.recording) stopRecording(keep = true)
         Voice.stopPlaying()
         saveNow()
-        // Opened and left empty: nothing was kept, so nothing is left behind.
         if (kept && note.isEmpty && !trash) {
-            Store.deleteForever(context, note)
-            host.note("Empty note discarded")
+            if (isNew) {
+                // Made just now and left empty: nothing was ever in it, so nothing is left behind.
+                Store.deleteForever(context, note)
+                host.note("Empty note discarded")
+            } else {
+                // A note that had words before, emptied: never gone for good. It goes to the trash, history and all.
+                note.trashed = System.currentTimeMillis()
+                Reminders.cancel(context, note)
+                Store.put(context, note, touch = false)
+                val n = note
+                host.undo.show("Emptied note moved to the trash") { n.trashed = 0; Store.put(context, n, touch = false); Reminders.schedule(context, n) }
+            }
         }
     }
 
