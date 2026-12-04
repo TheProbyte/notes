@@ -1,7 +1,7 @@
 package com.theprobyte.notes
 
 /**
- * A title for a note that has none, made on the phone from its own words (Settings › Look › Made-up
+ * A title for a note that has none, made on the phone from its own words (Settings › Look › Short
  * titles). It's only shown on the card; the note keeps no title until you give it one.
  *
  * From words: the first line's first sentence, without "so", "ok", "need to" and the like in front,

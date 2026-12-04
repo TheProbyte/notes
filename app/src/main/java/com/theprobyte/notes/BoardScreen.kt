@@ -176,7 +176,6 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private val emptyTrash = HoldPill(context, "Hold to empty", Retro.BRICK, 900L, { host.note(it) }) { emptyTrash() }
         .apply { glyph = Glyphs.G.TRASH }
     private val selectRow = Ui.hbox(context)
-    private val selectCount = Ui.text(context, "", 22f, Fonts.display).apply { isSingleLine = true; gravity = Gravity.CENTER }
     // How open search is: 0 is the small circle, 1 the whole field.
     private val searchK = Motion.sheet(0f)
     private var searchRun: Motion.Runner? = null
@@ -253,9 +252,10 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         placesHolder.visibility = View.GONE
 
         // Selecting: what you can do to the chosen notes.
-        selectRow.addView(RoundButton(context, Glyphs.G.CLOSE) { clearSelection() }.apply { size = 48 })
-        // How many are chosen: a number, with the tools on the right.
-        selectRow.addView(selectCount, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+        // As in a note's dock: done on the left, the usual tools in one glass capsule, and the rest in a menu on the right.
+        // (The title says how many are chosen.)
+        selectRow.gravity = Gravity.CENTER_VERTICAL
+        selectRow.addView(RoundButton(context, Glyphs.G.CLOSE) { clearSelection() }.apply { size = 48; contentDescription = "Done selecting" })
         dock.addView(selectRow, Ui.lp())
         selectRow.visibility = View.GONE
         searchWell.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> searchFrame() }
@@ -404,12 +404,14 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
 
     private fun lookName() = when {
         compact -> "Lines"
-        else -> (if (prefs.columns == 1) "1 across" else "2 across") + (if (prefs.cardPreview == Preview.FULL) "" else " · " + Preview.NAMES[prefs.cardPreview].lowercase())
+        prefs.cardPreview == Preview.SHORT -> "Short"
+        prefs.cardPreview == Preview.TITLE -> "Titles"
+        else -> if (prefs.columns == 1) "1 across" else "2 across"
     }
 
     /**
      * How cards look: 2 across, 1 across or single lines (tiles across the top); how much each shows
-     * (all it has room for, a few lines, or only its title); and titles made from the words of notes without one.
+     * (all it has room for, a few lines, or only its title); and short titles from the words of notes without one.
      */
     private fun openLook() {
         val layouts = listOf(Triple("2 across", Glyphs.G.GRID, 2), Triple("1 across", Glyphs.G.ROWS, 1), Triple("Lines", Glyphs.G.TEXT, 0))
@@ -420,9 +422,9 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         val rows = Preview.NAMES.mapIndexed { i, name ->
             MenuPop.Row(if (i == Preview.FULL) "Full previews" else if (i == Preview.SHORT) "Short previews" else name,
                 if (i == Preview.TITLE) Glyphs.G.HEADING else Glyphs.G.TEXT, Retro.MUSTARD, on = i == prefs.cardPreview) { setPreview(i) }
-        } + MenuPop.Row("Made-up titles", Glyphs.G.EDIT, Retro.TEAL, detail = if (prefs.madeTitles) "On" else "Off", on = prefs.madeTitles, gap = true) {
+        } + MenuPop.Row("Short titles", Glyphs.G.EDIT, Retro.TEAL, detail = if (prefs.madeTitles) "On" else "Off", on = prefs.madeTitles, gap = true) {
             prefs.madeTitles = !prefs.madeTitles
-            host.note(if (prefs.madeTitles) "Notes with no title get one from their words" else "Made-up titles off")
+            host.note(if (prefs.madeTitles) "Notes with no title get a short one from their words" else "Short titles off")
             restyle()
         }
         pop(rows, tiles = tiles)
@@ -1214,24 +1216,41 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private fun syncSelection() {
         val on = selected.isNotEmpty()
         if (on) {
-            selectCount.text = "${selected.size}"
             title.text = if (selected.size == 1) "1 selected" else "${selected.size} selected"
             // The tools for what's chosen, made fresh each time (they depend on where you are).
-            while (selectRow.childCount > 2) selectRow.removeViewAt(2)
+            while (selectRow.childCount > 1) selectRow.removeViewAt(1)
             val chosen = selected.mapNotNull { Store.get(it) }
-            fun add(v: View) { selectRow.addView(v, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { leftMargin = (6 * d).toInt() }) }
+            val kit = Ui.hbox(context)
+            kit.background = Glass(22 * d, d, null, Glass.Depth.WELL)
+            kit.setPadding((4 * d).toInt(), (2 * d).toInt(), (4 * d).toInt(), (2 * d).toInt())
+            fun tool(g: Glyphs.G, color: Int, name: String, run: () -> Unit) =
+                kit.addView(GlyphTap(context, g, color) { run() }.apply { contentDescription = name }, LinearLayout.LayoutParams((44 * d).toInt(), (40 * d).toInt()))
+            val more = ArrayList<MenuPop.Row>()
+            more.add(MenuPop.Row("Select all", Glyphs.G.CHECK) { selectAll() })
             if (filter.place == Filter.Place.TRASH) {
-                add(Ui.button(context, "Restore", filled = true, glyph = Glyphs.G.RESTORE) { restoreSelected() })
-                add(HoldRound(context, Glyphs.G.TRASH, Retro.BRICK, 800L, { host.note("Hold to delete these for good") }) { deleteSelected() }.apply { size = 48 })
+                tool(Glyphs.G.RESTORE, Retro.TEAL, "Restore") { restoreSelected() }
+                more.add(MenuPop.Row("Delete for good", Glyphs.G.TRASH, Retro.BRICK, holdMs = 800L) { deleteSelected() })
             } else {
                 val allPinned = chosen.all { it.pinned }
-                add(RoundButton(context, if (allPinned) Glyphs.G.PIN_FILLED else Glyphs.G.PIN) { pinSelected(!allPinned) }.apply { size = 48 })
-                add(RoundButton(context, Glyphs.G.PALETTE) { colourSelected() }.apply { size = 48 })
-                add(RoundButton(context, Glyphs.G.LABEL) { labelSelected() }.apply { size = 48 })
                 val allArchived = chosen.all { it.archived }
-                add(RoundButton(context, if (allArchived) Glyphs.G.UNARCHIVE else Glyphs.G.ARCHIVE) { archiveSelected(!allArchived) }.apply { size = 48 })
-                add(HoldRound(context, Glyphs.G.TRASH, Retro.BRICK, 600L, { host.note("Hold to move to the trash") }) { trashSelected() }.apply { size = 48 })
+                tool(if (allPinned) Glyphs.G.PIN_FILLED else Glyphs.G.PIN, Retro.ORANGE, if (allPinned) "Unpin" else "Pin") { pinSelected(!allPinned) }
+                tool(Glyphs.G.PALETTE, Retro.MUSTARD, "Colour") { colourSelected() }
+                tool(Glyphs.G.LABEL, Retro.TEAL, "Labels") { labelSelected() }
+                tool(if (allArchived) Glyphs.G.UNARCHIVE else Glyphs.G.ARCHIVE, Retro.AVOCADO, if (allArchived) "Unarchive" else "Archive") { archiveSelected(!allArchived) }
+                if (chosen.size == 1 && chosen[0].sealed == null) more.add(MenuPop.Row("Send", Glyphs.G.SHARE) { val n = chosen[0]; clearSelection(); post { Send.choose(host, this, plus, n) } })
+                if (chosen.none { it.locked || it.sealed != null }) more.add(MenuPop.Row(if (chosen.size == 1) "Make a copy" else "Make copies", Glyphs.G.COPY) {
+                    val list = chosen
+                    clearSelection()
+                    for (n in list) copyOf(n)
+                })
+                more.add(MenuPop.Row("Move to the trash", Glyphs.G.TRASH, Retro.BRICK, holdMs = 600L) { trashSelected() })
             }
+            lateinit var menuButton: RoundButton
+            menuButton = RoundButton(context, Glyphs.G.MORE) { pop(more, menuButton) }.apply { size = 48; contentDescription = "More for what's selected" }
+            selectRow.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+            selectRow.addView(kit, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP))
+            selectRow.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+            selectRow.addView(menuButton, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP))
         }
         if (on == (selectRow.visibility == View.VISIBLE)) return
         if (on && searchOpen && filter.query.isEmpty()) closeSearch()
@@ -1246,6 +1265,12 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             showing.alpha = k.coerceIn(0f, 1f)
             showing.translationY = 12 * d * (1f - k)
         }, { selectRun = null })
+    }
+
+    /** Every note showing on the board, chosen. */
+    private fun selectAll() {
+        for ((id, c) in cards) if (c.parent === grid) { selected.add(id); c.chosen = true }
+        syncSelection()
     }
 
     private fun clearSelection() {
