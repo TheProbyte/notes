@@ -31,6 +31,43 @@ object DebugHooks {
 
     private fun note(title: String) = Store.all().first { it.title == title }
 
+    /** Reads the PDF [make] gives as Settings › Import would, keeps it, and opens it. */
+    private fun pdfIn(a: MainActivity, make: () -> File) {
+        board(a)
+        Thread {
+            val r = PdfImport.read(a, listOf(android.net.Uri.fromFile(make())))
+            a.runOnUiThread {
+                Store.putAll(a, r.notes)
+                val n = r.notes.firstOrNull()
+                if (n != null) a.openNote(n.id) else a.note("Read nothing (${r.unreadable} unreadable, ${r.skipped} here already)")
+            }
+        }.start()
+    }
+
+    /** A made-up PDF written by Android's PdfDocument: a bold title, a long paragraph, bullets and a picture. */
+    private fun androidPdf(a: MainActivity): File {
+        val doc = android.graphics.pdf.PdfDocument()
+        val page = doc.startPage(android.graphics.pdf.PdfDocument.PageInfo.Builder(595, 842, 1).create())
+        val c = page.canvas
+        val p = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 14f; color = 0xFF222222.toInt() }
+        val bold = android.text.TextPaint(p).apply { typeface = android.graphics.Typeface.DEFAULT_BOLD; textSize = 22f }
+        c.drawText("Garden jobs", 48f, 80f, bold)
+        val words = "The beds by the fence need weeding before the end of the month, and the tomatoes want tying in as soon as they reach the second cane. Water in the evening when it is dry."
+        val layout = android.text.StaticLayout.Builder.obtain(words, 0, words.length, p, 499).build()
+        c.save(); c.translate(48f, 110f); layout.draw(c); c.restore()
+        var y = 110f + layout.height + 36f
+        for (t in listOf("Weed the beds", "Tie in the tomatoes", "Sharpen the shears")) { c.drawText("\u2022 $t", 48f, y, p); y += 22f }
+        val bmp = Bitmap.createBitmap(240, 160, Bitmap.Config.ARGB_8888)
+        Canvas(bmp).drawPaint(Paint().apply { shader = LinearGradient(0f, 0f, 240f, 160f, 0xFF6FB36F.toInt(), 0xFF2E6B8F.toInt(), Shader.TileMode.CLAMP) })
+        c.drawBitmap(bmp, 48f, y + 10f, null)
+        c.drawText("Last year's beans.", 48f, y + 200f, p)
+        doc.finishPage(page)
+        val f = File(a.cacheDir, "Garden jobs.pdf")
+        f.outputStream().use { doc.writeTo(it) }
+        doc.close()
+        return f
+    }
+
     private fun open(a: MainActivity, title: String, after: (NoteScreen) -> Unit = {}) {
         val b = board(a)
         b.postDelayed({
@@ -171,6 +208,14 @@ object DebugHooks {
             "backup_page" -> { board(a); a.push(SettingsScreen(a)); a.push(SettingsPageScreen(a, SettingsPage.BACKUP)) }
             // Settings › Import: Google Keep, and Markdown or text files.
             "import_page" -> { board(a); a.push(SettingsScreen(a)); a.push(SettingsPageScreen(a, SettingsPage.IMPORT, "markdown")) }
+            "import_pdf" -> { board(a); a.push(SettingsScreen(a)); a.push(SettingsPageScreen(a, SettingsPage.IMPORT, "pdf")) }
+            // A PDF made the way Samsung Notes makes them (a made-up note), and one drawn by Android's own PDF writer.
+            "pdf_samsung" -> pdfIn(a) {
+                val f = File(a.cacheDir, "Weekend_in_the_hills_240823_221716.pdf")
+                a.assets.open(f.name).use { i -> f.outputStream().use { i.copyTo(it) } }
+                f
+            }
+            "pdf_android" -> pdfIn(a) { androidPdf(a) }
             // Settings › Storage: room taken, the biggest notes, clearing old history.
             "storage" -> { board(a); a.push(SettingsScreen(a)); a.push(SettingsPageScreen(a, SettingsPage.STORAGE)) }
             "pill" -> { val b = board(a); b.postDelayed({ a.undo.show("Archived") {} }, 700) }

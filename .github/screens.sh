@@ -37,6 +37,7 @@ for s in board board_one select search plus places ring_places label reminders a
 done
 for s in history export_pdf smoothness; do shot "$s"; done
 for s in page_side page_video crop_straight tap_below photo_add list_first; do shot "$s" 5; done
+for s in pdf_samsung pdf_android import_pdf; do shot "$s" 6; done
 for s in search_lit search_open_note search_pills ring_recent links_place note_link_typing note_link list_smart note_formats note_sizes jump_to; do shot "$s"; done
 for s in backup_stopped backup_page import_page storage send; do shot "$s"; done
 for s in ${EXTRA_SHOTS:-}; do shot "$s"; done
