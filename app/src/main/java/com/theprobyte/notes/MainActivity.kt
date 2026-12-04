@@ -121,8 +121,22 @@ abstract class Screen(val host: MainActivity) : FrameLayout(host) {
     }
     /** How tall this screen's dock is (its [Page]'s), so the undo pill floats above it. */
     open fun dockHeight(): Int {
-        for (i in 0 until childCount) (getChildAt(i) as? Page)?.let { return if (it.dock.isShown) it.dock.height else 0 }
+        for (i in 0 until childCount) (getChildAt(i) as? Page)?.let { return if (it.dock.isShown) it.dock.height - it.barBottom else 0 }
         return 0
+    }
+
+    /**
+     * The system bars (and the keyboard, in [b]). A screen with a [Page] reaches under them, so its colour
+     * and light run to the screen's edges; any other keeps clear of them.
+     */
+    open fun bars(l: Int, t: Int, r: Int, b: Int) {
+        var page: Page? = null
+        for (i in 0 until childCount) (getChildAt(i) as? Page)?.let { page = it }
+        val p = page
+        if (p == null) { setPadding(l, t, r, b); return }
+        if (paddingLeft != 0 || paddingTop != 0 || paddingRight != 0 || paddingBottom != 0) setPadding(0, 0, 0, 0)
+        p.bars(l, t, r, b)
+        for (i in 0 until childCount) (getChildAt(i) as? Sheet)?.bars(b)
     }
 
     /** The screen is on top again, maybe after something changed underneath. */
@@ -231,13 +245,17 @@ open class MainActivity : Activity() {
     }
 
     private var imeMoving = false
+    /** The system bars and keyboard as they are now (bottom: whichever is taller). */
+    val barsNow = android.graphics.Rect()
+
+    private fun fit(s: Screen) = s.bars(barsNow.left, barsNow.top, barsNow.right, barsNow.bottom)
 
     private fun applyInsets(insets: WindowInsets) {
         val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
         val ime = insets.getInsets(WindowInsets.Type.ime())
         val bottom = maxOf(bars.bottom, ime.bottom)
-        if (stage.paddingBottom != bottom || stage.paddingTop != bars.top || stage.paddingLeft != bars.left || stage.paddingRight != bars.right)
-            stage.setPadding(bars.left, bars.top, bars.right, bottom)
+        barsNow.set(bars.left, bars.top, bars.right, bottom)
+        for (i in 0 until stage.childCount) (stage.getChildAt(i) as? Screen)?.let { fit(it) }
         undo.bottomInset = bottom
     }
 
@@ -329,7 +347,7 @@ open class MainActivity : Activity() {
         stage.removeAllViews()
         stack.clear()
         stack.add(s)
-        stage.addView(s, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
+        stage.addView(s, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH)); fit(s)
         s.alpha = 0f
         s.animate().alpha(1f).setDuration(220).setStartDelay(0).withLayer().start()
         s.onShown()
@@ -413,7 +431,7 @@ open class MainActivity : Activity() {
             // Glass: the new screen plays its own way in, and the one below stays in view behind it.
             s.under = below
             stack.add(s)
-            stage.addView(s, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
+            stage.addView(s, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH)); fit(s)
             hideKeyboard()
             s.onShown()
             return
@@ -421,7 +439,7 @@ open class MainActivity : Activity() {
         val way = if (slide) s.way else Way.FADE
         s.cameIn = way
         stack.add(s)
-        stage.addView(s, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
+        stage.addView(s, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH)); fit(s)
         put(s, offstage(way))
         // Quick and firm (the follow spring): in place in about a quarter of a second, with no wobble to wait out.
         glide(s, Motion.follow(), Pose())

@@ -59,6 +59,26 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
         set(v) { if (v != field) { field = v; invalidate(); dock.background?.invalidateSelf() } }
     private fun bg() = if (ground != 0) ground else Retro.BG
 
+    /** How far the dock reaches under the navigation bar (or the keyboard). */
+    var barBottom = 0
+        private set
+
+    /**
+     * The page reaches under the status bar and the navigation bar (its colour and light run right to the
+     * screen's edges); what you read starts below the status bar, and the dock's buttons sit above the bottom.
+     */
+    fun bars(l: Int, t: Int, r: Int, b: Int) {
+        val lp = scroll.layoutParams as LayoutParams
+        if (lp.topMargin != t || lp.leftMargin != l || lp.rightMargin != r) {
+            lp.topMargin = t; lp.leftMargin = l; lp.rightMargin = r
+            scroll.layoutParams = lp
+        }
+        barBottom = b
+        val dp = (14 * d).toInt()
+        if (dock.paddingBottom != (12 * d).toInt() + b || dock.paddingLeft != dp + l || dock.paddingRight != dp + r)
+            dock.setPadding(dp + l, (26 * d).toInt(), dp + r, (12 * d).toInt() + b)
+    }
+
     /** Where the middle of [v] (somewhere in the content) sits in the backdrop's own coordinates. */
     fun centreOf(v: View): Pair<Float, Float> {
         val a = IntArray(2)
@@ -470,6 +490,18 @@ open class Sheet(ctx: Context, private val onClosed: () -> Unit = {}) : FrameLay
         })
         panel.addView(body, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
         addView(panel, LayoutParams(Ui.MATCH, Ui.WRAP, Gravity.BOTTOM))
+    }
+
+    /** Its glass runs down under the navigation bar (or to the keyboard), its words kept above it. */
+    fun bars(bottom: Int) {
+        val want = (20 * d).toInt() + bottom
+        if (panel.paddingBottom != want) panel.setPadding(panel.paddingLeft, panel.paddingTop, panel.paddingRight, want)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        // Over a screen that already keeps clear of the bars, nothing to add.
+        if (((parent as? View)?.paddingBottom ?: 0) == 0) bars((context as? MainActivity)?.barsNow?.bottom ?: 0)
     }
 
     fun open() {
