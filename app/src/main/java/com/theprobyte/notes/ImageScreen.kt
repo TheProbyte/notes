@@ -25,8 +25,15 @@ import android.widget.LinearLayout
  */
 @SuppressLint("ViewConstructor")
 class ImageScreen(host: MainActivity, private val note: Note, private var a: Attachment, private val readOnly: Boolean,
-                  private val spot: ((Attachment) -> RectF?)? = null) : Screen(host) {
+                  private val spot: ((Attachment) -> RectF?)? = null,
+                  /** Opened by Crop on the note: straight to cropping, and back to the note once it's done or let be. */
+                  private val straight: Boolean = false,
+                  /** The note's photos changed after this closed (a crop undone from the pill): it shows them again. */
+                  private val changed: () -> Unit = {}) : Screen(host) {
     private val d = resources.displayMetrics.density
+    // Cropping straight away waits for the photo and for it to finish growing open (declared above init, which loads it).
+    private var cropAsked = straight
+    private var grown = false
     // Where it grows from (declared above init, which reads it).
     private val fromWin: RectF? = spot?.invoke(a)
     private val bg = android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK)
@@ -103,7 +110,7 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
     private fun load() {
         val px = (maxOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels) * 1.5f).toInt()
         full = null
-        Media.thumb(context, a, px) { b -> if (b != null) { full = b; view.set(b) } }?.let { full = it; view.set(it) }
+        Media.thumb(context, a, px) { b -> if (b != null) { full = b; view.set(b); cropSoon() } }?.let { full = it; view.set(it) }
         // Until then, the copy the note's canvas shows (most likely already in memory), so there's something to grow.
         if (full == null) {
             val want = a.file
@@ -158,7 +165,7 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
     override fun onShown() {
         if (opened) return
         opened = true
-        val w = fromWin ?: return
+        val w = fromWin ?: run { grown = true; cropSoon(); return }
         bg.alpha = 0
         dock.alpha = 0f
         whenLaidOut {
@@ -167,8 +174,15 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
             frame(0f, r, fitBox)
             grow.snap(0f)
             grow.to(1f)
-            growing = Motion.run(this, grow, { k -> fitted(fitBox); frame(k, r, fitBox) }, { view.morph(null, 0f); bg.alpha = 255; dock.alpha = 1f })
+            growing = Motion.run(this, grow, { k -> fitted(fitBox); frame(k, r, fitBox) }, { view.morph(null, 0f); bg.alpha = 255; dock.alpha = 1f; grown = true; cropSoon() })
         }
+    }
+
+    /** Asked for cropping straight away: once the photo is here and open, the crop frame. */
+    private fun cropSoon() {
+        if (!cropAsked || !grown || full == null) return
+        cropAsked = false
+        startEdit()
     }
 
     override fun leave(done: () -> Unit) {
@@ -246,6 +260,8 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
     }
 
     private fun endEdit() {
+        // Came only to crop: back to the note.
+        if (straight) { host.pop(); return }
         Motion.show(cropper, false, 0f)
         view.visibility = View.VISIBLE
         editDock.visibility = View.GONE
@@ -262,8 +278,8 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
         val old = a
         Media.edit(context, old, turns, crop) { got ->
             if (got == null) { saving = false; host.note("Couldn't save that photo"); return@edit }
-            endEdit()
             swap(old, got, "Photo cropped")
+            endEdit()
         }
     }
 
@@ -281,7 +297,7 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
             val i = note.attachments.indexOf(got)
             if (i >= 0) { note.attachments[i] = old; repoint(got.id, old.id); Store.put(context, note) }
             a = old
-            load()
+            if (isAttachedToWindow) load() else changed()
         }
     }
 
@@ -391,7 +407,7 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
 
     /** The photo on its canvas becomes [to] (cropped, or back as it was), in the same place and width. */
     private fun repoint(from: String, to: String) {
-        for (b in note.blocks) for (p in b.pics) if (p.id == from) b.pics[b.pics.indexOf(p)] = Pic(to, p.x, p.y, p.w, p.r)
+        for (b in note.canvases) for (p in b.pics) if (p.id == from) b.pics[b.pics.indexOf(p)] = Pic(to, p.x, p.y, p.w, p.r)
     }
 
     /** For screenshots: cropping, the frame pulled in a little and turned once. */
@@ -422,7 +438,7 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
     private fun remove() {
         val at = note.attachments.indexOf(a)
         val gone = a
-        val block = note.blocks.firstOrNull { b -> b.pics.any { it.id == gone.id } }
+        val block = note.canvases.firstOrNull { b -> b.pics.any { it.id == gone.id } }
         val pic = block?.pics?.firstOrNull { it.id == gone.id }
         val picAt = block?.pics?.indexOf(pic) ?: -1
         note.attachments.remove(gone)
