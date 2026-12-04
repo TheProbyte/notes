@@ -57,7 +57,10 @@ class Span(var start: Int, var end: Int, val kind: Int) {
     }
 }
 
-/** How a reminder comes round again. */
+/**
+ * How a reminder comes round again: once, daily, weekly, monthly or yearly; every [Note.repeatEvery] of
+ * those (every 3 days, every 2 weeks), and a weekly one on chosen weekdays ([Note.repeatDays]).
+ */
 object Repeat {
     const val NONE = 0
     const val DAILY = 1
@@ -66,9 +69,26 @@ object Repeat {
     const val YEARLY = 4
     val NAMES = listOf("Once", "Daily", "Weekly", "Monthly", "Yearly")
 
-    /** The first time after [now] that a reminder set for [at], repeating [repeat], comes round; [at] itself if it's still ahead or doesn't repeat. */
-    fun next(at: Long, repeat: Int, now: Long): Long {
+    /** Weekdays as bits, Monday first: Monday is 1, Tuesday 2, Wednesday 4 … Sunday 64. */
+    val DAYS = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+    const val ALL_DAYS = 0x7F
+    const val WORK_DAYS = 0x1F
+
+    /** [c]'s weekday as its bit. */
+    fun bit(c: Calendar): Int = 1 shl ((c.get(Calendar.DAY_OF_WEEK) + 5) % 7)
+
+    /** The weekdays a weekly repeat is on, or 0 for "the day it was set for" (as before weekdays could be chosen). */
+    fun days(repeat: Int, days: Int): Int = if (repeat == WEEKLY) days and ALL_DAYS else 0
+
+    /**
+     * The first time after [now] that a reminder set for [at], repeating [repeat] every [every], comes round;
+     * [at] itself if it's still ahead or doesn't repeat. A weekly one with [days] comes on each of those weekdays
+     * (every [every] weeks, counted from [at]'s week), at [at]'s time of day.
+     */
+    fun next(at: Long, repeat: Int, now: Long, every: Int = 1, days: Int = 0): Long {
         if (repeat == NONE || at > now) return at
+        val step = every.coerceIn(1, 1000)
+        if (days(repeat, days) != 0) return nextOnDays(at, now, step, days and ALL_DAYS)
         val c = Calendar.getInstance()
         c.timeInMillis = at
         val field = when (repeat) {
@@ -82,8 +102,42 @@ object Repeat {
         val first = Calendar.getInstance().apply { timeInMillis = at }
         while (c.timeInMillis <= now && n < 100_000) {
             c.timeInMillis = first.timeInMillis
-            c.add(field, n)
+            c.add(field, n * step)
             n++
+        }
+        return c.timeInMillis
+    }
+
+    /** A weekly reminder set on a day it doesn't fall on (Thursday, for Mon, Wed and Fri) moves on to its first chosen day. */
+    fun align(at: Long, repeat: Int, days: Int): Long {
+        val mask = days(repeat, days)
+        if (mask == 0) return at
+        val first = Calendar.getInstance().apply { timeInMillis = at }
+        for (k in 0..6) {
+            val c = (first.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, k) }
+            if (bit(c) and mask != 0) return c.timeInMillis
+        }
+        return at
+    }
+
+    /** Days since 1970 on the phone's calendar (not counting in hours, so a clock change doesn't shift it). */
+    fun dayNumber(c: Calendar): Long = Math.floorDiv(c.timeInMillis + c.get(Calendar.ZONE_OFFSET) + c.get(Calendar.DST_OFFSET), 86_400_000L)
+
+    private fun nextOnDays(at: Long, now: Long, every: Int, mask: Int): Long {
+        val first = Calendar.getInstance().apply { timeInMillis = at }
+        // The Monday of the first time's week: weeks are counted from there.
+        val monday = dayNumber(first) - (first.get(Calendar.DAY_OF_WEEK) + 5) % 7
+        // Start a little before now rather than walking every day since the first time.
+        var k = maxOf(1L, (now - at) / 86_400_000L - 7L * every - 2)
+        val c = Calendar.getInstance()
+        val end = k + 7L * every + 400
+        while (k < end) {
+            c.timeInMillis = at
+            c.add(Calendar.DAY_OF_YEAR, k.toInt())
+            k++
+            if (c.timeInMillis <= now || bit(c) and mask == 0) continue
+            if (Math.floorDiv(dayNumber(c) - monday, 7L) % every != 0L) continue
+            return c.timeInMillis
         }
         return c.timeInMillis
     }
@@ -347,6 +401,26 @@ class Note(
 ) {
     var blocks: MutableList<Block> = arrayListOf(if (isList) Block.list() else Block.text(body))
 
+    /** Every how many days, weeks, months or years the reminder comes round (1: each one). */
+    var repeatEvery = 1
+    /** A weekly reminder's weekdays ([Repeat.DAYS] as bits); 0 is the day it was set for. */
+    var repeatDays = 0
+    /** A list's ticks are taken off each time its repeating reminder goes off. */
+    var untick = false
+
+    /** The reminder, as it is now, to put back with [putReminder] (the pill's Undo). */
+    fun reminder(): LongArray = longArrayOf(remindAt, repeat.toLong(), repeatEvery.toLong(), repeatDays.toLong(), if (untick) 1L else 0L)
+
+    fun putReminder(r: LongArray) {
+        remindAt = r[0]; repeat = r[1].toInt(); repeatEvery = r[2].toInt(); repeatDays = r[3].toInt(); untick = r[4] != 0L
+    }
+
+    /** No reminder at all (and nothing of how it repeated). */
+    fun clearReminder() = putReminder(longArrayOf(0L, Repeat.NONE.toLong(), 1L, 0L, 0L))
+
+    /** When it comes round next after [now] (or when it's set for, if that's ahead or it doesn't repeat). */
+    fun nextReminder(now: Long): Long = Repeat.next(remindAt, repeat, now, repeatEvery, repeatDays)
+
     /** Goes up each time it's kept, so a card knows to redraw (not saved). */
     var rev = 0
     val inTrash get() = trashed > 0L
@@ -422,7 +496,13 @@ class Note(
         if (trashed > 0) o.put("trashed", trashed)
         o.put("created", created)
         o.put("edited", edited)
-        if (remindAt > 0) { o.put("remind", remindAt); o.put("repeat", repeat) }
+        if (remindAt > 0) {
+            o.put("remind", remindAt); o.put("repeat", repeat)
+            // Only when they say something, so a plain reminder is written just as before.
+            if (repeatEvery > 1) o.put("every", repeatEvery)
+            if (repeatDays != 0) o.put("days", repeatDays)
+            if (untick) o.put("untick", true)
+        }
         if (locked) o.put("locked", true)
         if (order != 0L) o.put("order", order)
         if (attachments.isNotEmpty()) {
@@ -454,6 +534,9 @@ class Note(
             n.edited = o.optLong("edited", n.created)
             n.remindAt = o.optLong("remind")
             n.repeat = o.optInt("repeat")
+            n.repeatEvery = o.optInt("every", 1).coerceIn(1, 1000)
+            n.repeatDays = o.optInt("days") and Repeat.ALL_DAYS
+            n.untick = o.optBoolean("untick")
             n.locked = o.optBoolean("locked")
             n.order = o.optLong("order")
             val sizes = HashMap<String, Int>()

@@ -251,7 +251,8 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         meta.clear()
         countTicks()
         if (items > 0) meta.add(Meta(null, "$ticks of $items", ticks.toFloat() / items))
-        if (n.remindAt > 0) meta.add(Meta(Glyphs.G.BELL, Reminders.describe(n.remindAt, n.repeat).substringBefore(" ·")))
+        // Gone off and not dealt with: in brick, like everything past.
+        if (n.remindAt > 0) meta.add(Meta(Glyphs.G.BELL, Reminders.describe(n).substringBefore(" ·"), tint = if (Reminders.overdue(n)) Reminders.PAST else 0))
         for (l in n.labels.take(2)) meta.add(Meta(null, l, tint = Store.labelTint(l)))
         if (n.labels.size > 2) meta.add(Meta(null, "+${n.labels.size - 2}"))
     }
@@ -362,6 +363,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         ink.strokeWidth = 1.5f * d
         ink.color = Retro.DIM
         for (g in marks.asReversed()) {
+            ink.color = if (g == Glyphs.G.BELL && Reminders.overdue(note)) Reminders.PAST else Retro.DIM
             Glyphs.draw(c, g, right - 8 * d, cy, 15 * d, ink)
             right -= 22 * d
         }
@@ -515,7 +517,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
                     tx += 11 * d
                 }
                 if (g != null) {
-                    ink.color = Retro.DIM
+                    ink.color = if (m.tint != 0) m.tint else Retro.DIM
                     ink.strokeWidth = 1.5f * d
                     Glyphs.draw(c, g, tx + 6 * d, rf.centerY(), 13 * d, ink)
                     tx += 18 * d
@@ -523,7 +525,10 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
                     ring(c, tx + 6 * d, rf.centerY(), 5.5f * d, m.ring)
                     tx += 18 * d
                 }
+                // A tinted chip with a drawing (an overdue reminder) says it in its colour too.
+                if (g != null && m.tint != 0) metaPaint.color = m.tint
                 c.drawText(s, tx, rf.centerY() + 4.3f * d, metaPaint)
+                metaPaint.color = Retro.DIM
                 x += w + 6 * d
             }
         }

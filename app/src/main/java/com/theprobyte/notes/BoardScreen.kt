@@ -601,7 +601,9 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             ThumbRing.Action("Photo", Glyphs.G.IMAGE, Retro.ORANGE) { newNote("photo") },
             ThumbRing.Action("Drawing", Glyphs.G.BRUSH, 0xFFC98BB0.toInt()) { newNote("draw") },
             ThumbRing.Action("Voice note", Glyphs.G.MIC, Retro.AVOCADO) { newNote("voice") },
-        )) { ringClosed(r) }
+            ThumbRing.Action("Today", Glyphs.G.CALENDAR, Retro.TEAL) { today() },
+        ) + (if (Templates.all(Store.all()).isEmpty()) emptyList() else listOf(
+            ThumbRing.Action("New from…", Glyphs.G.COPY, Retro.MUSTARD) { fromTemplate() }))) { ringClosed(r) }
         ring?.close()
         host.hideKeyboard()
         Buzz.buzz(this, Buzz.Kind.LONG)
@@ -640,6 +642,27 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         return r
     }
 
+    /** The day's note: opened if it's there, made (titled with the date) if it isn't yet. */
+    fun today() {
+        val n = Today.find(Store.all())
+        if (n != null) { open(n); return }
+        startNote(Note(title = Today.title()), "text")
+    }
+
+    /** A new note from a template: straight away with one, or pick from a small list with several. */
+    private fun fromTemplate() {
+        val all = Templates.all(Store.all())
+        if (all.size == 1) { startNote(Templates.copy(all[0]), "text"); return }
+        if (all.isEmpty() || placesMenu != null) return
+        lateinit var m: MenuPop
+        m = MenuPop(context, plus, all.map { t -> MenuPop.Row(Sort.name(t).ifEmpty { "Untitled" }, if (t.hasList) Glyphs.G.CHECKLIST else Glyphs.G.NOTE) {
+            Store.get(t.id)?.let { startNote(Templates.copy(it), "text") }
+        } }, { host.note(it) }, { if (placesMenu === m) { placesMenu = null; Motion.blurBehind(page, false) } })
+        placesMenu = m
+        Motion.blurBehind(page, true)
+        m.open(this)
+    }
+
     private fun ringClosed(r: ThumbRing) {
         if (ring !== r) return
         ring = null
@@ -673,7 +696,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             }
             linkLines.keys.retainAll(used)
             lines = used.size
-        } else if (pinned.isNotEmpty()) {
+        } else if (filter.place == Filter.Place.REMINDERS && !filter.searching) remindersIn(list, views)
+        else if (pinned.isNotEmpty()) {
             views.add(header("Pinned"))
             for (n in pinned) views.add(card(n))
             if (list.size > pinned.size) views.add(header("Others"))
@@ -769,6 +793,22 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         }
     }
 
+    /** Reminders under Overdue (in brick), Today and Later, soonest first in each. */
+    private fun remindersIn(list: List<Note>, views: ArrayList<View>) {
+        val now = System.currentTimeMillis()
+        val end = java.util.Calendar.getInstance().apply {
+            timeInMillis = now; add(java.util.Calendar.DAY_OF_YEAR, 1)
+            set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val (late, rest) = list.partition { Reminders.overdue(it, now) }
+        val (today, later) = rest.partition { it.remindAt < end }
+        for ((name, part) in listOf("Overdue" to late, "Today" to today, "Later" to later)) {
+            if (part.isEmpty()) continue
+            views.add(header(name).apply { setTextColor(if (name == "Overdue") Reminders.PAST else Retro.DIM) })
+            for (n in part) views.add(card(n))
+        }
+    }
+
     private fun placeTitle(): String = when {
         filter.query.isNotBlank() || filter.kinds.isNotEmpty() || filter.color != 0 -> "Search"
         filter.place == Filter.Place.LABEL -> filter.label ?: "Label"
@@ -789,7 +829,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         val c = cards.getOrPut(n.id) { NoteCard(context, n, this) }
         val lines = if (grid.columns == 1) 6 else 9
         c.compact = compact
-        val rev = (n.rev.toLong() shl 32) or Store.labelRev.toLong()
+        // An overdue reminder turns its chip brick without the note changing.
+        val rev = ((n.rev.toLong() shl 32) or Store.labelRev.toLong()) xor (if (Reminders.overdue(n)) Long.MIN_VALUE else 0L)
         if (c.note !== n || bound[n.id] != rev || c.maxBodyLines != lines) {
             c.maxBodyLines = lines
             c.bind(n)
@@ -1243,10 +1284,12 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     }
 
     /** A new note grows out of the + button (a list, a photo or a voice note start that way). */
-    fun newNote(kind: String) {
+    fun newNote(kind: String) = startNote(Note(isList = kind == "list"), kind)
+
+    /** [n], not kept yet, grows out of the + button; [kind] is how it starts (writing, a list, a photo…). */
+    fun startNote(n: Note, kind: String) {
         clearSelection()
-        val n = Note(isList = kind == "list")
-        if (filter.place == Filter.Place.LABEL) filter.label?.let { n.labels.add(it) }
+        if (filter.place == Filter.Place.LABEL) filter.label?.let { l -> if (n.labels.none { it.equals(l, true) }) n.labels.add(l) }
         if (filter.place == Filter.Place.ARCHIVE) n.archived = false
         // Sorted by hand, a new note goes at the top.
         if (sort == Sort.HAND) n.order = Order.top(Store.all())
@@ -1303,12 +1346,13 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     }
 
     // For screenshots (debug builds only).
-    fun demoPlus() {
+    fun demoPlus(hover: Int = 1) {
         val a = IntArray(2)
         plus.getLocationOnScreen(a)
         val r = openNewRing(a[0] + plus.width / 2f, a[1] + plus.height / 2f)
-        r.postDelayed({ r.demoHover(1) }, 500)
+        r.postDelayed({ r.demoHover(hover) }, 500)
     }
+    fun demoTemplates() = fromTemplate()
     fun demoSearchOpen() { openSearch() }
     /** For screenshots: search open, narrowed to notes edited this week, in one colour. */
     fun demoPills() {
@@ -1376,7 +1420,7 @@ object Merge {
         if (into.blocks.isEmpty() || into.blocks.last().kind == Block.RULE) into.blocks.add(Block.text())
         for (a in add.attachments) if (into.attachment(a.id) == null) into.attachments.add(a)
         for (l in add.labels) if (into.labels.none { it.equals(l, true) }) into.labels.add(l)
-        if (into.remindAt == 0L && add.remindAt > 0L) { into.remindAt = add.remindAt; into.repeat = add.repeat }
+        if (into.remindAt == 0L && add.remindAt > 0L) into.putReminder(add.reminder())
         if (into.color == 0) into.color = add.color
         into.tidyPics()
         from.trashed = now

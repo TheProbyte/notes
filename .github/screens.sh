@@ -38,6 +38,8 @@ done
 for s in history export_pdf smoothness; do shot "$s"; done
 for s in search_lit search_open_note search_pills ring_recent links_place note_link_typing note_link list_smart note_formats jump_to; do shot "$s"; done
 for s in ${EXTRA_SHOTS:-}; do shot "$s"; done
+# Sharing into a note, reminders (Overdue, Today and Later; the month; weekdays), the + ring's Today and templates.
+for s in put_in reminders_due overdue_note month_grid repeat_days plus_today plus_templates templates; do shot "$s"; done
 
 # Reminders in the shade: a list to tick, a plain note, a locked one.
 wake
@@ -48,6 +50,16 @@ sleep 2
 "$A" exec-out screencap -p > "$OUT/notify.png"
 "$A" shell cmd statusbar collapse || true
 echo "shot notify"
+
+# A recording's notification: the time, Pause and Stop.
+wake
+"$A" shell am start -n $P/.MainActivity --es shot recording_notify > /dev/null
+sleep 3
+"$A" shell cmd statusbar expand-notifications || true
+sleep 2
+"$A" exec-out screencap -p > "$OUT/recording_notify.png"
+"$A" shell cmd statusbar collapse || true
+echo "shot recording_notify"
 
 # The quick note Android opens for "new note" (the notes-app role).
 wake

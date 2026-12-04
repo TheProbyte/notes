@@ -57,6 +57,8 @@ object DebugHooks {
             val lock = shot == "locked" && n.title == "Q3 review"
             if (n.locked != lock) { n.locked = lock; Store.put(a, n, touch = false) }
         }
+        // Sharing, recording, reminders and the + ring's new bubbles (see CaptureShots).
+        if (CaptureShots.go(a, shot)) return
         when (shot) {
             "board", "board_one", "board_compact", "locked" -> board(a)
             "select" -> { val b = board(a); b.postDelayed({ b.demoSelect(2) }, 700) }

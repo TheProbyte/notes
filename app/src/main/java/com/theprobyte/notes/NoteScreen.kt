@@ -117,12 +117,16 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     // With the cursor on a link, a number, a place or a time: open it, call it, or set a reminder for it.
     private val smartRow = Ui.hbox(context)
     private var smartPill: TextView? = null
+    // Beside a time's reminder: the same time as a new event in the calendar app (if there is one).
+    private var calendarPill: TextView? = null
     private var smartFound: Smart.Found? = null
     private var smartShown = false
     // Typing "[[": the notes' titles to link to.
     private val titlePills = TitlePills(context) { t -> writeLink(t) }
     private var linking: NoteEdit? = null
     private var titlesShown = false
+    // An overdue reminder: Done or Tomorrow, right above the dock.
+    private val dueRow = Ui.hbox(context)
     // Finding words in the note.
     private val findRow = Ui.hbox(context)
     private val findField = Ui.input(context, "Find in this note")
@@ -140,6 +144,10 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private val recWave = Wave(context).apply { color = Retro.BRICK }
     private val recTime = Ui.text(context, "0:00", 14f, Fonts.mono, Retro.INK)
     private val recLevels = ArrayList<Float>()
+    private val recPause = RoundButton(context, Glyphs.G.PAUSE) { if (Voice.paused) Voice.resume() else Voice.pause() }.apply { size = 48 }
+    // Paused, carried on or stopped from the notification: the row follows; a voice note kept there shows here.
+    private val recWatch: () -> Unit = { recState() }
+    private val recKept: (Note, Attachment) -> Unit = { n, _ -> if (n === note) { refreshVoices(); Buzz.buzz(this, Buzz.Kind.CONFIRM) } }
     private val toolsRow = FrameLayout(context)
     private val photoRow = Ui.hbox(context)
     private val drawRow = Ui.vbox(context)
@@ -416,8 +424,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         chips.removeAllViews()
         if (note.pinned) chips.addView(Chip(context, "Pinned", Glyphs.G.PIN_FILLED) { pin(false) })
         if (note.remindAt > 0) {
-            val c = Chip(context, Reminders.describe(note.remindAt, note.repeat), Glyphs.G.BELL) { reminder() }
-            c.past = note.repeat == Repeat.NONE && note.remindAt < System.currentTimeMillis()
+            val c = Chip(context, Reminders.describe(note), Glyphs.G.BELL) { reminder() }
+            c.past = Reminders.overdue(note)
             chips.addView(c)
         }
         for (l in note.labels) chips.addView(Chip(context, l, Glyphs.G.LABEL, Store.labelTint(l)) { labels() })
@@ -539,10 +547,16 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         dock.addView(suggestRow, Ui.lp(bottom = (10 * d).toInt()))
         smartPill = formatPill("") { smartFound?.let { act(it) } }
         smartRow.addView(smartPill, LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()))
+        calendarPill = formatPill("Calendar") { smartFound?.let { Calendars.add(host, it.at, smartLine(it)) } }
+        smartRow.addView(calendarPill, LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()).apply { leftMargin = (6 * d).toInt() })
         smartRow.visibility = View.GONE
         dock.addView(smartRow, Ui.lp(bottom = (10 * d).toInt()))
         titlePills.visibility = View.GONE
         dock.addView(titlePills, Ui.lp(bottom = (10 * d).toInt()))
+        dueRow.addView(formatPill("Done") { dueDone(false) }, LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()).apply { rightMargin = (6 * d).toInt() })
+        dueRow.addView(formatPill("Tomorrow") { dueDone(true) }, LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()))
+        dueRow.visibility = if (!trash && Reminders.overdue(note)) View.VISIBLE else View.GONE
+        dock.addView(dueRow, Ui.lp(bottom = (10 * d).toInt()))
         buildFind(dock)
 
         // Recording.
@@ -557,6 +571,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         well.addView(recWave, LinearLayout.LayoutParams(0, (28 * d).toInt(), 1f).apply { leftMargin = (10 * d).toInt(); rightMargin = (10 * d).toInt() })
         well.addView(recTime)
         recRow.addView(well, LinearLayout.LayoutParams(0, (48 * d).toInt(), 1f).apply { leftMargin = (8 * d).toInt(); rightMargin = (8 * d).toInt() })
+        recRow.addView(recPause, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { rightMargin = (8 * d).toInt() })
         recRow.addView(RoundButton(context, Glyphs.G.STOP, filled = true, accent = Retro.BRICK) { stopRecording(keep = true) }.apply { size = 48 })
         recRow.visibility = View.GONE
         dock.addView(recRow, Ui.lp())
@@ -1017,11 +1032,12 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         host.ask(android.Manifest.permission.RECORD_AUDIO) { ok ->
             if (!ok) { host.note("Notes needs the microphone to record. Allow it in Android's settings"); return@ask }
             Voice.stopPlaying()
-            if (!Voice.start(context)) { host.note("The microphone is busy. Try again in a moment"); return@ask }
+            if (!Voice.start(context, note)) { host.note("The microphone is busy. Try again in a moment"); return@ask }
             Buzz.buzz(this, Buzz.Kind.CONFIRM)
             host.hideKeyboard()
             recLevels.clear()
             recWave.bars = FloatArray(0)
+            recPause.glyph = Glyphs.G.PAUSE
             Voice.onLevel = { level, ms ->
                 recLevels.add(level)
                 recWave.bars = Voice.squash(recLevels.takeLast(160), 40)
@@ -1031,6 +1047,18 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             }
             showRow(recRow)
         }
+    }
+
+    /** Paused (the dot still, Carry on in place of Pause), or stopped somewhere else (the row goes). */
+    private fun recState() {
+        if (recRow.visibility != View.VISIBLE) return
+        if (!Voice.recording) { Voice.onLevel = null; showRow(toolsRow); return }
+        recPause.glyph = if (Voice.paused) Glyphs.G.MIC else Glyphs.G.PAUSE
+        recPause.contentDescription = if (Voice.paused) "Carry on" else "Pause"
+        recPause.invalidate()
+        (recRow.tag as? View)?.alpha = if (Voice.paused) 0.35f else 1f
+        if (Voice.paused) recTime.text = Voice.duration(Voice.elapsed())
+        Buzz.buzz(recPause, Buzz.Kind.SOFT)
     }
 
     private fun stopRecording(keep: Boolean) {
@@ -1091,6 +1119,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
                 Reminders.cancel(context, note)
                 if (note.remindAt > 0) Reminders.schedule(context, note)
                 keepMeta()
+                if (!Reminders.overdue(note) && dueRow.visibility == View.VISIBLE) Motion.show(dueRow, false, 12f)
             }
         }
     }
@@ -1133,8 +1162,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         val c = note.copy(newId = true)
         c.created = System.currentTimeMillis()
         c.pinned = false
-        c.remindAt = 0
-        c.repeat = Repeat.NONE
+        c.clearReminder()
         Store.put(context, c)
         host.pop()
         host.undo.show("Copied") { Store.deleteForever(context, c) }
@@ -1464,6 +1492,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         val show = f != null && !(f.kind == Smart.WHEN && (f.at <= System.currentTimeMillis() || (note.remindAt == f.at && note.repeat == f.repeat)))
         if (show && f != null) {
             smartFound = f
+            calendarPill?.visibility = if (f.kind == Smart.WHEN && Calendars.there(context)) View.VISIBLE else View.GONE
             smartPill?.text = when (f.kind) {
                 Smart.LINK -> "Open " + f.value.substringAfter("://").removePrefix("www.").substringBefore('/')
                 Smart.MAIL -> "Write to " + f.value
@@ -1524,12 +1553,39 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         offerTitles(null, 0)
     }
 
+    /** The overdue reminder dealt with: done (it goes), or [tomorrow] at the same time. The pill can put it back. */
+    private fun dueDone(tomorrow: Boolean) {
+        val was = note.reminder()
+        if (tomorrow) note.remindAt = Reminders.tomorrow(note.remindAt, System.currentTimeMillis()) else note.clearReminder()
+        Reminders.cancel(context, note)
+        if (note.remindAt > 0) Reminders.schedule(context, note)
+        keepMeta()
+        Buzz.buzz(this, Buzz.Kind.CONFIRM)
+        Motion.show(dueRow, false, 12f)
+        host.undo.show(if (tomorrow) "Reminder " + Reminders.describe(note) else "Reminder done") {
+            note.putReminder(was)
+            Reminders.cancel(context, note)
+            if (note.remindAt > 0) Reminders.schedule(context, note)
+            keepMeta()
+            if (Reminders.overdue(note)) Motion.show(dueRow, true, 12f)
+        }
+    }
+
+    /** The line [f] was found in (the words around the cursor), for a calendar event's title. */
+    private fun smartLine(f: Smart.Found): String {
+        val t = (findFocus() as? EditText)?.text?.toString().orEmpty()
+        if (f.start > t.length) return Sort.name(note)
+        val a = t.lastIndexOf('\n', f.start - 1) + 1
+        val b = t.indexOf('\n', f.end.coerceAtMost(t.length)).let { if (it < 0) t.length else it }
+        return t.substring(a, b).trim().ifEmpty { Sort.name(note) }
+    }
+
     /** A reminder at [at], from a time in the words, coming round again as [repeat] says ("every monday 8am": weekly). */
     private fun remindAt(at: Long, repeat: Int = Repeat.NONE) {
         host.ask(android.Manifest.permission.POST_NOTIFICATIONS) { ok ->
             if (!ok) host.note("Reminders need notifications. Allow them in Android's settings")
-            val was = note.remindAt
-            val wasRepeat = note.repeat
+            val was = note.reminder()
+            note.clearReminder()
             note.remindAt = at
             note.repeat = repeat
             Reminders.cancel(context, note)
@@ -1537,10 +1593,9 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             keepMeta()
             Buzz.buzz(this, Buzz.Kind.CONFIRM)
             host.undo.show("Reminder " + Reminders.describe(at, repeat)) {
-                note.remindAt = was
-                note.repeat = wasRepeat
+                note.putReminder(was)
                 Reminders.cancel(context, note)
-                if (was > 0) Reminders.schedule(context, note)
+                if (note.remindAt > 0) Reminders.schedule(context, note)
                 keepMeta()
             }
         }
@@ -1660,6 +1715,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        Voice.listenRecording(recWatch)
+        Voice.listenKept(recKept)
         if (!trash) viewTreeObserver.addOnGlobalFocusChangeListener(focusWatch)
     }
 
@@ -1765,6 +1822,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     }
 
     override fun onDetachedFromWindow() {
+        Voice.unlistenRecording(recWatch)
+        Voice.unlistenKept(recKept)
         viewTreeObserver.removeOnGlobalFocusChangeListener(focusWatch)
         removeCallbacks(saver)
         editor.release()

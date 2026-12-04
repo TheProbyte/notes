@@ -23,7 +23,7 @@ object Glyphs {
         DICE, QR, FOLDER, MORE, FINGER, EYE, LOCK, CHECK, CLOSE, COPY, ID, RESTORE,
         CHECKLIST, IMAGE, MIC, BELL, PALETTE, PIN, PIN_FILLED, ARCHIVE, UNARCHIVE, LABEL, SHARE, PLAY, PAUSE, STOP, GRID, ROWS,
         TEXT, CAMERA, DOWNLOAD, CLOCK, ROTATE, CROP, UNDO, REDO, PEN, ERASER, LAYERS, WIDTH, BRUSH, LASSO, LOCK_OPEN, FIND, HISTORY, QUOTE, HEADING, RULE, UNTICK,
-        TRIM, SORT, GRIP }
+        TRIM, SORT, GRIP, CALENDAR }
 
     private val path = Path()
     private val r = RectF()
@@ -161,6 +161,7 @@ object Glyphs {
             // Three lines, longest first, and an arrow down beside them.
             G.SORT -> { line(4f, 7f, 14f, 7f); line(4f, 12f, 11f, 12f); line(4f, 17f, 8f, 17f); line(18f, 5f, 18f, 19f); line(15f, 16f, 18f, 19f); line(18f, 19f, 21f, 16f) }
             // A handle's six dots: something you pick up and move.
+            G.CALENDAR -> { rect(4f, 5.5f, 20f, 19.5f, 2.5f); line(4f, 10f, 20f, 10f); line(8.5f, 3.5f, 8.5f, 7f); line(15.5f, 3.5f, 15.5f, 7f) }
             G.GRIP -> { p.style = Paint.Style.FILL; for (gy in listOf(6f, 12f, 18f)) { circle(9f, gy, 1.7f); circle(15f, gy, 1.7f) }; p.style = Paint.Style.STROKE }
             G.UNDO, G.REDO -> {
                 // One curved arrow: back to the left (redo is the same, to the right).

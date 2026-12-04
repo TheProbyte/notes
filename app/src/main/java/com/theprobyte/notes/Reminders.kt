@@ -14,7 +14,7 @@ import java.util.Locale
 
 /**
  * Time reminders: an exact alarm on the phone for each note's reminder, a notification when it's
- * due ("Done", "Snooze 1 hour" or "Tomorrow" right from it; a list's items ticked off right there),
+ * due ("Done", "Snooze" (for as long as you chose in Settings) or "Tomorrow" right from it; a list's items ticked off right there),
  * and booked again after a restart. Repeating ones book the next time as soon as one goes off.
  * A locked note's reminder says only that it's a locked note.
  */
@@ -32,6 +32,40 @@ object Reminders {
     const val EXTRA_DUE = "due"
     /** At most this many items to tick in a notification; the rest are counted. */
     private const val ITEMS = 6
+
+    /** The one colour for a time that's gone by (an overdue reminder, a time that has passed): brick. */
+    val PAST: Int get() = Retro.BRICK
+
+    /** A one-off reminder that has gone off and not been dealt with (Done, or a new time). */
+    fun overdue(n: Note, now: Long = System.currentTimeMillis()): Boolean = n.remindAt in 1..now && n.repeat == Repeat.NONE && !n.inTrash
+
+    /** Snooze's choices (Settings › Lists and feel). */
+    val SNOOZES = listOf("30 minutes", "1 hour", "3 hours", "This evening")
+
+    /** When Snooze [kind] puts a reminder off to, from [now]: this evening is 19:00, or an hour if that's too close or gone. */
+    fun snoozeAt(kind: Int, now: Long): Long = when (kind) {
+        0 -> now + 30 * 60_000L
+        2 -> now + 3 * 3600_000L
+        3 -> evening(now) ?: (now + 3600_000L)
+        else -> now + 3600_000L
+    }
+
+    /** What the notification's button says for [kind]: "Snooze 30 min", "Snooze 1 hour", "Snooze 3 hours", "This evening". */
+    fun snoozeLabel(kind: Int, now: Long): String = when (kind) {
+        0 -> "Snooze 30 min"
+        2 -> "Snooze 3 hours"
+        3 -> if (evening(now) != null) "This evening" else "Snooze 1 hour"
+        else -> "Snooze 1 hour"
+    }
+
+    /** 19:00 today, if that's more than a quarter of an hour off. */
+    private fun evening(now: Long): Long? {
+        val c = Calendar.getInstance().apply {
+            timeInMillis = now
+            set(Calendar.HOUR_OF_DAY, 19); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        }
+        return c.timeInMillis.takeIf { it - now > 15 * 60_000L }
+    }
 
     /** Tomorrow at the same time of day as [due]. */
     fun tomorrow(due: Long, now: Long): Long {
@@ -91,7 +125,7 @@ object Reminders {
                 if (n.remindAt <= now) {
                     // Missed while the phone was off: tell you now; a repeating one moves on to its next time.
                     notify(ctx, n)
-                    if (n.repeat != Repeat.NONE) { n.remindAt = Repeat.next(n.remindAt, n.repeat, now); Store.put(ctx, n, touch = false) }
+                    if (n.repeat != Repeat.NONE) { n.remindAt = n.nextReminder(now); Store.put(ctx, n, touch = false) }
                 }
                 schedule(ctx, n)
             }
@@ -120,7 +154,7 @@ object Reminders {
             .setShowWhen(true)
             .setCategory(Notification.CATEGORY_REMINDER)
             .addAction(Notification.Action.Builder(null, "Done", act(ACTION_DONE, 1)).build())
-            .addAction(Notification.Action.Builder(null, "Snooze 1 hour", act(ACTION_SNOOZE, 2)).build())
+            .addAction(Notification.Action.Builder(null, snoozeLabel(NotesApp.prefs(ctx).snooze, System.currentTimeMillis()), act(ACTION_SNOOZE, 2)).build())
             .addAction(Notification.Action.Builder(null, "Tomorrow", act(ACTION_TOMORROW, 4)).build())
         if (n.locked) {
             // Nothing of what's in it: not the title, not a word.
@@ -161,22 +195,61 @@ object Reminders {
         try { ctx.getSystemService(NotificationManager::class.java)?.notify(n.id.hashCode(), b.build()) } catch (e: SecurityException) { }
     }
 
-    /** "Sat, 10:00 am", "Today, 6:00 pm", "Tomorrow, 8:00 am" or "12 Jan 2027, 9:00 am", plus how it repeats. */
-    fun describe(at: Long, repeat: Int, now: Long = System.currentTimeMillis()): String {
+    /**
+     * "Sat, 10:00 am", "Today, 6:00 pm", "Tomorrow, 8:00 am" or "12 Jan 2027, 9:00 am", plus how it repeats
+     * ("· weekly", "· every Mon, Wed and Fri", "· every 3 days").
+     */
+    fun describe(at: Long, repeat: Int, now: Long = System.currentTimeMillis(), every: Int = 1, days: Int = 0): String {
         val c = Calendar.getInstance().apply { timeInMillis = at }
         val today = Calendar.getInstance().apply { timeInMillis = now }
-        val days = dayIndex(c) - dayIndex(today)
-        val time = SimpleDateFormat("h:mm a", Locale.getDefault()).format(c.time).lowercase()
+        val days_ = dayIndex(c) - dayIndex(today)
         val day = when {
-            days == 0 -> "Today"
-            days == 1 -> "Tomorrow"
-            days == -1 -> "Yesterday"
-            days in 2..6 -> SimpleDateFormat("EEE", Locale.getDefault()).format(c.time)
+            days_ == 0 -> "Today"
+            days_ == 1 -> "Tomorrow"
+            days_ == -1 -> "Yesterday"
+            days_ in 2..6 -> SimpleDateFormat("EEE", Locale.getDefault()).format(c.time)
             c.get(Calendar.YEAR) == today.get(Calendar.YEAR) -> SimpleDateFormat("d MMM", Locale.getDefault()).format(c.time)
             else -> SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(c.time)
         }
-        return "$day, $time" + if (repeat != Repeat.NONE) " · ${Repeat.NAMES[repeat].lowercase()}" else ""
+        return "$day, ${time(c)}" + if (repeat != Repeat.NONE) " · " + how(repeat, every, days) else ""
     }
+
+    fun describe(n: Note, now: Long = System.currentTimeMillis()) = describe(n.remindAt, n.repeat, now, n.repeatEvery, n.repeatDays)
+
+    /** How a reminder comes round, in a few words: "daily", "every 2 weeks", "every Mon, Wed and Fri", "every weekday". */
+    fun how(repeat: Int, every: Int = 1, days: Int = 0): String {
+        val mask = Repeat.days(repeat, days)
+        val n = every.coerceAtLeast(1)
+        if (mask != 0) {
+            val on = when (mask) {
+                Repeat.ALL_DAYS -> "day"
+                Repeat.WORK_DAYS -> "weekday"
+                0x60 -> "Sat and Sun"
+                else -> and(Repeat.DAYS.filterIndexed { i, _ -> mask and (1 shl i) != 0 })
+            }
+            return if (n == 1) "every $on" else "every $n weeks on " + (if (mask == Repeat.ALL_DAYS) "every day" else if (mask == Repeat.WORK_DAYS) "weekdays" else on)
+        }
+        if (n == 1) return Repeat.NAMES.getOrElse(repeat) { "" }.lowercase()
+        val unit = when (repeat) { Repeat.DAILY -> "days"; Repeat.WEEKLY -> "weeks"; Repeat.MONTHLY -> "months"; else -> "years" }
+        return "every $n $unit"
+    }
+
+    /** A repeating reminder in one line: "Every Mon, Wed and Fri at 7:00 am", "Daily at 8:00 am", "Every 2 weeks on Thu at 9:00 am". */
+    fun repeating(at: Long, repeat: Int, every: Int = 1, days: Int = 0): String {
+        val c = Calendar.getInstance().apply { timeInMillis = at }
+        if (repeat == Repeat.NONE) return describe(at, repeat)
+        val weekday = Repeat.DAYS[(c.get(Calendar.DAY_OF_WEEK) + 5) % 7]
+        val how = when {
+            repeat == Repeat.WEEKLY && Repeat.days(repeat, days) == 0 -> if (every > 1) "every $every weeks on $weekday" else "every $weekday"
+            else -> how(repeat, every, days)
+        }
+        return how.replaceFirstChar { it.uppercase() } + " at " + time(c)
+    }
+
+    /** "Mon", "Mon and Fri", "Mon, Wed and Fri". */
+    private fun and(words: List<String>): String = if (words.size <= 1) words.joinToString("") else words.dropLast(1).joinToString(", ") + " and " + words.last()
+
+    private fun time(c: Calendar): String = SimpleDateFormat("h:mm a", Locale.getDefault()).format(c.time).lowercase()
 
     private fun dayIndex(c: Calendar): Int = c.get(Calendar.YEAR) * 400 + c.get(Calendar.DAY_OF_YEAR)
 }
@@ -191,9 +264,16 @@ class ReminderReceiver : BroadcastReceiver() {
                 if (n != null) when (i.action) {
                     Reminders.ACTION_FIRE -> {
                         if (n.remindAt > 0 && !n.inTrash) {
+                            // A repeating list that starts fresh each time: its ticks come off first, so the shade shows it all to do.
+                            if (n.untick && n.repeat != Repeat.NONE && n.allItems.any { it.checked }) {
+                                for (x in n.allItems) x.checked = false
+                                Store.put(ctx, n, touch = false)
+                            }
                             Reminders.notify(ctx, n)
+                            // A one-off that's gone off shows as overdue on the board until it's dealt with.
+                            if (n.repeat == Repeat.NONE) Store.put(ctx, n, touch = false)
                             if (n.repeat != Repeat.NONE) {
-                                n.remindAt = Repeat.next(n.remindAt, n.repeat, System.currentTimeMillis())
+                                n.remindAt = n.nextReminder(System.currentTimeMillis())
                                 Store.put(ctx, n, touch = false)
                                 Reminders.schedule(ctx, n)
                             }
@@ -204,7 +284,7 @@ class ReminderReceiver : BroadcastReceiver() {
                         // A one-off reminder is done with; a repeating one keeps its next time.
                         if (n.repeat == Repeat.NONE) { n.remindAt = 0; Store.put(ctx, n, touch = false) }
                     }
-                    Reminders.ACTION_SNOOZE -> later(ctx, n, System.currentTimeMillis() + 3600_000L)
+                    Reminders.ACTION_SNOOZE -> later(ctx, n, Reminders.snoozeAt(NotesApp.prefs(ctx).snooze, System.currentTimeMillis()))
                     Reminders.ACTION_TOMORROW -> later(ctx, n, Reminders.tomorrow(i.getLongExtra(Reminders.EXTRA_DUE, n.remindAt), System.currentTimeMillis()))
                     Reminders.ACTION_TICK -> {
                         // Ticked from the shade: kept like a tick in the note, and the notification shows what's left.
@@ -240,5 +320,23 @@ class BootReceiver : BroadcastReceiver() {
         val pending = goAsync()
         Reminders.scheduleAll(ctx.applicationContext)
         Store.whenLoaded { pending.finish() }
+    }
+}
+
+/** A time in a note as a new event in the phone's calendar app (it opens filled in; nothing is added until you save it there). */
+object Calendars {
+    private fun intent(): Intent = Intent(Intent.ACTION_INSERT).setDataAndType(android.provider.CalendarContract.Events.CONTENT_URI, "vnd.android.cursor.dir/event")
+
+    /** Is there a calendar app to open? (Asked once a visit.) */
+    private var known: Boolean? = null
+    fun there(ctx: Context): Boolean = known ?: (intent().resolveActivity(ctx.packageManager) != null).also { known = it }
+
+    /** A new event at [at], an hour long, called [title]. */
+    fun add(host: MainActivity, at: Long, title: String) {
+        val i = intent()
+            .putExtra(android.provider.CalendarContract.EXTRA_EVENT_BEGIN_TIME, at)
+            .putExtra(android.provider.CalendarContract.EXTRA_EVENT_END_TIME, at + 3600_000L)
+            .putExtra(android.provider.CalendarContract.Events.TITLE, title.take(200))
+        try { host.startActivity(i) } catch (e: Exception) { known = false; host.note("There's no calendar app to add it to") }
     }
 }

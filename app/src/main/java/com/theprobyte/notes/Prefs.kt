@@ -101,4 +101,9 @@ class Prefs(ctx: Context) {
         val list = listOf(id) + recentNotes.filter { it != id }
         sp.edit().putString("recentNotes", list.take(12).joinToString(",")).apply()
     }
+
+    /** How long a reminder's Snooze puts it off: one of [Reminders.SNOOZES] (1 hour unless you choose otherwise). */
+    var snooze: Int
+        get() = int("snooze", 1).coerceIn(0, Reminders.SNOOZES.size - 1)
+        set(v) = put("snooze", v)
 }
