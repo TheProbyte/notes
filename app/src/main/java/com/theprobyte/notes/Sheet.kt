@@ -102,11 +102,13 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
         addView(scroll, LayoutParams(Ui.MATCH, Ui.MATCH))
         content.setPadding((16 * d).toInt(), (12 * d).toInt(), (16 * d).toInt(), (12 * d).toInt())
         dock.setPadding((14 * d).toInt(), (26 * d).toInt(), (14 * d).toInt(), (12 * d).toInt())
-        dock.background = DockFade(64 * d) { bg() }
+        // The dock's own tint comes in over its clear top padding; the fade itself starts higher (see [lift]).
+        dock.background = DockFade(26 * d) { bg() }
         dock.isClickable = true
         addView(dock, LayoutParams(Ui.MATCH, Ui.WRAP, Gravity.BOTTOM))
         dock.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
-            val want = bottom - top
+            // Room for the fade above the dock too, so the last row can rest clear of it.
+            val want = bottom - top + lift.toInt()
             if (scroll.paddingBottom != want) {
                 val grew = want > scroll.paddingBottom
                 scroll.setPadding(0, 0, 0, want)
@@ -126,6 +128,11 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
     private val frostNode = android.graphics.RenderNode("frost")
     private var frostFor = -1
     private val fade = 64 * d
+    /**
+     * How far above the dock the fade starts: it reaches the dock's buttons and rows already solid, so
+     * nothing in the dock (search's pills, the formatting row) sits over the cards half showing through.
+     */
+    private val lift = 38 * d
 
     private fun frostEffect(): android.graphics.RenderEffect {
         val r = 22 * d
@@ -197,12 +204,13 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
 
     override fun dispatchDraw(c: Canvas) {
         wash?.let { it.setBounds(0, 0, width, height); it.draw(c) }
-        val top = (dock.top + dock.translationY).toInt()
-        if (!frosted || !c.isHardwareAccelerated || dock.visibility != View.VISIBLE || top >= height || width == 0) {
+        val dockTop = (dock.top + dock.translationY).toInt()
+        val top = dockTop - lift.toInt()
+        if (!c.isHardwareAccelerated || dock.visibility != View.VISIBLE || dockTop >= height || width == 0) {
             super.dispatchDraw(c)
             return
         }
-        if (!anythingUnder(top)) {
+        if (!frosted || !anythingUnder(top)) {
             // The same as the frost would look over nothing: the screen's colour, coming in over the dock's top edge.
             drawChild(c, scroll, drawingTime)
             if (plainTop != top || plainBg != bg()) {
@@ -224,7 +232,7 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
         // (No separate shadow above the dock: one eased fade, starting at its top edge, so there's no line.)
         val y = top.coerceAtLeast(0)
         frostNode.setPosition(0, y, width, height)
-        val moved = findShapes(top - y)
+        val moved = findShapes(dockTop - y)
         if (frostFor != height - y || moved) { frostFor = height - y; frostNode.setRenderEffect(frostEffect()) }
         val fc = frostNode.beginRecording()
         fc.drawColor(bg())
