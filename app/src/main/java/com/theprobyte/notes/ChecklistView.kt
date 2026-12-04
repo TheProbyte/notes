@@ -218,6 +218,14 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
     /** Every row shows its item as it is now (after the items changed underneath). */
     fun syncAll() { for (r in rows.values) r.sync() }
 
+    /** Ticks changed somewhere else (the shade, or a repeating reminder starting the list afresh): shown here too. */
+    fun syncTicks() {
+        val off = rows.values.filter { it.check.checked != it.item.checked }
+        if (off.isEmpty()) return
+        for (r in off) r.sync()
+        build()
+    }
+
     fun focusFirst() {
         if (block.items.isEmpty()) block.items.add(Item())
         build()

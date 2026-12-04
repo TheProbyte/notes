@@ -1713,8 +1713,14 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         })
     }
 
+    // A tick from the shade, or a repeating list unticked by its reminder, shows in the open note at once.
+    private val storeWatch: () -> Unit = {
+        if (Store.get(note.id) === note) for (b in note.blocks) if (b.kind == Block.LIST) (editor.viewOf(b) as? ChecklistView)?.syncTicks()
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        Store.listen(storeWatch)
         Voice.listenRecording(recWatch)
         Voice.listenKept(recKept)
         if (!trash) viewTreeObserver.addOnGlobalFocusChangeListener(focusWatch)
@@ -1823,6 +1829,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
 
     override fun onDetachedFromWindow() {
         Voice.unlistenRecording(recWatch)
+        Store.unlisten(storeWatch)
         Voice.unlistenKept(recKept)
         viewTreeObserver.removeOnGlobalFocusChangeListener(focusWatch)
         removeCallbacks(saver)
