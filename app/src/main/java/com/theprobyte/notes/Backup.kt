@@ -453,7 +453,8 @@ object Backup {
             if (!f.exists()) continue
             val have = byName[name]
             // Each file is written once (a file's name never changes what's in it).
-            if (have != null && (have.size == f.length() || have.size == 0L)) continue
+            // (A size the folder's app doesn't report counts as written; a copy that really is empty is written again.)
+            if (have != null && (have.size == f.length() || have.size < 0L)) continue
             Docs.write(app, media, name, Media.mime(name), there) { o -> f.inputStream().use { it.copyTo(o) } }
         }
         // A locked note's files, with a backup password: sealed with it, and no readable copy left beside them.

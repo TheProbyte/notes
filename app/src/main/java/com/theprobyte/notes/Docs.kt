@@ -14,6 +14,7 @@ import java.io.OutputStream
  */
 object Docs {
     /** A file or folder in a picked folder: its name, its address, and its size and last change (0 if not known). */
+    /** [size] is -1 when the folder's app doesn't say. */
     class Doc(val name: String, val uri: Uri, val dir: Boolean, val size: Long, val modified: Long)
 
     /** The picked folder itself (from the tree address the picker gave). */
@@ -28,7 +29,7 @@ object Docs {
             while (c.moveToNext()) {
                 val name = c.getString(1) ?: continue
                 out.add(Doc(name, DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0)), c.getString(2) == Document.MIME_TYPE_DIR,
-                    if (c.isNull(3)) 0L else c.getLong(3), if (c.isNull(4)) 0L else c.getLong(4)))
+                    if (c.isNull(3)) -1L else c.getLong(3), if (c.isNull(4)) 0L else c.getLong(4)))
             }
         } ?: throw FileNotFoundException("can't list")
         return out
