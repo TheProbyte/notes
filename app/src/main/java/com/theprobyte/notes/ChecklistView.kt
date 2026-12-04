@@ -15,8 +15,8 @@ import android.widget.EditText
 import android.widget.LinearLayout
 
 /**
- * A checklist in a note: a row per item with a handle (drag it up or down to move the item, sideways to tuck it
- * under the one above), a circle to tick, and its words. Enter starts the next item; backspace in an
+ * A checklist in a note: a row per item with a circle to tick (or hold, then drag up or down to move the
+ * item, sideways to tuck it under the one above) and its words. Enter starts the next item; backspace in an
  * empty one removes it. Ticked items gather below, under "3 ticked", which folds away. Enter in an
  * empty item ends the list (words follow), and backspace at the start of the first item turns it
  * back into words: see [Edges].
@@ -41,7 +41,7 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
     private val addRow = Ui.hbox(ctx)
     private val tickedHead = Ui.hbox(ctx)
     private val tickedWords = Ui.text(ctx, "", 14f, Fonts.bodyMedium, Retro.DIM)
-    // Prices in the items, added up, at the end of the "Add an item" line.
+    // Prices in the items, added up, under the list (only when there are some).
     private val totalWords = Ui.text(ctx, "", 14f, Fonts.mono, Retro.DIM)
     private val fold = GlyphTap(ctx, Glyphs.G.BACK, Retro.DIM) { foldTicked() }
     private val rows = HashMap<String, Row>()
@@ -61,16 +61,10 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
         clipChildren = false
         open.clipChildren = false
         addView(open, Ui.lp())
-        if (!readOnly) {
-            val plus = GlyphTap(ctx, Glyphs.G.PLUS, Retro.DIM) { addAtEnd() }
-            addRow.addView(plus, LayoutParams((40 * d).toInt(), (40 * d).toInt()).apply { leftMargin = (18 * d).toInt() })
-            val words = Ui.text(ctx, "Add an item", 16f, Fonts.body, Retro.FAINT)
-            addRow.addView(words, LayoutParams(0, Ui.WRAP, 1f).apply { leftMargin = (4 * d).toInt() })
-            addRow.gravity = Gravity.CENTER_VERTICAL
-            addRow.addView(totalWords, LayoutParams(Ui.WRAP, Ui.WRAP).apply { rightMargin = (12 * d).toInt() })
-            addRow.setOnClickListener { addAtEnd() }
-            addView(addRow, Ui.lp(top = (2 * d).toInt()))
-        }
+        // No "add" line: Enter on an item starts the next one.
+        addRow.gravity = Gravity.END
+        addRow.addView(totalWords, LayoutParams(Ui.WRAP, Ui.WRAP).apply { rightMargin = (12 * d).toInt() })
+        addView(addRow, Ui.lp(top = (2 * d).toInt()))
         tickedHead.gravity = Gravity.CENTER_VERTICAL
         tickedHead.addView(fold, LayoutParams((36 * d).toInt(), (36 * d).toInt()))
         tickedHead.addView(tickedWords, LayoutParams(0, Ui.WRAP, 1f).apply { leftMargin = (4 * d).toInt() })
@@ -92,6 +86,7 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
             "Total " + all.first + (if (ticked != null) " · $ticked ticked" else "")
         }
         totalWords.visibility = if (all == null) View.GONE else View.VISIBLE
+        addRow.visibility = totalWords.visibility
     }
 
     /** Puts [text] in [item] (a suggestion picked), the cursor at its end. */
@@ -344,15 +339,15 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
     private val gapRuns = HashMap<Row, Motion.Runner>()
     private val scroller get() = generateSequence(parent) { it.parent }.firstOrNull { it is android.widget.ScrollView } as? android.widget.ScrollView
 
-    private fun startDrag(r: Row, e: MotionEvent) {
+    private fun startDrag(r: Row, rawX: Float, rawY: Float) {
         if (readOnly || dragging != null) return
         val box = r.parent as? LinearLayout ?: return
         host.hideKeyboard()
         dragging = r
         dragBox = box
-        dragY0 = e.rawY
-        dragX0 = e.rawX
-        lastRawY = e.rawY
+        dragY0 = rawY
+        dragX0 = rawX
+        lastRawY = rawY
         scrolled = 0f
         indentAt0 = r.item.indent
         from = box.indexOfChild(r)
@@ -478,12 +473,16 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
         onChange()
     }
 
-    /** One item: handle, tick circle, words, and (while you're in it) a cross to remove it. */
+    /** One item: its tick circle (tap to tick, hold to move it) and its words. Backspace an empty one to take it out. */
     private inner class Row(val item: Item) : LinearLayout(context) {
-        val handle = Handle()
         val check = CheckCircle(context)
         val edit = NoteEdit(context)
-        val cross = GlyphTap(context, Glyphs.G.CLOSE, Retro.DIM) { remove(item) }
+        // Holding the circle: a beat, then the item lifts and follows the finger.
+        private var heldDown = false
+        private var lifted = false
+        private var hx = 0f
+        private var hy = 0f
+        private val lift = Runnable { if (heldDown && !lifted) { lifted = true; check.isPressed = false; startDrag(this, hx, hy) } }
         private var setting = false
         // Ticking draws a line through the words, left to right; unticking draws it back.
         private val strike = Motion.text(if (item.checked) 1f else 0f)
@@ -504,19 +503,16 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
         init {
             orientation = HORIZONTAL
             gravity = Gravity.TOP
-            addView(handle, LayoutParams((30 * d).toInt(), (40 * d).toInt()))
-            addView(check, LayoutParams((36 * d).toInt(), (40 * d).toInt()))
+            addView(check, LayoutParams((44 * d).toInt(), (40 * d).toInt()).apply { leftMargin = (4 * d).toInt() })
             noteField(edit, "", 16.5f, multiline = false)
             edit.setPadding(0, (9 * d).toInt(), 0, (9 * d).toInt())
             edit.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_ACTION_NEXT
-            addView(edit, LayoutParams(0, Ui.WRAP, 1f).apply { leftMargin = (6 * d).toInt() })
-            addView(cross, LayoutParams((36 * d).toInt(), (40 * d).toInt()))
-            cross.visibility = View.INVISIBLE
+            addView(edit, LayoutParams(0, Ui.WRAP, 1f).apply { leftMargin = (4 * d).toInt(); rightMargin = (12 * d).toInt() })
             if (readOnly) {
                 edit.isFocusable = false
-                handle.visibility = View.INVISIBLE
             } else {
                 check.setOnClickListener { tick(item, !item.checked) }
+                check.setOnTouchListener { _, e -> held(e) }
                 edit.setOnEditorActionListener { _, a, ev ->
                     if (a == EditorInfo.IME_ACTION_NEXT || a == EditorInfo.IME_ACTION_DONE || ev?.keyCode == KeyEvent.KEYCODE_ENTER) { split(item, edit.selectionStart); true } else false
                 }
@@ -524,7 +520,6 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
                     if (code == KeyEvent.KEYCODE_DEL && ev.action == KeyEvent.ACTION_DOWN && edit.selectionStart == 0 && edit.selectionEnd == 0) { joinUp(item); true }
                     else false
                 }
-                edit.setOnFocusChangeListener { _, has -> cross.visibility = if (has) View.VISIBLE else View.INVISIBLE }
                 edit.onSelection = { a, b -> onSelection?.invoke(edit, a, b) }
                 edit.addTextChangedListener(object : TextWatcher {
                     var at = 0
@@ -600,7 +595,7 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
                 MotionEvent.ACTION_MOVE -> {
                     val dx = e.x - sx0
                     val dy = e.y - sy0
-                    if (sx0 > handle.right && kotlin.math.abs(dx) > slop * 1.5f && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 2f) {
+                    if (sx0 > check.right && kotlin.math.abs(dx) > slop * 1.5f && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 2f) {
                         swiping = true
                         armed = 0
                         swipeRun?.cancel()
@@ -694,24 +689,27 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
             host.showKeyboard(edit)
         }
 
-        /** Six dots: press and drag. */
-        inner class Handle : View(context) {
-            private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Retro.withAlpha(Retro.INK, 0.3f) }
-            override fun onDraw(c: Canvas) {
-                val cx = width / 2f
-                val cy = 20 * d
-                for (i in -1..1) for (j in 0..1) c.drawCircle(cx + (j - 0.5f) * 5 * d, cy + i * 5 * d, 1.4f * d, p)
-            }
-
-            @SuppressLint("ClickableViewAccessibility")
-            override fun onTouchEvent(e: MotionEvent): Boolean {
-                when (e.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> startDrag(this@Row, e)
-                    MotionEvent.ACTION_MOVE -> dragMove(e)
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> endDrag()
+        /** The circle under a finger: a tap ticks it; held still a beat, the item lifts and moves with the finger. */
+        private fun held(e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    heldDown = true; lifted = false
+                    hx = e.rawX; hy = e.rawY
+                    postDelayed(lift, Motion.HOLD_MS)
                 }
-                return true
+                MotionEvent.ACTION_MOVE -> if (lifted) dragMove(e) else if (kotlin.math.hypot(e.rawX - hx, e.rawY - hy) > slop) {
+                    // Moved before the beat was up: the page scrolls instead.
+                    heldDown = false
+                    removeCallbacks(lift)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    removeCallbacks(lift)
+                    heldDown = false
+                    if (lifted) { lifted = false; endDrag(); return true }
+                }
             }
+            // A lifted item keeps the touch; otherwise the circle goes on as a button (a tap ticks).
+            return lifted
         }
     }
 }
