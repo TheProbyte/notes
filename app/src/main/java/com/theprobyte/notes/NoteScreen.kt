@@ -644,6 +644,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         untickPill = formatPill("Untick all") { untickAll() }
         listRow.addView(untickPill, pillLp())
         clearPill = HoldPill(context, "Remove ticked", Retro.BRICK, 600L, { host.note(it) }) { removeTicked() }
+        // The row is 40dp tall: the pill's own 14dp above and below would cut its words in half.
+        clearPill?.let { it.setPadding(it.paddingLeft, 0, it.paddingRight, 0) }
         listRow.addView(clearPill, pillLp())
         // More than fits: it slides sideways.
         val listScroll = android.widget.HorizontalScrollView(context).apply {
