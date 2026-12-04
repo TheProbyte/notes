@@ -111,6 +111,7 @@ object Smart {
     private val dayMonth = Regex("""\b(?:on\s+)?(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?($months)\b\.?""", RegexOption.IGNORE_CASE)
     private val monthDay = Regex("""\b(?:on\s+)?($months)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?![\w:])""", RegexOption.IGNORE_CASE)
     private val slashDate = Regex("""(?<![\d/.:])(\d{1,2})/(\d{1,2})(?:/(\d{4}|\d{2}))?(?![\d/])""")
+    private val slashLead = Regex("""\b(?:on|by|due|until|before|from|till)\s+$""", RegexOption.IGNORE_CASE)
     private val inSome = Regex("""\bin\s+(an?|\d{1,3})\s+(minutes?|mins?|hours?|hrs?|days?|weeks?)\b""", RegexOption.IGNORE_CASE)
     private val nextWeek = Regex("""\bnext\s+week\b""", RegexOption.IGNORE_CASE)
     private val thisEvening = Regex("""\bthis\s+evening\b""", RegexOption.IGNORE_CASE)
@@ -189,7 +190,9 @@ object Smart {
             val b = m.groupValues[2].toInt()
             val (day, month) = if (dayFirst) a to b else b to a
             val year = m.groupValues[3].takeIf { it.isNotEmpty() }?.toInt()?.let { if (it < 100) 2000 + it else it } ?: -1
-            found.add(Anchor(m.range.first, m.range.last + 1, 2) { hm -> date(now, year, month - 1, day, hm) })
+            // "1/2 cup" is a half, not a date: without a year, a slash date needs "on", "by" or "due" before it, or a time beside it.
+            val sure = year > 0 || slashLead.containsMatchIn(t.substring(maxOf(0, m.range.first - 8), m.range.first))
+            found.add(Anchor(m.range.first, m.range.last + 1, 2) { hm -> if (hm == null && !sure) null else date(now, year, month - 1, day, hm) })
         }
         for (dm in day.findAll(t)) {
             val word = dm.groupValues[1].lowercase()

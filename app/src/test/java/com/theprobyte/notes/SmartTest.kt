@@ -76,7 +76,10 @@ class SmartTest {
         assertEquals("12/3/2026 09:00", full(one("on 12/3", dayFirst = true).at))
         assertEquals("3/12/2025 09:00", full(one("on 12/3", dayFirst = false).at))
         assertEquals("5/1/2027 10:00", full(one("5/1/27 10am").at))
-        assertTrue(Smart.times("1/2 cup", now, true).single().let { full(it.at) == "1/2/2026 09:00" })
+        // A half cup is not the 1st of February; with a time or "by" it's a date.
+        assertTrue(Smart.times("1/2 cup", now, true).isEmpty())
+        assertEquals("1/2/2026 09:00", full(one("pay it by 1/2", dayFirst = true).at))
+        assertEquals("1/2/2026 15:00", full(one("1/2 at 3pm", dayFirst = true).at))
         assertTrue(Smart.times("version 1.12/3", now, true).isEmpty())
     }
 
