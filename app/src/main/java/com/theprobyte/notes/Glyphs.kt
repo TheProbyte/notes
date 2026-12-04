@@ -23,7 +23,7 @@ object Glyphs {
         DICE, QR, FOLDER, MORE, FINGER, EYE, LOCK, CHECK, CLOSE, COPY, ID, RESTORE,
         CHECKLIST, IMAGE, MIC, BELL, PALETTE, PIN, PIN_FILLED, ARCHIVE, UNARCHIVE, LABEL, SHARE, PLAY, PAUSE, STOP, GRID, ROWS,
         TEXT, CAMERA, DOWNLOAD, CLOCK, ROTATE, CROP, UNDO, REDO, PEN, ERASER, LAYERS, WIDTH, BRUSH, LASSO, LOCK_OPEN, FIND, HISTORY, QUOTE, HEADING, RULE, UNTICK,
-        TRIM, SORT, GRIP, CALENDAR, PANEL, OPEN, MENU }
+        TRIM, SORT, GRIP, CALENDAR, PANEL, OPEN, MENU, SPARKLE }
 
     private val path = Path()
     private val r = RectF()
@@ -164,6 +164,21 @@ object Glyphs {
             G.CALENDAR -> { rect(4f, 5.5f, 20f, 19.5f, 2.5f); line(4f, 10f, 20f, 10f); line(8.5f, 3.5f, 8.5f, 7f); line(15.5f, 3.5f, 15.5f, 7f) }
             // A sheet pulled up from the bottom, its handle showing.
             G.PANEL -> { rect(4.5f, 4f, 19.5f, 20f, 3f); line(4.5f, 11.5f, 19.5f, 11.5f); line(10f, 15.5f, 14f, 15.5f) }
+            G.SPARKLE -> {
+                // Clean up: a big four-pointed twinkle, its sides curving in, and a small one beside it.
+                fun star(sx: Float, sy: Float, rr: Float) {
+                    path.reset()
+                    path.moveTo(x(sx), y(sy - rr))
+                    path.quadTo(x(sx), y(sy), x(sx + rr), y(sy))
+                    path.quadTo(x(sx), y(sy), x(sx), y(sy + rr))
+                    path.quadTo(x(sx), y(sy), x(sx - rr), y(sy))
+                    path.quadTo(x(sx), y(sy), x(sx), y(sy - rr))
+                    path.close()
+                    c.drawPath(path, p)
+                }
+                star(10.5f, 13f, 7.5f)
+                star(18f, 6f, 3f)
+            }
             G.MENU -> { line(4.5f, 7f, 19.5f, 7f); line(4.5f, 12f, 19.5f, 12f); line(4.5f, 17f, 19.5f, 17f) }
             G.GRIP -> { p.style = Paint.Style.FILL; for (gy in listOf(6f, 12f, 18f)) { circle(9f, gy, 1.7f); circle(15f, gy, 1.7f) }; p.style = Paint.Style.STROKE }
             G.UNDO, G.REDO -> {

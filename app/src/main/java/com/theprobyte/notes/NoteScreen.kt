@@ -616,6 +616,9 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         }
         val aa = formatCell("Aa") { showSizes(true) }.apply { typeface = Fonts.display }
         styleCells.addView(aa, cellLp())
+        // Clean up the selected words: capitals, a lone "i", spaces, and spelling the phone is sure of.
+        styleCells.addView(GlyphTap(context, Glyphs.G.SPARKLE, Retro.MUSTARD) { cleanSelection() }.apply { contentDescription = "Clean up" },
+            LinearLayout.LayoutParams((40 * d).toInt(), (40 * d).toInt()))
         sizeCells.addView(formatCell("‹") { showSizes(false) }.apply { setTextColor(Retro.DIM) }, LinearLayout.LayoutParams((40 * d).toInt(), (40 * d).toInt()))
         bodyCell = formatCell("Body") { size(0) }
         sizeCells.addView(bodyCell, cellLp())
@@ -877,6 +880,60 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         changed()
         selectionMoved(f, a, b)
         f.requestLayout()
+    }
+
+    /**
+     * The selected words cleaned up: sentences start with a capital, a lone "i" is "I", spaces are tidied,
+     * then words the phone's spell checker is sure are slips are put right. Links, emails and code are left
+     * alone and formatting stays on its words. One step back with undo.
+     */
+    private fun cleanSelection() {
+        val f = formatting ?: return
+        val e = f.text
+        var a = minOf(f.selectionStart, f.selectionEnd)
+        var b = maxOf(f.selectionStart, f.selectionEnd)
+        if (a < 0 || a == b) return
+        // Whole words, and no spaces at the end that the next word needs.
+        while (a > 0 && e[a - 1].isLetterOrDigit()) a--
+        while (b < e.length && e[b].isLetterOrDigit()) b++
+        while (b > a && e[b - 1] == ' ' && b < e.length && e[b] != '\n') b--
+        val lead = run { var i = a - 1; while (i >= 0 && e[i] == ' ') i--; i < 0 || e[i] == '\n' || e[i] in ".!?" }
+        commit()
+        fun kept(): BooleanArray {
+            val t = e.substring(a, b)
+            return Tidy.kept(t, Format.read(e).filter { it.kind == Span.CODE }.map { Span(it.start - a, it.end - a, it.kind) })
+        }
+        fun put(fixes: List<Tidy.Fix>) {
+            for (x in fixes.sortedByDescending { it.start }) {
+                e.replace(a + x.start, a + x.end, x.to)
+                b += x.to.length - (x.end - x.start)
+            }
+        }
+        var any = false
+        repeat(3) {
+            val fixes = Tidy.rules(e.substring(a, b), kept(), lead)
+            if (fixes.isEmpty()) return@repeat
+            put(fixes); any = true
+        }
+        f.setSelection(a, b)
+        val sp = Tidy.Speller(context)
+        val before = e.toString()
+        val done = { spelled: Boolean ->
+            if (any || spelled) {
+                commit()
+                changed()
+                host.undo.show("Cleaned up") { undo() }
+            } else host.note("Already tidy")
+        }
+        if (!sp.there) { done(false); return }
+        sp.check(listOf(e.substring(a, b) to kept()), {}) { all ->
+            val fixes = all.firstOrNull().orEmpty()
+            // Only if the words are still as they were when the checker read them.
+            if (fixes.isEmpty() || !isAttachedToWindow || f.text.toString() != before) { done(false); return@check }
+            put(fixes)
+            f.setSelection(a, b.coerceAtMost(e.length))
+            done(true)
+        }
     }
 
     // ---- The panel: everything about the note ----
@@ -2161,6 +2218,16 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     }
     /** For screenshots: words picked and the capsule turned to the sizes. */
     fun demoSizes() { demoFormats(); postDelayed({ showSizes(true) }, 400) }
+    /** For screenshots: messy words picked, the capsule with Clean up showing, then ([run]) cleaned. */
+    fun demoCleanWords(run: Boolean) {
+        val b = note.blocks.firstOrNull { it.kind == Block.TEXT } ?: return
+        val e = editor.viewOf(b) as? NoteEdit ?: return
+        e.requestFocus()
+        val from = e.text.length
+        e.text.append("\nthen  i went home .teh shop was shut ,so i left")
+        e.setSelection(from + 1, e.text.length)
+        if (run) postDelayed({ cleanSelection() }, 1200)
+    }
     fun demoSelect() {
         val b = note.blocks.firstOrNull { it.kind == Block.TEXT } ?: return
         (editor.viewOf(b) as? NoteEdit)?.let { it.requestFocus(); it.setSelection(0, minOf(12, it.text.length)) }

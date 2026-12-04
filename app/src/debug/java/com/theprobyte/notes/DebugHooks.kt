@@ -152,6 +152,8 @@ object DebugHooks {
             "label" -> { val b = board(a); b.postDelayed({ b.demoPlace("label:Home") }, 500) }
             "note" -> open(a, "Sunday plan")
             "note_format" -> open(a, "Sunday plan") { it.demoSelect() }
+            "clean_words" -> open(a, "Sunday plan") { it.demoCleanWords(false) }
+            "clean_words_done" -> open(a, "Sunday plan") { it.demoCleanWords(true) }
             "list" -> open(a, "Groceries")
             "photo" -> open(a, "Coast walk")
             "voice" -> open(a, "Song idea")
