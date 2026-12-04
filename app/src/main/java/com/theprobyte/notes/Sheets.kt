@@ -565,6 +565,15 @@ object Sheets {
 
         private fun go() { if (!moving) { moving = true; clock.rest(); postInvalidateOnAnimation() } }
 
+        /** For screenshots: next month, and a day in its third week chosen. */
+        fun demoNext() {
+            turn(1)
+            val offset = firstCell(month) + 2 * 7 + 3
+            chosen = offset
+            place(snap = false)
+            onPick(offset)
+        }
+
         override fun onTouchEvent(e: android.view.MotionEvent): Boolean {
             when (e.actionMasked) {
                 android.view.MotionEvent.ACTION_DOWN -> { downX = e.x; downY = e.y; parent?.requestDisallowInterceptTouchEvent(false) }

@@ -1186,12 +1186,13 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     }
 
     // For screenshots (debug builds only).
-    fun demoPlus() {
+    fun demoPlus(hover: Int = 1) {
         val a = IntArray(2)
         plus.getLocationOnScreen(a)
         val r = openNewRing(a[0] + plus.width / 2f, a[1] + plus.height / 2f)
-        r.postDelayed({ r.demoHover(1) }, 500)
+        r.postDelayed({ r.demoHover(hover) }, 500)
     }
+    fun demoTemplates() = fromTemplate()
     fun demoSearchOpen() { openSearch() }
     fun demoPlaces() { openPlaces() }
     fun demoSort() { openSort() }
