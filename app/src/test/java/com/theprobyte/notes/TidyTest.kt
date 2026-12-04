@@ -18,6 +18,7 @@ class TidyTest {
     @Test fun spaces() {
         assertEquals("One two, three. Four", tidy("one  two ,three . four"))
         assertEquals("Ends here\nNext", tidy("ends here   \nnext"))
+        assertEquals("In june. I think so", Tidy.tidy("in june .i think so"))
         assertEquals("  Kept indent", tidy("  kept indent"))
     }
 

@@ -105,7 +105,7 @@ class UndoPill(ctx: Context) : TextView(ctx) {
         val fresh = progressK < 0f || visibility != VISIBLE
         progressK = k.coerceIn(0f, 1f)
         if (fresh) { progressShown.snap(progressK); appear(message, 60 * 60_000L) }
-        else { text = message; removeCallbacks(hideLater); postDelayed(hideLater, 60 * 60_000L) }
+        else { text = message; reposition(); removeCallbacks(hideLater); postDelayed(hideLater, 60 * 60_000L) }
         progressShown.to(progressK)
         progressRun?.cancel()
         progressRun = Motion.run(this, progressShown, { invalidate() }, { progressRun = null })

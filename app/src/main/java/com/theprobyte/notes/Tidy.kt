@@ -47,6 +47,8 @@ object Tidy {
                 val next = if (j < n) t[j] else '\n'
                 if (free(i, j)) {
                     if (next == '\n') out.add(Fix(i, j, ""))
+                    // "june .i think": the full stop back against its word, a space after it.
+                    else if (next == '.' && t[i - 1].isLetter() && t.getOrNull(j + 1)?.isLetter() == true && t.getOrNull(j + 2) != '.' && free(j, j + 2)) { out.add(Fix(i, j + 1, ". ")); i = j + 1; continue }
                     // "two ,three": the comma back against its word, a space after it.
                     else if (next == ',' && t[i - 1].isLetter() && t.getOrNull(j + 1)?.isLetter() == true && free(j, j + 2)) { out.add(Fix(i, j + 1, ", ")); i = j + 1; continue }
                     else if ((next == ',' || next == '!' || next == '?' || (next == '.' && t.getOrNull(j + 1) != '.')) && t[i - 1].isLetterOrDigit() &&
@@ -129,18 +131,29 @@ object Tidy {
         return sb.toString()
     }
 
+    /** [t] tidied by the rules until nothing more changes (a space put in can start a sentence), [spans] kept on their words. */
+    fun tidy(t: String, spans: List<Span> = emptyList(), code: List<Span> = spans): String {
+        var now = t
+        repeat(3) {
+            val next = apply(now, rules(now, kept(now, code)), spans)
+            if (next == now) return now
+            now = next
+        }
+        return now
+    }
+
     /** [n]'s words tidied by the rules (no spelling). True if anything changed. */
     fun note(n: Note): Boolean {
         var changed = false
-        val nt = apply(n.title, rules(n.title))
+        val nt = tidy(n.title)
         if (nt != n.title) { n.title = nt; changed = true }
         for (b in n.blocks) when (b.kind) {
             Block.TEXT -> {
-                val t = apply(b.text, rules(b.text, kept(b.text, b.spans)), b.spans)
+                val t = tidy(b.text, b.spans)
                 if (t != b.text) { b.text = t; b.spans.removeAll { it.end <= it.start }; changed = true }
             }
             Block.LIST -> for (it in b.items) {
-                val t = apply(it.text, rules(it.text))
+                val t = tidy(it.text)
                 if (t != it.text) { it.text = t; changed = true }
             }
         }
