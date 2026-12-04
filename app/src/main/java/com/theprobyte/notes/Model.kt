@@ -272,6 +272,8 @@ class Block(val id: String = newId(), val kind: Int) {
     var y = 0f
     /** The page's videos and voice notes, floating where they were put (see [Note.page]). */
     var floats: MutableList<Block> = ArrayList()
+    /** What another version of Notes wrote here that this one doesn't know: kept, and written back as it was. */
+    var extra: JSONObject? = null
 
     /** What a numbered list shows before item [i]: "3." for the third, "b." for the second tucked under one. */
     fun numberOf(i: Int): String {
@@ -298,7 +300,7 @@ class Block(val id: String = newId(), val kind: Int) {
     fun assign(o: Block) {
         text = o.text; style = o.style; spans = o.spans; items = o.items; numbered = o.numbered
         pics = o.pics; drawings = o.drawings; captions = o.captions; floats = o.floats
-        tall = o.tall; w = o.w; x = o.x; y = o.y
+        tall = o.tall; w = o.w; x = o.x; y = o.y; extra = o.extra
     }
 
     /** Where each thing on a page starts going down (parts of the width): what's at or below [from] moves [by]. */
@@ -346,6 +348,7 @@ class Block(val id: String = newId(), val kind: Int) {
                 if (floats.isNotEmpty()) o.put("floats", JSONArray().apply { for (f in floats) put(f.toJson()) })
             }
         }
+        Kept.into(o, extra)
         return o
     }
 
@@ -388,7 +391,11 @@ class Block(val id: String = newId(), val kind: Int) {
 
         private fun q(v: Float) = (v * 10000).roundToInt() / 10000.0
 
-        fun fromJson(o: JSONObject): Block {
+        private val KNOWN = setOf("id", "t", "body", "s", "spans", "url", "a", "w", "x", "y", "n", "items", "tall", "pics", "drawings", "ink", "captions", "floats")
+
+        fun fromJson(o: JSONObject): Block = read(o).also { it.extra = Kept.rest(o, KNOWN) }
+
+        private fun read(o: JSONObject): Block {
             val id = o.optString("id").ifEmpty { newId() }
             return when (o.optString("t")) {
                 "list" -> Block(id, LIST).also { b ->
@@ -504,6 +511,9 @@ class Note(
      * notes, each where it was put, free of the lines. Down from the top of the words, in parts of the width.
      */
     var page: Block = Block.canvas(0f)
+
+    /** What another version of Notes wrote that this one doesn't know: kept, and written back as it was. */
+    var extra: JSONObject? = null
 
     /** Goes up each time it's kept, so a card knows to redraw (not saved). */
     var rev = 0
@@ -649,12 +659,18 @@ class Note(
             }
             o.put("files", a)
         }
+        Kept.into(o, extra)
         return o
     }
 
     companion object {
+        /** Everything this version reads (older notes' "list", "items", "body" and "spans" become blocks). */
+        private val KNOWN = setOf("id", "title", "blocks", "page", "color", "labels", "pinned", "archived", "trashed", "created", "edited",
+            "remind", "repeat", "every", "days", "untick", "locked", "order", "sealed", "files", "list", "items", "body", "spans")
+
         fun fromJson(o: JSONObject): Note {
             val n = Note(id = o.getString("id"))
+            n.extra = Kept.rest(o, KNOWN)
             n.title = o.optString("title")
             n.color = o.optInt("color").coerceIn(0, NoteColor.ALL.size - 1)
             o.optJSONArray("labels")?.let { a -> for (i in 0 until a.length()) n.labels.add(a.getString(i)) }
@@ -713,6 +729,25 @@ class Note(
             n.tidyPics()
             return n
         }
+    }
+}
+
+/**
+ * What a newer (or older) Notes wrote that this one doesn't read: kept beside the note and written back
+ * untouched, so moving between versions never drops a part of a note.
+ */
+object Kept {
+    /** [o]'s keys outside [known], or null if there are none. */
+    fun rest(o: JSONObject, known: Set<String>): JSONObject? {
+        var out: JSONObject? = null
+        for (k in o.keys()) if (k !in known) (out ?: JSONObject().also { out = it }).put(k, o.get(k))
+        return out
+    }
+
+    /** [extra]'s keys put back into [o] (never over what this version wrote). */
+    fun into(o: JSONObject, extra: JSONObject?) {
+        if (extra == null) return
+        for (k in extra.keys()) if (!o.has(k)) o.put(k, extra.get(k))
     }
 }
 
