@@ -58,6 +58,18 @@ object History {
         return md.joinToString("") { "%02x".format(it) }
     }
 
+    /**
+     * A locked note's [key]: keyed with [secret] (HMAC-SHA256), so the history doesn't keep a plain hash
+     * of words that are sealed. Marked "h:" so a plain one is told apart (and changed over once).
+     */
+    fun lockedKey(plain: String, secret: ByteArray): String {
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(javax.crypto.spec.SecretKeySpec(secret, "HmacSHA256"))
+        return "h:" + mac.doFinal(plain.toByteArray()).joinToString("") { "%02x".format(it) }
+    }
+
+    fun isLockedKey(k: String) = k.startsWith("h:")
+
     /** The names of the files (photos, voice notes) a version uses, so they're kept while it is. */
     fun files(o: JSONObject): List<String> {
         val a = o.optJSONArray("files") ?: return emptyList()

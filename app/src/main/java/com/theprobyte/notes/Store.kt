@@ -62,6 +62,7 @@ object Store {
     /** Reads everything in the background; [whenLoaded] runs (on the main thread) once it's there. */
     fun load(ctx: Context) {
         val app = ctx.applicationContext
+        filesDir = app.filesDir
         writer.execute {
             val d = Db(app)
             db = d
@@ -315,7 +316,7 @@ object Store {
             val d = db ?: return@execute
             try {
                 val o = org.json.JSONObject(json)
-                val key = History.key(o)
+                val key = historyKey(o, locked)
                 val newest = newestVersion(d, id)
                 when (History.onOpen(newest, key)) {
                     History.Step.ADD -> addVersion(d, id, edited, System.currentTimeMillis(), true, key, seal(json, locked), o)
@@ -390,7 +391,7 @@ object Store {
                 if (!fresh) continue
                 val o = v.getJSONObject("json")
                 if (Seal.isSealed(o)) continue
-                addVersion(d, id, v.optLong("at"), v.optLong("born"), true, History.key(o), seal(o.toString(), id in locked), o)
+                addVersion(d, id, v.optLong("at"), v.optLong("born"), true, historyKey(o, id in locked), seal(o.toString(), id in locked), o)
             } catch (e: Exception) { }
         }
     }
@@ -446,7 +447,7 @@ object Store {
             val d = db ?: return@execute
             try {
                 val o = org.json.JSONObject(json)
-                addVersion(d, id, at, at, true, History.key(o), seal(json, locked), o)
+                addVersion(d, id, at, at, true, historyKey(o, locked), seal(json, locked), o)
             } catch (e: Exception) { }
         }
     }
@@ -462,14 +463,14 @@ object Store {
                     if (c.moveToFirst()) {
                         val was = unseal(org.json.JSONObject(c.getString(0)))
                         if (!Seal.isSealed(was)) {
-                            addVersion(d, id, c.getLong(1), now, true, History.key(was), seal(was.toString(), locked), was)
+                            addVersion(d, id, c.getLong(1), now, true, historyKey(was, locked), seal(was.toString(), locked), was)
                             newest = newestVersion(d, id)
                         }
                     }
                 }
             }
             val o = org.json.JSONObject(json)
-            val key = History.key(o)
+            val key = historyKey(o, locked)
             when (History.onSave(newest, key, now)) {
                 History.Step.ADD -> addVersion(d, id, edited, now, false, key, stored, o)
                 History.Step.REPLACE -> d.writableDatabase.update("history", ContentValues().apply {
@@ -513,6 +514,41 @@ object Store {
     } catch (e: Exception) { null }
 
     // ---- Locked notes, sealed on the disk (see Seal) ----
+
+    private var filesDir: File? = null
+    @Volatile private var historySecret: ByteArray? = null
+
+    /**
+     * The secret a locked note's history fingerprints are keyed with: 32 random bytes, kept on the disk only
+     * sealed with the phone's key. Null if that key can't be had now (fingerprints stay plain until it can).
+     */
+    @Synchronized private fun historySecret(): ByteArray? {
+        historySecret?.let { return it }
+        val dir = filesDir ?: return null
+        val k = lockKey.key() ?: return null
+        val f = File(dir, "history.secret")
+        val aad = "com.theprobyte.notes/history-secret/v1".toByteArray()
+        val got = try {
+            if (f.exists()) Seal.decrypt(k, f.readBytes(), aad)
+            else {
+                val fresh = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+                val tmp = File(dir, "history.secret.tmp")
+                tmp.writeBytes(Seal.encrypt(k, fresh, aad))
+                if (!tmp.renameTo(f)) return null
+                fresh
+            }
+        } catch (e: Exception) { null } ?: return null
+        historySecret = got
+        return got
+    }
+
+    /** What counts as a change to [o], as History keeps it: for a locked note, keyed so its words can't be guessed from it. */
+    fun historyKey(o: org.json.JSONObject, locked: Boolean): String {
+        val plain = History.key(o)
+        if (!locked) return plain
+        val secret = historySecret() ?: return plain
+        return History.lockedKey(plain, secret)
+    }
 
     /** On the writer: a note's JSON as it's kept on the disk: sealed if it's locked (kept readable only if the key can't be had now). */
     private fun seal(json: String, locked: Boolean): String {
@@ -573,6 +609,15 @@ object Store {
                 val like = if (id in locked) "NOT LIKE" else "LIKE"
                 val off = d.readableDatabase.rawQuery("SELECT 1 FROM history WHERE note = ? AND json $like '%\"sealed\":{%' LIMIT 1", arrayOf(id)).use { it.moveToFirst() }
                 if (off) { resealHistory(d, id, id in locked); changed = true }
+            }
+            // Locked notes' history fingerprints kept as plain hashes (from before) are keyed now.
+            historySecret()?.let { secret ->
+                val rows = ArrayList<Pair<Long, String>>()
+                d.readableDatabase.rawQuery("SELECT row, note, key FROM history WHERE key NOT LIKE 'h:%'", null).use { c ->
+                    while (c.moveToNext()) if (c.getString(1) in locked) rows.add(c.getLong(0) to c.getString(2))
+                }
+                for ((row, k) in rows) d.writableDatabase.update("history", ContentValues().apply { put("key", History.lockedKey(k, secret)) }, "row = ?", arrayOf(row.toString()))
+                if (rows.isNotEmpty()) changed = true
             }
             if (changed) d.readableDatabase.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
         } catch (e: Exception) { }

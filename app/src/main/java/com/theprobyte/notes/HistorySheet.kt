@@ -62,7 +62,7 @@ class HistorySheet(private val host: MainActivity, private val note: Note, priva
     }
 
     private fun loaded(list: List<Version>) {
-        versions = History.earlier(list, History.key(org.json.JSONObject(note.toJson().toString())))
+        versions = History.earlier(list, Store.historyKey(org.json.JSONObject(note.toJson().toString()), note.locked))
         if (versions.isEmpty()) {
             when_.text = "No earlier versions yet. While you write, one is kept every couple of minutes, for 7 days"
             fill(note)

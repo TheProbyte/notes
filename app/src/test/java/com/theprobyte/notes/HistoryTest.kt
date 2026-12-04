@@ -54,6 +54,17 @@ class HistoryTest {
         assertNotEquals(k, History.key(json(n)))
     }
 
+    @Test fun aLockedNotesFingerprintIsKeyed() {
+        val n = Note(title = "PIN")
+        n.blocks[0].text = "4821"
+        val plain = History.key(json(n))
+        val a = History.lockedKey(plain, ByteArray(32) { 1 })
+        assertTrue(History.isLockedKey(a))
+        assertFalse(a.contains(plain.drop(2)))
+        assertEquals(a, History.lockedKey(plain, ByteArray(32) { 1 }))
+        assertNotEquals(a, History.lockedKey(plain, ByteArray(32) { 2 }))
+    }
+
     @Test fun versionsKnowTheirFiles() {
         val n = Note(title = "Walk")
         n.attachments.add(Attachment(kind = Attachment.IMAGE, file = "a.jpg", w = 10, h = 10))
