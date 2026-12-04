@@ -34,7 +34,9 @@ code habits. Read this before changing anything.
 
 ## Rules
 
-- Internet is for updates only (`Updater`: this repo's GitHub releases). Notes never sends a note anywhere.
+- Internet is for updates (`Updater`: this repo's GitHub releases) and for a YouTube video you press play on
+  (`VideoCard`: only the video's id goes to YouTube, through youtube-nocookie; nothing loads before you press
+  play). Notes never sends a note anywhere.
   Voice notes are written out on the phone (`Transcribe`: the offline recognizer only).
 - A locked note (`Locks`) shows nothing but its title on the board and in search, and nothing at all in the widget
   or a notification.
@@ -60,6 +62,7 @@ code habits. Read this before changing anything.
 | `Blocks.kt`, `RuleView.kt`, `CanvasView.kt`, `Ink.kt`, `Shapes.kt`, `CaptionSheet.kt` | `BlockEditor`: a note's blocks as views, moving between them (Enter on an empty item leaves a list, a list at the end keeps a line under it), typed shortcuts ("- ", "[] ", "# ", "## ", "> ", "---"), turning lines into a list, merging, finding; a canvas: tap a photo, drawing or words to pick it, drag to move, corners to size, all snapping, pinch, drawing, erasing, the lasso; pens (thinner when fast), colours (the wallpaper's too), smoothing, held strokes tidied into lines, ovals and boxes; words on a canvas |
 | `ChecklistView.kt`, `Sheets.kt`, `ImageScreen.kt` | Lists (drag, tuck, tick, swipe right to tick and left to take out, drag into another list, numbered, a total of prices; NoteScreen's list row: Numbered, Tick all, hold to remove ticked; items suggested from what was ticked or used before); colour, labels and reminder sheets (a month grid, weekdays and every N); a photo, grown out of its canvas (crop and turn it, trim a GIF: a new file is saved, the old one is kept for undo and swept a day later) |
 | `Gif.kt`, `RangeStrip.kt`, `VideoGifScreen.kt` | Notes' own GIF reader and writer; the frame strip with two handles; a video made into a GIF |
+| `Video.kt` | YouTube links in a note's words (`YouTube.find`: the id and where to start; the link stays words); `VideoStrip` under the words, a `VideoCard` per video (3 at most): dark glass with a play button, nothing loaded until play, then youtube-nocookie's player in a WebView in the card (full screen, Back leaves it; links out open the YouTube app), gone when the note closes |
 | `Transcribe.kt` | Voice notes written out by the phone's offline recognizer, with word times (tap a word to play from it) |
 | `Locks.kt`, `Seal.kt`, `History.kt`, `HistorySheet.kt`, `Export.kt` | Fingerprint locks; locked notes sealed on the disk (`Seal`: AES-256-GCM with the phone's Keystore key, `DeviceKey`; a backup password through PBKDF2); a note's versions for 7 days (kept in Store's `history` table; a locked note's told apart by a keyed fingerprint) and the slider to bring one back; a note as Markdown or a PDF, and `Send` (as words, a PDF, with voice notes) |
 | `Smoothness.kt` | Settings › Help › Show smoothness: slow frames, counted over the screen |

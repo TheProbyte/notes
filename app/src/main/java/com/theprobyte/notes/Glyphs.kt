@@ -23,7 +23,7 @@ object Glyphs {
         DICE, QR, FOLDER, MORE, FINGER, EYE, LOCK, CHECK, CLOSE, COPY, ID, RESTORE,
         CHECKLIST, IMAGE, MIC, BELL, PALETTE, PIN, PIN_FILLED, ARCHIVE, UNARCHIVE, LABEL, SHARE, PLAY, PAUSE, STOP, GRID, ROWS,
         TEXT, CAMERA, DOWNLOAD, CLOCK, ROTATE, CROP, UNDO, REDO, PEN, ERASER, LAYERS, WIDTH, BRUSH, LASSO, LOCK_OPEN, FIND, HISTORY, QUOTE, HEADING, RULE, UNTICK,
-        TRIM, SORT, GRIP, CALENDAR, PANEL }
+        TRIM, SORT, GRIP, CALENDAR, PANEL, OPEN }
 
     private val path = Path()
     private val r = RectF()
@@ -278,6 +278,10 @@ object Glyphs {
             G.CROP -> { line(7f, 3.5f, 7f, 17f); line(7f, 17f, 20.5f, 17f); line(3.5f, 7f, 17f, 7f); line(17f, 7f, 17f, 20.5f) }
             // A strip of frames with its two ends pulled in.
             G.TRIM -> { rect(3.5f, 7f, 20.5f, 17f, 2.5f); line(8f, 4.5f, 8f, 19.5f); line(16f, 4.5f, 16f, 19.5f) }
+            // Out to another app: an arrow leaving the top right corner of a box.
+            G.OPEN -> { path.reset(); path.moveTo(x(10.5f), y(5f)); path.lineTo(x(7f), y(5f)); path.quadTo(x(5f), y(5f), x(5f), y(7f)); path.lineTo(x(5f), y(17f))
+                path.quadTo(x(5f), y(19f), x(7f), y(19f)); path.lineTo(x(17f), y(19f)); path.quadTo(x(19f), y(19f), x(19f), y(17f)); path.lineTo(x(19f), y(13.5f)); c.drawPath(path, p)
+                line(11.5f, 12.5f, 19f, 5f); line(14f, 5f, 19f, 5f); line(19f, 5f, 19f, 10f) }
             G.RESTORE -> { r.set(x(4.5f), y(4.5f), x(19.5f), y(19.5f)); c.drawArc(r, 200f, 290f, false, p); line(4.5f, 6f, 5f, 10.5f); line(5f, 10.5f, 9.5f, 10f) }
         }
         p.strokeWidth = w

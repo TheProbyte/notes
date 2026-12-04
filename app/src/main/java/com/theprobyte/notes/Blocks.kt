@@ -48,6 +48,8 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
 
     private val d = resources.displayMetrics.density
     private val views = HashMap<String, View>()
+    /** Under words that link to YouTube videos: their cards (by the words' block). */
+    private val strips = HashMap<String, VideoStrip>()
     private var setting = false
     /** Where the cursor was last, kept while the keyboard is away (a menu open, say). */
     var last: Focus? = null
@@ -68,9 +70,14 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
 
     /** Lays out a view per block, reusing the ones that stay (so the keyboard stays put), then puts the cursor at [focus]. */
     fun build(focus: Focus? = null) {
-        val want = note.blocks.map { b -> views[b.id] ?: make(b).also { views[b.id] = it } }
+        val want = ArrayList<View>()
+        for (b in note.blocks) {
+            want.add(views[b.id] ?: make(b).also { views[b.id] = it })
+            videos(b)?.let { want.add(it) }
+        }
         val ids = note.blocks.map { it.id }.toHashSet()
         for (id in views.keys.toList()) if (id !in ids) views.remove(id)?.let { v -> (v as? CanvasView)?.release() }
+        for (id in strips.keys.toList()) if (id !in ids) strips.remove(id)?.release()
         for (i in childCount - 1 downTo 0) if (getChildAt(i) !in want) removeViewAt(i)
         for ((i, v) in want.withIndex()) {
             if (getChildAt(i) === v) continue
@@ -95,6 +102,7 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
                 }
                 v.minHeight = if (only && b === note.blocks.lastOrNull { it.kind == Block.TEXT }) (160 * d).toInt() else if (afterList) (48 * d).toInt() else 0
             }
+            strips[b.id]?.let { (it.layoutParams as LayoutParams).apply { topMargin = (10 * d).toInt(); bottomMargin = (4 * d).toInt() } }
         }
         requestLayout()
         if (focus != null) post { put(focus) }
@@ -115,7 +123,8 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
 
     /** Throws away every view and makes them again (after undo). */
     fun reset(focus: Focus? = null) {
-        removeAllViews()
+        // Videos stay where they are (one playing goes on), unless their link went with the undo.
+        for (i in childCount - 1 downTo 0) if (getChildAt(i) !is VideoStrip) removeViewAt(i)
         for (v in views.values) (v as? CanvasView)?.release()
         views.clear()
         build(focus)
@@ -138,6 +147,7 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         }
         e.setOnFocusChangeListener { _, has -> if (has) last = Focus(b.id, null, e.selectionStart) }
         val marker = Runnable { marks(e) }
+        val videoLater = Runnable { videosNow(b) }
         e.addTextChangedListener(object : TextWatcher {
             var at = 0
             var n = 0
@@ -149,6 +159,9 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
                 events.changed()
                 e.removeCallbacks(marker)
                 e.postDelayed(marker, 350)
+                // A pasted link shows its video at once; one typed, once typing pauses (not half-typed).
+                e.removeCallbacks(videoLater)
+                if (n > 1) videosNow(b) else if (strips.containsKey(b.id) || b.text.contains("youtu", ignoreCase = true)) e.postDelayed(videoLater, 350)
                 // Typed shortcuts, and Enter out of a heading or a quote: once the field has finished changing.
                 val t = b.text
                 if (n == 1 && b.style == Block.PLAIN) { val end = at + 1; shortcutAt(t, at)?.let { (start, kind) -> post { shortcut(b, start, end, kind) } } }
@@ -295,6 +308,28 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         e.setText(t)
         marks(e)
         setting = false
+    }
+
+    // ---- Videos ----
+
+    /**
+     * [b]'s videos: a card under its words for each YouTube video they link to (3 at most), made, changed or
+     * taken away to match. Null when there are none. Never for a note still sealed.
+     */
+    private fun videos(b: Block): VideoStrip? {
+        val found = if (b.kind == Block.TEXT && note.sealed == null) YouTube.find(b.text).take(3) else emptyList()
+        if (found.isEmpty()) { strips.remove(b.id)?.let { it.release(); Ui.detach(it) }; return null }
+        return strips.getOrPut(b.id) { VideoStrip(context, host) }.also { it.show(found, b.text) }
+    }
+
+    /** As the words change: their videos come and go right under them, nothing else moves. */
+    private fun videosNow(b: Block) {
+        if (b !in note.blocks) return
+        val e = views[b.id] ?: return
+        val s = videos(b) ?: return
+        if (s.parent === this) return
+        Ui.detach(s)
+        addView(s, indexOfChild(e) + 1, Ui.lp(top = (10 * d).toInt(), bottom = (4 * d).toInt()))
     }
 
     // ---- Things to act on: links, numbers, places, times ----
@@ -824,7 +859,10 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
     /** Lets go of any picked photo. */
     fun unpick() { for (o in views.values) (o as? CanvasView)?.select(null) }
 
-    fun release() { for (o in views.values) (o as? CanvasView)?.release() }
+    fun release() {
+        for (o in views.values) (o as? CanvasView)?.release()
+        for (s in strips.values) s.release()
+    }
 
     private companion object {
         const val CUT_LIST = 100
