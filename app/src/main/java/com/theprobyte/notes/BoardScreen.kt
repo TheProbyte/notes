@@ -1206,10 +1206,12 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
                 host.undo.show("Archived") { n.archived = false; Store.put(context, n, touch = false) }
             }
         }
-        // It went off the edge; once it's out of the board it comes back in the right place (or stays gone).
+        // It went off the edge: it leaves the board now (never showing again where it was for a moment),
+        // and is ready to come back (by the pill, or in another place) as it was.
+        grid.forget(c)
+        refresh()
         c.translationX = 0f
         c.alpha = 1f
-        grid.forget(c)
         if (f == Filter.Place.REMINDERS || f == Filter.Place.LABEL || f == Filter.Place.ALL || f in Filter.SMART) refresh()
     }
 

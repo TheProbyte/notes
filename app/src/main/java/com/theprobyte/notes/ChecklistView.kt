@@ -169,7 +169,9 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
             val r = box.getChildAt(i)
             if (r in want) continue
             // An item taken out fades where it was; one moving to the other part (ticked) just goes there.
-            if (r is Row && block.items.none { it === r.item } && built) Motion.fadeAway(box, r) else box.removeViewAt(i)
+            // (One swiped off has already gone: the rows under it close up, with no copy fading where it was.)
+            if (r is Row && r.swept) { box.removeViewAt(i); r.unsweep() }
+            else if (r is Row && block.items.none { it === r.item } && built) Motion.fadeAway(box, r) else box.removeViewAt(i)
         }
         for ((i, r) in want.withIndex()) {
             if (box.getChildAt(i) === r) continue
@@ -504,6 +506,12 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
         private val swipePaint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val swipeGlyph = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
         private val swipeRect = android.graphics.RectF()
+        /** Swiped all the way off: it's gone from view, and leaves without fading back in. */
+        var swept = false
+            private set
+
+        /** Ready to show again (brought back by the pill). */
+        fun unsweep() { swept = false; swipe = 0f; swipeRun?.cancel(); swipeRun = null; invalidate() }
 
         init {
             orientation = HORIZONTAL
@@ -638,7 +646,7 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
                 // Slides away, then goes (the pill can bring it back).
                 val s = Motion.leave(swipe)
                 s.to(-width.toFloat())
-                swipeRun = Motion.run(this, s, { v -> swipe = v; invalidate() }, { swipe = 0f; invalidate(); remove(item) })
+                swipeRun = Motion.run(this, s, { v -> swipe = v; invalidate() }, { swept = true; remove(item) })
                 return
             }
             if (way == 1) tick(item, !item.checked)
@@ -653,10 +661,12 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
                 val limit = minOf(width * 0.28f, 110 * d)
                 val k = (kotlin.math.abs(swipe) / limit).coerceIn(0f, 1f)
                 val right = swipe > 0
-                swipePaint.color = Retro.withAlpha(if (right) Retro.TEAL else Retro.BRICK, 0.12f + 0.3f * k)
+                // Past the point of no return, the wash fades with the item as it goes.
+                val leaving = if (!right && -swipe > limit) (1f - (-swipe - limit) / (width - limit).coerceAtLeast(1f)).coerceIn(0f, 1f) else 1f
+                swipePaint.color = Retro.withAlpha(if (right) Retro.TEAL else Retro.BRICK, (0.12f + 0.3f * k) * leaving)
                 swipeRect.set(0f, 2 * d, width.toFloat(), height - 2 * d)
                 c.drawRoundRect(swipeRect, 14 * d, 14 * d, swipePaint)
-                swipeGlyph.color = Retro.withAlpha(Retro.INK, 0.35f + 0.6f * k)
+                swipeGlyph.color = Retro.withAlpha(Retro.INK, (0.35f + 0.6f * k) * leaving)
                 swipeGlyph.strokeWidth = 1.8f * d
                 val cy = 20 * d
                 if (right) Glyphs.draw(c, if (item.checked) Glyphs.G.UNTICK else Glyphs.G.CHECK, 26 * d, cy, 20 * d, swipeGlyph)
