@@ -1592,7 +1592,8 @@ object Merge {
 @SuppressLint("ViewConstructor")
 class ColourDot(ctx: Context, private val color: Int, private val tap: () -> Unit) : View(ctx) {
     private val d = resources.displayMetrics.density
-    private val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
+    // Its own colour (inside apply, a bare `color` would be the paint's own: black).
+    private val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).also { it.color = color }
     private val ring = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { style = android.graphics.Paint.Style.STROKE; strokeWidth = 2 * d; this.color = Retro.INK }
     private val k = Motion.pop(0f)
     private var run: Motion.Runner? = null
