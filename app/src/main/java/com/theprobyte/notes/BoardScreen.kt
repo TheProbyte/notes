@@ -904,6 +904,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             tiles.add(MenuPop.Row(if (n.archived) "Unarchive" else "Archive", if (n.archived) Glyphs.G.UNARCHIVE else Glyphs.G.ARCHIVE, Retro.AVOCADO) { only(n) { archiveSelected(!n.archived) } })
             // A locked note's Send asks for your fingerprint first; it isn't copied from here.
             if (n.sealed == null) rows.add(MenuPop.Row("Send", Glyphs.G.SHARE) { post { Send.choose(host, this, plus, n) } })
+            if (n.sealed == null) rows.add(MenuPop.Row("Rename", Glyphs.G.EDIT) { post { rename(n) } })
             if (!n.locked && n.sealed == null) rows.add(MenuPop.Row("Make a copy", Glyphs.G.COPY) { copyOf(n) })
             rows.add(MenuPop.Row("Select", Glyphs.G.CHECK) { selected.add(n.id); c.chosen = true; Motion.squeeze(c, 1f, from = 0.95f); syncSelection() })
             rows.add(MenuPop.Row("Move to the trash", Glyphs.G.TRASH, Retro.BRICK, holdMs = 600L) { only(n) { trashSelected() } })
@@ -1239,6 +1240,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
                 tool(Glyphs.G.PALETTE, Retro.MUSTARD, "Colour") { colourSelected() }
                 tool(Glyphs.G.LABEL, Retro.TEAL, "Labels") { labelSelected() }
                 tool(if (allArchived) Glyphs.G.UNARCHIVE else Glyphs.G.ARCHIVE, Retro.AVOCADO, if (allArchived) "Unarchive" else "Archive") { archiveSelected(!allArchived) }
+                if (chosen.size == 1 && chosen[0].sealed == null) more.add(MenuPop.Row("Rename", Glyphs.G.EDIT) { val n = chosen[0]; clearSelection(); post { rename(n) } })
                 if (chosen.size == 1 && chosen[0].sealed == null) more.add(MenuPop.Row("Send", Glyphs.G.SHARE) { val n = chosen[0]; clearSelection(); post { Send.choose(host, this, plus, n) } })
                 if (chosen.none { it.locked || it.sealed != null }) more.add(MenuPop.Row(if (chosen.size == 1) "Make a copy" else "Make copies", Glyphs.G.COPY) {
                     val list = chosen
@@ -1334,6 +1336,17 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             val before = list.map { it.color }
             for (n in list) { n.color = c; Store.put(context, n, touch = false) }
             host.undo.show("Colour changed") { list.forEachIndexed { i, n -> n.color = before[i]; Store.put(context, n, touch = false) } }
+        }
+    }
+
+    /** A new title for [n], right from the board (the pill can put the old one back). */
+    private fun rename(n: Note) {
+        Sheets.rename(host, this, n) { t ->
+            val was = n.title
+            if (t == was) return@rename
+            n.title = t
+            Store.put(context, n, touch = false)
+            host.undo.show(if (t.isEmpty()) "Title taken off" else "Renamed") { n.title = was; Store.put(context, n, touch = false) }
         }
     }
 

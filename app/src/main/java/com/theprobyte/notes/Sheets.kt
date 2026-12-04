@@ -208,6 +208,39 @@ object Sheets {
         return show(screen, s)
     }
 
+    // ---- Rename ----
+
+    /** A new title for [note], typed in a field that starts with the one it has. [done] gets what was typed. */
+    fun rename(host: MainActivity, screen: Screen, note: Note, done: (String) -> Unit): Sheet {
+        val ctx = host
+        val d = ctx.resources.displayMetrics.density
+        val s = Sheet(ctx)
+        s.body.addView(Ui.title(ctx, "Rename", 24f), Ui.lp(bottom = (12 * d).toInt()))
+        val field = Ui.input(ctx, "Title")
+        field.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        field.imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE or android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN or
+            android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        field.setText(note.title)
+        field.setSelection(field.text.length)
+        var kept = false
+        fun keep() {
+            if (kept) return
+            kept = true
+            Buzz.buzz(field, Buzz.Kind.CONFIRM)
+            host.hideKeyboard()
+            done(field.text.toString().trim())
+            s.close()
+        }
+        field.setOnEditorActionListener { _, _, _ -> keep(); true }
+        val ok = RoundButton(ctx, Glyphs.G.CHECK, filled = true) { keep() }.apply { size = 44; contentDescription = "Keep this title" }
+        val pill = Ui.pill(ctx, null, field, ok)
+        pill.setPadding((16 * d).toInt(), (4 * d).toInt(), (4 * d).toInt(), (4 * d).toInt())
+        s.body.addView(pill, Ui.lp())
+        show(screen, s)
+        field.post { host.showKeyboard(field) }
+        return s
+    }
+
     // ---- Reminder ----
 
     /**
