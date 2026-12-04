@@ -38,4 +38,44 @@ class BackupTest {
         assertEquals(BackupStatus.WRITE, BackupStatus.of(java.io.IOException("broken pipe")))
         assertEquals("Couldn't write to the folder. Pick it again", BackupStatus.words(BackupStatus.WRITE))
     }
+
+    @Test fun mediaNoBackupNeedsFor30DaysIsSwept() {
+        val seen = mapOf("old.jpg" to now - 31 * day, "recent.jpg" to now - 10 * day, "used.jpg" to now - 40 * day)
+        val (keep, gone) = MediaSweep.plan(seen, listOf("old.jpg", "recent.jpg", "used.jpg", "new.jpg", "half.jpg.part"), setOf("used.jpg"), now)
+        assertEquals(setOf("old.jpg", "half.jpg.part"), gone)
+        assertEquals(now, keep["used.jpg"])
+        assertEquals(now - 10 * day, keep["recent.jpg"])
+        // First seen today: counted from today.
+        assertEquals(now, keep["new.jpg"])
+    }
+
+    @Test fun aDailyBackupHoldsTheWordsAndSaysWhereThePhotosAre() {
+        val n = Note(title = "Coast", body = "Bring water", labels = mutableListOf("Travel"))
+        n.attachments.add(Attachment(kind = Attachment.IMAGE, file = "a.jpg", w = 10, h = 10))
+        n.attachments.add(Attachment(kind = Attachment.AUDIO, file = "b.m4a", ms = 1000))
+        n.tidyPics()
+        val root = BackupFormat.root(listOf(n), listOf("Travel"), mapOf("Travel" to 5), BackupFormat.MEDIA_IN_FOLDER)
+        val back = BackupFormat.parse(org.json.JSONObject(root.toString()))
+        assertEquals(BackupFormat.MEDIA_IN_FOLDER, back.media)
+        assertEquals("Bring water", back.notes[0].text)
+        assertEquals(5, back.colors["Travel"])
+        assertEquals(listOf("a.jpg", "b.m4a"), BackupFormat.files(back.notes).toList())
+    }
+
+    @Test fun anOldAllInOneBackupStillReads() {
+        val old = """{"app":"notes","version":1,"labels":["Home"],"labelColors":{"Home":3},
+            "notes":[{"id":"n1","title":"Old","body":"plain words","created":1,"edited":2}, {"broken":true}]}"""
+        val back = BackupFormat.parse(org.json.JSONObject(old))
+        assertEquals(BackupFormat.MEDIA_IN_ZIP, back.media)
+        assertEquals(1, back.notes.size)
+        assertEquals("plain words", back.notes[0].text)
+        assertEquals(listOf("Home"), back.labels)
+    }
+
+    @Test fun onlyPlainFileNamesAreWritten() {
+        assertTrue(BackupFormat.safeName("a1b2.jpg"))
+        assertFalse(BackupFormat.safeName("../x.jpg"))
+        assertFalse(BackupFormat.safeName(".hidden"))
+        assertFalse(BackupFormat.safeName("a/b.jpg"))
+    }
 }

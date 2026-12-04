@@ -27,25 +27,28 @@ object Backup {
     private const val KEEP = 7
     private const val PREFIX = "Notes backup "
 
-    /** Writes everything to [out]. Runs on a background thread. */
-    fun write(ctx: Context, notes: List<Note>, labels: List<String>, out: OutputStream) {
+    /** The folder beside the daily zips that holds every photo, GIF and voice note once. */
+    const val MEDIA = "media"
+
+    /**
+     * Writes everything to [out] (a background thread). [withMedia]: the photos and voice notes go in
+     * the zip too (a backup saved by hand, all in one file); otherwise they're in the [MEDIA] folder
+     * beside it (the daily ones) and the zip holds only the words.
+     */
+    fun write(ctx: Context, notes: List<Note>, labels: List<String>, out: OutputStream, withMedia: Boolean = true) {
         Store.drain()
         ZipOutputStream(out.buffered()).use { z ->
-            val root = JSONObject().put("app", "notes").put("version", 1).put("labels", JSONArray(labels))
-                .put("labelColors", JSONObject(Store.labelColors.filterKeys { k -> labels.any { it.equals(k, true) } } as Map<*, *>))
-            val arr = JSONArray()
-            for (n in notes) arr.put(n.toJson())
-            root.put("notes", arr)
+            val colors = Store.labelColors.filterKeys { k -> labels.any { it.equals(k, true) } }
+            val root = BackupFormat.root(notes, labels, colors, if (withMedia) BackupFormat.MEDIA_IN_ZIP else BackupFormat.MEDIA_IN_FOLDER)
             z.putNextEntry(ZipEntry("notes.json"))
             z.write(root.toString().toByteArray())
             z.closeEntry()
+            if (!withMedia) return@use
             val dir = Store.media(ctx)
-            val done = HashSet<String>()
-            for (n in notes) for (a in n.attachments) {
-                if (!done.add(a.file)) continue
-                val f = File(dir, a.file)
+            for (name in BackupFormat.files(notes)) {
+                val f = File(dir, name)
                 if (!f.exists()) continue
-                z.putNextEntry(ZipEntry("media/" + a.file))
+                z.putNextEntry(ZipEntry("$MEDIA/$name"))
                 f.inputStream().use { it.copyTo(z) }
                 z.closeEntry()
             }
@@ -54,29 +57,27 @@ object Backup {
 
     class Restored(val added: Int, val updated: Int)
 
-    /** The labels' colours from the backup [read] last, for [merge] to put in place. */
-    @Volatile private var readColors: Map<String, Int> = emptyMap()
+    /**
+     * A backup as read: its notes and labels (and labels' colours), and the photos and voice notes it
+     * names that aren't on the phone yet ([missing]: a daily backup keeps them in the folder beside it).
+     */
+    class Read(val notes: List<Note>, val labels: List<String>, val colors: Map<String, Int>, val inFolder: Boolean) {
+        val missing = HashSet<String>()
+    }
 
-    /** Reads a backup; notes newer here are kept, missing ones added, files copied in. Background thread. */
-    fun read(ctx: Context, uri: Uri): Pair<List<Note>, List<String>> {
-        readColors = emptyMap()
-        val notes = ArrayList<Note>()
-        val labels = ArrayList<String>()
+    /** Reads a backup (an all-in-one zip, or a daily one whose files are in its folder); files in it are copied in. Background thread. */
+    fun read(ctx: Context, uri: Uri): Read {
+        var got: BackupFormat.Parsed? = null
         val dir = Store.media(ctx)
         ctx.contentResolver.openInputStream(uri)?.use { raw ->
             ZipInputStream(raw.buffered()).use { z ->
                 while (true) {
                     val e = z.nextEntry ?: break
                     when {
-                        e.name == "notes.json" -> {
-                            val o = JSONObject(z.readBytes().toString(Charsets.UTF_8))
-                            o.optJSONArray("labels")?.let { a -> for (i in 0 until a.length()) labels.add(a.getString(i)) }
-                            readColors = Store.readColors(o.optJSONObject("labelColors"))
-                            o.optJSONArray("notes")?.let { a -> for (i in 0 until a.length()) notes.add(Note.fromJson(a.getJSONObject(i))) }
-                        }
-                        e.name.startsWith("media/") -> {
-                            val name = e.name.removePrefix("media/")
-                            if (name.isEmpty() || name.contains('/') || name.startsWith(".")) continue
+                        e.name == "notes.json" -> got = BackupFormat.parse(JSONObject(z.readBytes().toString(Charsets.UTF_8)))
+                        e.name.startsWith("$MEDIA/") -> {
+                            val name = e.name.removePrefix("$MEDIA/")
+                            if (!BackupFormat.safeName(name)) continue
                             val f = File(dir, name)
                             if (!f.exists()) {
                                 val tmp = File(dir, "$name.part")
@@ -88,19 +89,42 @@ object Backup {
                 }
             }
         } ?: throw IllegalStateException("unreadable")
-        if (notes.isEmpty() && labels.isEmpty()) throw IllegalStateException("not a backup")
-        return notes to labels
+        val p = got ?: throw IllegalStateException("not a backup")
+        if (p.notes.isEmpty() && p.labels.isEmpty()) throw IllegalStateException("not a backup")
+        val r = Read(p.notes, p.labels, p.colors, p.media == BackupFormat.MEDIA_IN_FOLDER)
+        for (name in BackupFormat.files(p.notes)) if (!File(dir, name).exists()) r.missing.add(name)
+        return r
+    }
+
+    /**
+     * Copies the files [r] still misses from the backup folder [tree] (its [MEDIA] folder, or [tree]
+     * itself if it is one): background thread. What can't be found stays in [Read.missing].
+     */
+    fun fetchMedia(ctx: Context, tree: Uri, r: Read) {
+        if (r.missing.isEmpty()) return
+        try {
+            val root = Docs.root(tree)
+            val media = Docs.findDir(ctx, tree, root, MEDIA) ?: root
+            val dir = Store.media(ctx)
+            for (doc in Docs.list(ctx, tree, media)) {
+                if (doc.dir || doc.name !in r.missing) continue
+                try {
+                    val tmp = File(dir, doc.name + ".part")
+                    ctx.contentResolver.openInputStream(doc.uri)?.use { i -> tmp.outputStream().use { i.copyTo(it) } } ?: continue
+                    if (tmp.renameTo(File(dir, doc.name))) r.missing.remove(doc.name) else tmp.delete()
+                } catch (e: Exception) { }
+            }
+        } catch (e: Exception) { }
     }
 
     /** Puts a restored backup in place (main thread): adds what's missing, keeps the newer of two copies. */
-    fun merge(ctx: Context, notes: List<Note>, labels: List<String>): Restored {
+    fun merge(ctx: Context, r: Read): Restored {
         var added = 0
         var updated = 0
-        for (l in labels) Store.addLabel(l)
+        for (l in r.labels) Store.addLabel(l)
         // A label's colour comes over only if it has none here.
-        for ((l, c) in readColors) if (Store.labelColor(l) == 0) Store.setLabelColor(l, c)
-        readColors = emptyMap()
-        for (n in notes) {
+        for ((l, c) in r.colors) if (Store.labelColor(l) == 0) Store.setLabelColor(l, c)
+        for (n in r.notes) {
             val have = Store.get(n.id)
             if (have == null) { Store.put(ctx, n, touch = false); added++; Reminders.schedule(ctx, n) }
             else if (n.edited > have.edited) { Store.put(ctx, n, touch = false); updated++; Reminders.schedule(ctx, n) }
@@ -131,17 +155,7 @@ object Backup {
         running = true
         Thread {
             val problem = try {
-                val cr = app.contentResolver
-                val dirDoc = DocumentsContract.buildDocumentUriUsingTree(folder, DocumentsContract.getTreeDocumentId(folder))
-                val name = fileName(now)
-                val existing = list(app, folder)
-                val target = existing.firstOrNull { it.first == name }?.second
-                    ?: DocumentsContract.createDocument(cr, dirDoc, "application/zip", name)
-                    ?: throw java.io.FileNotFoundException("no file")
-                cr.openOutputStream(target, "wt")?.use { write(app, notes, labels, it) } ?: throw java.io.FileNotFoundException("no stream")
-                // Only the newest 7 days are kept.
-                val old = existing.filter { it.first.startsWith(PREFIX) && it.first != name }.sortedByDescending { it.first }.drop(KEEP - 1)
-                for (o in old) try { DocumentsContract.deleteDocument(cr, o.second) } catch (e: Exception) { }
+                toFolder(app, folder, notes, labels, now)
                 BackupStatus.OK
             } catch (e: Throwable) { BackupStatus.of(e) }
             main.post {
@@ -152,6 +166,54 @@ object Backup {
                 done?.invoke(problem == BackupStatus.OK)
             }
         }.start()
+    }
+
+    /**
+     * The daily backup into the picked folder: first each photo, GIF and voice note not already in its
+     * [MEDIA] folder (whole files only), then the day's zip with the words, then the old zips past the
+     * newest 7 and media no backup has needed for 30 days are swept. Background thread.
+     */
+    private fun toFolder(app: Context, tree: Uri, notes: List<Note>, labels: List<String>, now: Long) {
+        val root = Docs.root(tree)
+        val media = Docs.dir(app, tree, root, MEDIA)
+        val there = Docs.list(app, tree, media)
+        val byName = there.associateBy { it.name }
+        val local = Store.media(app)
+        val used = BackupFormat.files(notes)
+        for (name in used) {
+            val f = File(local, name)
+            if (!f.exists()) continue
+            val have = byName[name]
+            // Each file is written once (a file's name never changes what's in it).
+            if (have != null && (have.size == f.length() || have.size == 0L)) continue
+            Docs.write(app, media, name, Media.mime(name), there) { o -> f.inputStream().use { it.copyTo(o) } }
+        }
+        val name = fileName(now)
+        val existing = Docs.list(app, tree, root)
+        Docs.write(app, root, name, "application/zip", existing) { write(app, notes, labels, it, withMedia = false) }
+        // Only the newest 7 days are kept.
+        val old = existing.filter { !it.dir && it.name.startsWith(PREFIX) && it.name.endsWith(".zip") && it.name != name }
+            .sortedByDescending { it.name }.drop(KEEP - 1)
+        for (o in old) Docs.delete(app, o.uri)
+        sweep(app, tree, media, used, now)
+    }
+
+    /**
+     * Media in the backup folder no backup has needed for 30 days goes (the 7 daily zips only ever
+     * need the last week's). When each file was last needed is kept on the phone.
+     */
+    private fun sweep(app: Context, tree: Uri, media: Uri, used: Set<String>, now: Long) {
+        val book = File(app.filesDir, "backup-media.json")
+        val seen = HashMap<String, Long>()
+        try { JSONObject(book.readText()).let { o -> for (k in o.keys()) seen[k] = o.optLong(k) } } catch (e: Exception) { }
+        val there = Docs.list(app, tree, media).filter { !it.dir }
+        val (keep, gone) = MediaSweep.plan(seen, there.map { it.name }, used, now)
+        for (d in there) if (d.name in gone) Docs.delete(app, d.uri)
+        try {
+            val tmp = File(app.filesDir, "backup-media.json.part")
+            tmp.writeText(JSONObject(keep as Map<*, *>).toString())
+            tmp.renameTo(book)
+        } catch (e: Exception) { }
     }
 
     /**
@@ -182,16 +244,6 @@ object Backup {
             p.lastBackup > 0 -> "Worked " + SettingsUi.ago(p.lastBackup)
             else -> "Not tried yet"
         }
-    }
-
-    /** The files in the backup folder: name and address. */
-    private fun list(ctx: Context, tree: Uri): List<Pair<String, Uri>> {
-        val kids = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-        val out = ArrayList<Pair<String, Uri>>()
-        ctx.contentResolver.query(kids, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
-            while (c.moveToNext()) out.add(c.getString(1) to DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0)))
-        }
-        return out
     }
 
     /** Debug builds' screenshots only: a made-up folder's name, so Settings › Backups shows backups on. */
@@ -257,4 +309,71 @@ object BackupStatus {
 
     /** At most once a day. */
     fun nagDue(lastNag: Long, now: Long): Boolean = now - lastNag >= NAG_GAP || now < lastNag
+}
+
+/**
+ * What a backup's notes.json holds, in plain Kotlin (so it can be tested off the phone): every note as
+ * JSON, the labels and their colours, and where the photos and voice notes are ([MEDIA_IN_ZIP]: in the
+ * zip beside it; [MEDIA_IN_FOLDER]: in the media folder beside the zip). Version 1 backups (always all
+ * in one zip) read the same.
+ */
+object BackupFormat {
+    const val VERSION = 2
+    const val MEDIA_IN_ZIP = "zip"
+    const val MEDIA_IN_FOLDER = "folder"
+
+    class Parsed(val notes: List<Note>, val labels: List<String>, val colors: Map<String, Int>, val media: String)
+
+    fun root(notes: Collection<Note>, labels: List<String>, colors: Map<String, Int>, media: String): JSONObject {
+        val root = JSONObject().put("app", "notes").put("version", VERSION).put("media", media).put("labels", JSONArray(labels))
+            .put("labelColors", JSONObject(colors as Map<*, *>))
+        val arr = JSONArray()
+        for (n in notes) arr.put(n.toJson())
+        root.put("notes", arr)
+        return root
+    }
+
+    fun parse(o: JSONObject): Parsed {
+        val labels = ArrayList<String>()
+        o.optJSONArray("labels")?.let { a -> for (i in 0 until a.length()) labels.add(a.getString(i)) }
+        val colors = HashMap<String, Int>()
+        o.optJSONObject("labelColors")?.let { c -> for (k in c.keys()) { val v = c.optInt(k); if (v in 1 until NoteColor.ALL.size) colors[k] = v } }
+        val notes = ArrayList<Note>()
+        o.optJSONArray("notes")?.let { a ->
+            // One note that can't be read doesn't stop the rest.
+            for (i in 0 until a.length()) try { notes.add(Note.fromJson(a.getJSONObject(i))) } catch (e: Exception) { }
+        }
+        return Parsed(notes, labels, colors, o.optString("media", MEDIA_IN_ZIP))
+    }
+
+    /** Every file the notes use, each once. */
+    fun files(notes: Collection<Note>): LinkedHashSet<String> {
+        val out = LinkedHashSet<String>()
+        for (n in notes) for (a in n.attachments) if (safeName(a.file)) out.add(a.file)
+        return out
+    }
+
+    /** A plain file name (no folders, nothing hidden), safe to write into Notes' own media folder. */
+    fun safeName(name: String): Boolean = name.isNotEmpty() && !name.contains('/') && !name.contains('\\') && !name.startsWith(".") && name.length < 200
+}
+
+/**
+ * Which files in the backup folder's media go: one no backup has needed for 30 days, and parts left
+ * from a write that never finished. [seen] is when each file was last needed; what comes back is the
+ * book to keep and the names to delete.
+ */
+object MediaSweep {
+    const val KEEP = 30 * 24 * 3600_000L
+
+    fun plan(seen: Map<String, Long>, there: Collection<String>, used: Set<String>, now: Long): Pair<Map<String, Long>, Set<String>> {
+        val keep = HashMap<String, Long>()
+        val gone = HashSet<String>()
+        for (name in there) {
+            if (name.endsWith(".part")) { gone.add(name); continue }
+            // First seen now: it counts from today (a file from another phone, say).
+            val last = if (name in used) now else seen[name] ?: now
+            if (now - last > KEEP) gone.add(name) else keep[name] = last
+        }
+        return keep to gone
+    }
 }

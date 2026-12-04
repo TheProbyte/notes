@@ -520,7 +520,7 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
                 keep("last", Ui.row(context, "Last backup", Backup.lastResult(context) + if (last > 0) " · last worked " + SettingsUi.ago(last) else "")),
             )
         } else if (folder == null) {
-            group(keep("auto", SettingsUi.link(context, "Daily backups: off", "Pick a folder once (Syncthing's, say); Notes saves every note and photo there each day and keeps 7") { pickFolder() }))
+            group(keep("auto", SettingsUi.link(context, "Daily backups: off", "Pick a folder once (Syncthing's, say); Notes saves every note there each day and keeps 7, with each photo kept once beside them") { pickFolder() }))
         } else {
             val problem = prefs.backupProblem
             group(
@@ -579,17 +579,35 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
         host.openFile("application/zip") { uri ->
             if (uri == null) return@openFile
             host.note("Reading the backup…")
+            val folder = prefs.backupFolder?.let { Uri.parse(it) }
             Thread {
                 val got = try { Backup.read(context, uri) } catch (e: Exception) { null }
+                // A daily backup's photos are in the folder beside it: the backup folder here, if it's that one.
+                if (got != null && folder != null) Backup.fetchMedia(context, folder, got)
                 main.post {
-                    if (got == null || got.first.isEmpty()) { host.note("That isn't a Notes backup"); return@post }
-                    val r = Backup.merge(context, got.first, got.second)
-                    Reminders.scheduleAll(context)
-                    host.note(if (r.added == 0 && r.updated == 0) "Everything in it is here already" else "Added ${r.added}, brought ${r.updated} up to date")
-                    build()
+                    if (got == null || got.notes.isEmpty()) { host.note("That isn't a Notes backup"); return@post }
+                    if (got.missing.isEmpty()) { restored(got); return@post }
+                    // Its photos and voice notes are elsewhere: the folder it came from is asked for once.
+                    host.undo.note("Now pick the folder the backup is in, so its photos come too", 4000L)
+                    host.openFolder { tree ->
+                        if (tree == null || tree == Uri.EMPTY) { restored(got); return@openFolder }
+                        Thread {
+                            Backup.fetchMedia(context, tree, got)
+                            main.post { restored(got) }
+                        }.start()
+                    }
                 }
             }.start()
         }
+    }
+
+    /** A backup that's been read goes in; the pill says what came. */
+    private fun restored(got: Backup.Read) {
+        val r = Backup.merge(context, got)
+        Reminders.scheduleAll(context)
+        val lost = if (got.missing.isEmpty()) "" else " (${got.missing.size} photos or voice notes weren't found)"
+        host.undo.note((if (r.added == 0 && r.updated == 0) "Everything in it is here already" else "Added ${r.added}, brought ${r.updated} up to date") + lost, 4000L)
+        build()
     }
 
     // ---- Google Keep ----
