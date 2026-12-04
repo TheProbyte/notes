@@ -54,6 +54,8 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
     /** An item's words changed, or its cursor moved (the editor marks links and times in it, and offers them above the dock). */
     var onTyped: ((EditText) -> Unit)? = null
     var onSelection: ((NoteEdit, Int, Int) -> Unit)? = null
+    /** Rows were picked, or let go (see [pickedItems]). */
+    var onRows: ((ChecklistView) -> Unit)? = null
 
     init {
         orientation = VERTICAL
@@ -327,6 +329,195 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
         build()
         onChange()
         host.undo.show("Item removed") { block.items.add(at.coerceIn(0, block.items.size), item); build(); onChange() }
+    }
+
+    // ---- Picking rows ----
+    // Hold an item's words (they're selected, as anywhere) and carry on down or up past its row: every row
+    // the finger passes is picked, lit in mustard. Then a tap on a row adds it or takes it out, and the dock
+    // offers what to do with them all. Near the top or bottom of the screen, the note scrolls along.
+
+    private val picked = LinkedHashSet<String>()
+    private var picking = false
+    private var tapPicks = false
+    private var pickDown: Row? = null
+    private var pickX = 0f
+    private var pickY = 0f
+    private var pickLastY = 0f
+    private val pickSlop = android.view.ViewConfiguration.get(ctx).scaledTouchSlop
+
+    /** The picked items, in the list's order. */
+    fun pickedItems(): List<Item> = block.items.filter { it.id in picked }
+    val hasPicked get() = picked.isNotEmpty()
+
+    /** Lets every picked row go. */
+    fun clearPicked() {
+        if (picked.isEmpty()) return
+        picked.clear()
+        for (r in rows.values) r.invalidate()
+        onRows?.invoke(this)
+    }
+
+    /** The rows as they show, top to bottom (ticked ones under the rest when they're kept below). */
+    private fun shownRows(): List<Row> {
+        val out = ArrayList<Row>()
+        for (box in listOf(open, done)) if (box.visibility == View.VISIBLE) for (i in 0 until box.childCount) (box.getChildAt(i) as? Row)?.let { out.add(it) }
+        return out
+    }
+
+    /** The row at [rawY] on the screen; past the ends, the first or last ([exact]: none). */
+    private fun rowAt(rawY: Float, exact: Boolean): Row? {
+        val shown = shownRows()
+        val at = IntArray(2)
+        for (r in shown) {
+            r.getLocationOnScreen(at)
+            if (rawY >= at[1] && rawY < at[1] + r.height) return r
+        }
+        if (exact || shown.isEmpty()) return null
+        shown.first().getLocationOnScreen(at)
+        return if (rawY < at[1]) shown.first() else shown.last()
+    }
+
+    private fun pickTo(rawY: Float) {
+        val shown = shownRows()
+        val a = shown.indexOf(pickDown ?: return)
+        val b = shown.indexOf(rowAt(rawY, exact = false))
+        if (a < 0 || b < 0) return
+        val now = shown.subList(minOf(a, b), maxOf(a, b) + 1).map { it.item.id }
+        if (now == picked.toList()) return
+        picked.clear(); picked.addAll(now)
+        Buzz.buzz(this, Buzz.Kind.TICK)
+        for (r in rows.values) r.invalidate()
+        onRows?.invoke(this)
+    }
+
+    // Near the top or bottom of the screen while picking: the note scrolls and the picking follows.
+    private val pickScroll = object : Runnable {
+        override fun run() {
+            if (!picking) return
+            val sc = scroller ?: return
+            val at = IntArray(2)
+            sc.getLocationOnScreen(at)
+            val edge = 72 * d
+            val top = at[1] + edge
+            val bottom = at[1] + sc.height - sc.paddingBottom - edge
+            val by = when {
+                pickLastY < top -> -((top - pickLastY) / edge).coerceAtMost(1f) * 14 * d
+                pickLastY > bottom -> ((pickLastY - bottom) / edge).coerceAtMost(1f) * 14 * d
+                else -> 0f
+            }
+            if (by != 0f) { sc.scrollBy(0, by.toInt()); pickTo(pickLastY) }
+            postOnAnimation(this)
+        }
+    }
+
+    private fun cancelChildren(e: MotionEvent) {
+        val cancel = MotionEvent.obtain(e).apply { action = MotionEvent.ACTION_CANCEL }
+        super.dispatchTouchEvent(cancel)
+        cancel.recycle()
+    }
+
+    override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+        if (readOnly || dragging != null) return super.dispatchTouchEvent(e)
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                picking = false
+                pickDown = rowAt(e.rawY, exact = true)
+                pickX = e.rawX; pickY = e.rawY
+                // While rows are picked, a tap on a row adds it or takes it out (it doesn't type).
+                tapPicks = picked.isNotEmpty()
+                if (tapPicks) return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (picking) { pickLastY = e.rawY; pickTo(e.rawY); return true }
+                if (tapPicks) {
+                    if (kotlin.math.hypot(e.rawX - pickX, e.rawY - pickY) > pickSlop) tapPicks = false
+                    return true
+                }
+                val r = pickDown
+                if (r != null && r.edit.hasSelection()) {
+                    val at = IntArray(2)
+                    r.getLocationOnScreen(at)
+                    val past = 8 * d
+                    if (e.rawY < at[1] - past || e.rawY > at[1] + r.height + past) {
+                        // Out of the item's own row with words held: from here it picks rows.
+                        picking = true
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        cancelChildren(e)
+                        r.edit.setSelection(r.edit.selectionEnd)
+                        r.edit.clearFocus()
+                        host.hideKeyboard()
+                        picked.clear()
+                        pickLastY = e.rawY
+                        pickTo(e.rawY)
+                        postOnAnimation(pickScroll)
+                        return true
+                    }
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (picking) {
+                    picking = false
+                    removeCallbacks(pickScroll)
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    onRows?.invoke(this)
+                    return true
+                }
+                if (tapPicks) {
+                    tapPicks = false
+                    val r = if (e.actionMasked == MotionEvent.ACTION_UP) rowAt(e.rawY, exact = true) else null
+                    if (r != null) {
+                        if (!picked.remove(r.item.id)) picked.add(r.item.id)
+                        Buzz.buzz(this, Buzz.Kind.TICK)
+                        r.invalidate()
+                        onRows?.invoke(this)
+                    }
+                    return true
+                }
+            }
+        }
+        if (tapPicks) return true
+        return super.dispatchTouchEvent(e)
+    }
+
+    /** For screenshots: items [from] to [to] picked. */
+    fun demoPick(from: Int, to: Int) {
+        picked.clear()
+        picked.addAll(block.items.drop(from).take(to - from + 1).map { it.id })
+        for (r in rows.values) r.invalidate()
+        onRows?.invoke(this)
+    }
+
+    /** The picked items' words, one to a line. */
+    fun pickedText(): String = pickedItems().joinToString("\n") { it.text }
+
+    /** Takes the picked items out of the list. */
+    fun removePicked() {
+        val gone = pickedItems().toSet()
+        if (gone.isEmpty()) return
+        block.items.removeAll(gone)
+        picked.clear()
+        build()
+        onChange()
+        onRows?.invoke(this)
+    }
+
+    /** Ticks every picked item (or unticks them, if they're all ticked already). */
+    fun tickPicked() {
+        val items = pickedItems()
+        if (items.isEmpty()) return
+        val on = !items.all { it.checked }
+        for (it in items) it.checked = on
+        Buzz.buzz(this, if (on) Buzz.Kind.CONFIRM else Buzz.Kind.SOFT)
+        for (r in rows.values) r.sync()
+        postDelayed({ build(); onChange() }, if (ticksBelow) 260L else 0L)
+        if (!ticksBelow) onChange()
+    }
+
+    /** Puts new words in items (Clean up), keeping everything else about them. */
+    fun setTexts(texts: Map<String, String>) {
+        for (it in block.items) texts[it.id]?.let { t -> it.text = t; rows[it.id]?.setText(t) }
+        refreshTotal()
+        onChange()
     }
 
     // ---- Dragging a row ----
@@ -656,6 +847,12 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
         }
 
         override fun dispatchDraw(c: Canvas) {
+            if (item.id in picked) {
+                // Picked: lit in mustard, edge to edge.
+                swipePaint.color = Retro.withAlpha(Retro.MUSTARD, 0.2f)
+                swipeRect.set(0f, 1 * d, width.toFloat(), height - 1 * d)
+                c.drawRoundRect(swipeRect, 12 * d, 12 * d, swipePaint)
+            }
             if (swipe != 0f) {
                 // What letting go will do, showing under the item as it slides.
                 val limit = minOf(width * 0.28f, 110 * d)

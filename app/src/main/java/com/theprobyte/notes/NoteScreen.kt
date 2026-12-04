@@ -196,6 +196,11 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private var suggestShown = false
     private var pastItems: List<String> = emptyList()
     private var listShown = false
+    // Rows picked in a list (hold an item's words and drag past its row), and the dock's row for them.
+    private var rowsList: ChecklistView? = null
+    private var rowsBar: View? = null
+    private var rowsCount: TextView? = null
+    private var rowsTick: TextView? = null
     private val focusWatch = android.view.ViewTreeObserver.OnGlobalFocusChangeListener { _, now ->
         // Tapping into words lets go of a picked photo, drawing or words on a canvas.
         if (now is android.widget.EditText && picked != null) editor.unpick()
@@ -657,6 +662,31 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         }
         listBar = listScroll
         dock.addView(listScroll, Ui.lp(bottom = (10 * d).toInt()))
+        // Rows picked in a list: how many, and what to do with them all.
+        val rowsRow = Ui.hbox(context)
+        rowsRow.gravity = Gravity.CENTER_VERTICAL
+        rowsCount = Ui.text(context, "", 14f, Fonts.bodyMedium, Retro.DIM).also {
+            it.setPadding((6 * d).toInt(), 0, (10 * d).toInt(), 0)
+            rowsRow.addView(it, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP))
+        }
+        rowsRow.addView(formatPill("Copy") { copyRows(cut = false) }, pillLp())
+        rowsRow.addView(formatPill("Cut") { copyRows(cut = true) }, pillLp())
+        rowsTick = formatPill("Tick") { rowsDo { l -> val on = !l.pickedItems().all { it.checked }; l.tickPicked(); if (on) "Ticked" else "Unticked" } }
+        rowsRow.addView(rowsTick, pillLp())
+        rowsRow.addView(formatPill("Clean up") { cleanRows() }, pillLp())
+        rowsRow.addView(HoldPill(context, "Remove", Retro.BRICK, 600L, { host.note(it) }) {
+            rowsDo { l -> val n = l.pickedItems().size; l.removePicked(); if (n == 1) "1 item taken out" else "$n items taken out" }
+        }.also { it.setPadding(it.paddingLeft, 0, it.paddingRight, 0) }, pillLp())
+        rowsRow.addView(formatPill("Done") { rowsList?.clearPicked() }.apply { setTextColor(Retro.DIM) }, pillLp())
+        val rowsScroll = android.widget.HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            clipToPadding = false
+            addView(rowsRow)
+            visibility = View.GONE
+        }
+        rowsBar = rowsScroll
+        dock.addView(rowsScroll, Ui.lp(bottom = (10 * d).toInt()))
         suggestRow.visibility = View.GONE
         dock.addView(suggestRow, Ui.lp(bottom = (10 * d).toInt()))
         smartPill = formatPill("") { smartFound?.let { act(it) } }
@@ -1156,6 +1186,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     // A tap anywhere off a picked photo, drawing or words lets it go (the dock's tools for it don't).
     private var offFrom: CanvasView? = null
     private var frameOff = false
+    private var rowsOff = false
     private var onlyLetGo = false
     private var offX = 0f
     private var offY = 0f
@@ -1169,8 +1200,10 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             offFrom = if (c != null && sel != null && drawingOn == null && !c.rectOnScreen(sel).apply { inset(-44 * d, -64 * d) }.contains(e.rawX, e.rawY) && !over(page.dock, e)) c else null
             // A framed video or voice note: a tap anywhere else lets it go.
             frameOff = editor.framedView?.let { f -> !over(f, e) && !over(page.dock, e) } ?: false
+            // Rows picked in a list: a tap off the list lets them go.
+            rowsOff = rowsList?.let { l -> !over(l, e) && !over(page.dock, e) } ?: false
             // A tap off it only lets it go (no cursor, no keyboard): the next tap types. One on another thing picks that.
-            onlyLetGo = (offFrom != null || frameOff) && !over(head, e) && !editor.page.claims(e.rawX, e.rawY) && !editor.page.canvas.thingUnder(e.rawX, e.rawY)
+            onlyLetGo = rowsOff || (offFrom != null || frameOff) && !over(head, e) && !editor.page.claims(e.rawX, e.rawY) && !editor.page.canvas.thingUnder(e.rawX, e.rawY)
             offX = e.rawX; offY = e.rawY
         }
         val tap = kotlin.math.hypot(e.rawX - offX, e.rawY - offY) < android.view.ViewConfiguration.get(context).scaledTouchSlop
@@ -1180,8 +1213,10 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             cancel.recycle()
             if (offFrom != null && picked === offFrom) editor.unpick()
             if (frameOff) editor.unframe()
+            if (rowsOff) rowsList?.clearPicked()
             offFrom = null
             frameOff = false
+            rowsOff = false
             onlyLetGo = false
             return true
         }
@@ -2096,6 +2131,68 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         host.undo.show(if (n == 1) "1 ticked item taken out" else "Ticked items taken out") { editor.restoreItems(l, was); syncListRow() }
     }
 
+    // ---- Rows picked in a list ----
+
+    override fun rows(list: ChecklistView) {
+        if (list.hasPicked) {
+            if (rowsList !== list) rowsList?.clearPicked()
+            rowsList = list
+            val items = list.pickedItems()
+            rowsCount?.text = if (items.size == 1) "1 item" else "${items.size} items"
+            rowsTick?.text = if (items.all { it.checked }) "Untick" else "Tick"
+            if (formatShown) { formatShown = false; Motion.show(formatRow, false, 12f) }
+            rowsBar?.let { if (it.visibility != View.VISIBLE) Motion.show(it, true, 12f) }
+        } else if (rowsList === list) {
+            rowsList = null
+            rowsBar?.let { Motion.show(it, false, 12f) }
+        }
+    }
+
+    /** Does [act] to the picked rows as one step (undo puts it all back), says what it did, and lets them go. */
+    private fun rowsDo(act: (ChecklistView) -> String) {
+        val l = rowsList ?: return
+        commit()
+        val said = act(l)
+        changed()
+        commit()
+        l.clearPicked()
+        host.undo.show(said) { undo() }
+    }
+
+    private fun copyRows(cut: Boolean) {
+        val l = rowsList ?: return
+        val n = l.pickedItems().size
+        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("Items", l.pickedText()))
+        val what = if (n == 1) "1 item" else "$n items"
+        if (cut) rowsDo { it.removePicked(); "$what cut" }
+        else { l.clearPicked(); host.note("$what copied") }
+    }
+
+    /** Clean up for the picked items: capitals, spaces, a lone "i", then spelling. */
+    private fun cleanRows() {
+        val l = rowsList ?: return
+        val items = l.pickedItems()
+        val tidied = items.associate { it.id to Tidy.tidy(it.text) }
+        val sp = Tidy.Speller(context)
+        val finish = { fixed: Map<String, String>, spelled: Int ->
+            val changedAny = items.any { fixed[it.id] != it.text }
+            if (!changedAny) { l.clearPicked(); host.note("Already tidy") }
+            else rowsDo { it.setTexts(fixed); if (spelled > 0) "Cleaned up, " + (if (spelled == 1) "1 word" else "$spelled words") + " spelled right" else "Cleaned up" }
+        }
+        if (!sp.there) { finish(tidied, 0); return }
+        sp.check(items.map { tidied.getValue(it.id).let { t -> t to Tidy.kept(t) } }, {}) { all ->
+            if (rowsList !== l) return@check
+            var spelled = 0
+            val fixed = items.withIndex().associate { (i, it) ->
+                val f = all.getOrNull(i).orEmpty()
+                spelled += f.size
+                it.id to Tidy.apply(tidied.getValue(it.id), f)
+            }
+            finish(fixed, spelled)
+        }
+    }
+
     // ---- Suggestions while typing an item ----
 
     override fun typingItem(list: ChecklistView, item: Item, edit: android.widget.EditText, text: String) {
@@ -2233,6 +2330,11 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         e.text.append("\nthen  i went home .teh shop was shut ,so i left")
         e.setSelection(from + 1, e.text.length)
         if (run) postDelayed({ cleanSelection() }, 1200)
+    }
+    /** For screenshots: 3 rows of the first list picked, the dock's row for them showing. */
+    fun demoRows() {
+        val b = note.blocks.firstOrNull { it.kind == Block.LIST } ?: return
+        (editor.viewOf(b) as? ChecklistView)?.demoPick(0, 2)
     }
     fun demoSelect() {
         val b = note.blocks.firstOrNull { it.kind == Block.TEXT } ?: return

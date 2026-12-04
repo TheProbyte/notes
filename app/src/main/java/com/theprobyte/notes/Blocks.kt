@@ -49,6 +49,8 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         fun writeOut(a: Attachment) {}
         /** Photos, drawings, videos or voice notes that were among the blocks went onto the page (see absorb). */
         fun absorbed() {}
+        /** Rows of [list] were picked, or let go. */
+        fun rows(list: ChecklistView) {}
     }
 
     /** Where the cursor is: a block, and an item in it for a list, and how far in. */
@@ -177,6 +179,7 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
                 // Links, numbers, places and times in an item: marked as in words, and offered above the dock.
                 v.onTyped = { e -> markSoon(e) }
                 v.onSelection = { e, a, z -> if (e.hasFocus()) events.selection(e, a, z) }
+                v.onRows = { l -> events.rows(l) }
             }
         }
         Block.RULE -> RuleView(context)
