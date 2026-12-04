@@ -22,11 +22,20 @@ wake() {
 wake
 "$A" logcat -c
 
+# The emulator gone (it sometimes dies): say where, and stop rather than wait for it forever.
+alive() {
+  if [ "$(timeout 15 "$A" get-state 2>/dev/null)" != "device" ]; then
+    echo "::error::The emulator stopped answering before $1."
+    exit 1
+  fi
+}
+
 shot() {
+  alive "$1"
   wake
   "$A" shell am start -n $P/.MainActivity --es shot "$1" > /dev/null
   sleep "${2:-4}"
-  "$A" exec-out screencap -p > "$OUT/$1.png"
+  timeout 30 "$A" exec-out screencap -p > "$OUT/$1.png"
   echo "shot $1"
 }
 
