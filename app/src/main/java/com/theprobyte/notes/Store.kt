@@ -212,8 +212,24 @@ object Store {
         for (f in ArrayList(listeners)) f()
     }
 
+    /** When any note last changed in any way (kept in Prefs too, at most once a minute, for after a restart). */
+    var changedAt = 0L
+        private set
+    private var stamped = 0L
+
+    /** Something changed: the next automatic backup is due. */
+    private fun stamp(ctx: Context) {
+        if (!loaded) return
+        val now = System.currentTimeMillis()
+        changedAt = now
+        if (now - stamped < 60_000L) return
+        stamped = now
+        NotesApp.prefs(ctx).changedAt = now
+    }
+
     /** Keeps [n] (new or changed). [touch]: it counts as an edit (its "Edited" time moves). */
     fun put(ctx: Context, n: Note, touch: Boolean = true) {
+        stamp(ctx)
         // A new note (made, shared in, imported) with no colour gets one when Colourful notes is on.
         if (n.color == 0 && !n.colourSet && !n.inTrash && n.id !in notes && loaded) n.color = NoteColor.forNew(ctx)
         if (touch) n.edited = System.currentTimeMillis()
@@ -249,6 +265,7 @@ object Store {
 
     /** Gone for good: the note and its photos and voice notes (the trash's "Delete forever"). */
     fun deleteForever(ctx: Context, n: Note) {
+        stamp(ctx)
         notes.remove(n.id)
         Reminders.cancel(ctx, n)
         val dir = media(ctx)

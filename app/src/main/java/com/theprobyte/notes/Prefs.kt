@@ -88,6 +88,11 @@ class Prefs(ctx: Context) {
         get() = long("lastBackup", 0L)
         set(v) = put("lastBackup", v)
 
+    /** When any note last changed in any way (pinned, labelled, deleted for good too), so a backup sees it. */
+    var changedAt: Long
+        get() = long("changedAt", 0L)
+        set(v) = put("changedAt", v)
+
     /** Looks for a newer build on its own every few hours (only when Notes is open). */
     var autoCheckUpdates: Boolean
         get() = bool("autoUpdates", true)

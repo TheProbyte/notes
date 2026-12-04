@@ -413,7 +413,7 @@ object Backup {
         val p = NotesApp.prefs(ctx)
         val folder = p.backupFolder?.let { Uri.parse(it) }
         if (folder == null || !Store.loaded || running) { done?.invoke(null); return }
-        val newest = Store.all().maxOfOrNull { maxOf(it.edited, it.trashed) } ?: 0L
+        val newest = maxOf(Store.all().maxOfOrNull { maxOf(it.edited, it.trashed) } ?: 0L, p.changedAt, Store.changedAt)
         val now = System.currentTimeMillis()
         if (!force && p.backupProblem.isEmpty() && (newest <= p.lastBackup || now - p.lastBackup < 20 * 3600_000L)) { done?.invoke(null); return }
         val snap = take(ctx)
@@ -509,7 +509,7 @@ object Backup {
     fun nag(host: MainActivity) {
         Store.whenLoaded {
             val p = NotesApp.prefs(host)
-            val newest = Store.all().maxOfOrNull { maxOf(it.edited, it.trashed) } ?: 0L
+            val newest = maxOf(Store.all().maxOfOrNull { maxOf(it.edited, it.trashed) } ?: 0L, p.changedAt, Store.changedAt)
             val now = System.currentTimeMillis()
             if (!BackupStatus.stopped(p.backupFolder != null, p.lastBackup, p.backupSince, p.backupProblem, newest, now)) return@whenLoaded
             if (!BackupStatus.nagDue(p.backupNagged, now)) return@whenLoaded
