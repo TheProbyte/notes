@@ -106,4 +106,35 @@ class VideoTest {
         assertTrue(cut("Plain words").isEmpty())
         assertTrue(cut("https://youtu.be/$id") { false }.isEmpty())
     }
+
+    @Test fun aVideoKeepsItsSizeAndPlace() {
+        val b = Block.video("https://youtu.be/$id").also { it.w = 0.5f; it.x = 0.25f }
+        val back = Block.fromJson(b.toJson())
+        assertEquals(0.5f, back.w, 0.0001f)
+        assertEquals(0.25f, back.x, 0.0001f)
+        // Full width saves nothing extra, and reads back full.
+        val plain = Block.video("https://youtu.be/$id")
+        assertTrue(!plain.toJson().has("w") && !plain.toJson().has("x"))
+        assertEquals(1f, Block.fromJson(plain.toJson()).w, 0.0001f)
+    }
+
+    @Test fun voiceNotesTakeTheirPlace() {
+        val n = Note()
+        val a = Attachment(kind = Attachment.AUDIO, file = "a.m4a")
+        val b = Attachment(kind = Attachment.AUDIO, file = "b.m4a")
+        n.attachments.add(a); n.attachments.add(b)
+        n.blocks = arrayListOf(Block.text("first"), Block.voice(b.id), Block.text(""))
+        n.tidyVoices()
+        // b stays where it was; a (from before voice notes had places) goes at the end, above the empty last line.
+        assertEquals(listOf(Block.TEXT, Block.VOICE, Block.VOICE, Block.TEXT), n.blocks.map { it.kind })
+        assertEquals(a.id, n.blocks[2].text)
+        // Its file gone: its place goes too.
+        n.attachments.remove(b)
+        n.tidyVoices()
+        assertEquals(listOf(a.id), n.blocks.filter { it.kind == Block.VOICE }.map { it.text })
+        // And a voice note's place is kept with the note.
+        val back = Note.fromJson(n.toJson())
+        assertEquals(Block.VOICE, back.blocks[1].kind)
+        assertEquals(a.id, back.blocks[1].text)
+    }
 }

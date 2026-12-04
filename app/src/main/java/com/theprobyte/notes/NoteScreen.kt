@@ -175,7 +175,6 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private val chips = Flow(context, (8 * d).toInt(), (8 * d).toInt())
     private val titleField = EditText(context)
     private val editor = BlockEditor(context, host, note, trash, this)
-    private val voices = Ui.vbox(context)
 
     // Dock rows: formatting (while words are selected), and one of: the usual row, recording, a picked photo's tools, the pens.
     private val formatRow = Ui.hbox(context)
@@ -300,7 +299,6 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         col.addView(editor, Ui.lp())
         col.clipChildren = false
         col.clipToPadding = false
-        col.addView(voices, Ui.lp(top = (14 * d).toInt()))
 
         // Tapping the page where there's nothing: somewhere to write right there (under it all, the end,
         // as in a paper notebook; between a photo and a video, a new line between them).
@@ -533,14 +531,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         }
     }
 
-    private fun refreshVoices() {
-        voices.removeAllViews()
-        for (a in note.voices) {
-            val r = VoiceNote(context, a, if (trash) null else { x -> removeVoice(x) }, if (trash) null else { x -> writeOut(x, asked = true) })
-            voices.addView(r, Ui.lp(bottom = (8 * d).toInt()))
-        }
-        voices.visibility = if (voices.childCount == 0) View.GONE else View.VISIBLE
-    }
+    /** Voice notes sit among the note's parts (see BlockEditor's VoiceHolder): each in its place. */
+    private fun refreshVoices() = editor.syncVoices()
 
     private fun refreshEdited() {
         edited.text = if (!kept) "" else "Edited " + when {
@@ -1069,6 +1061,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
 
     // A tap anywhere off a picked photo, drawing or words lets it go (the dock's tools for it don't).
     private var offFrom: CanvasView? = null
+    private var frameOff = false
     private var offX = 0f
     private var offY = 0f
     private val spot = IntArray(2)
@@ -1077,6 +1070,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         if (e.actionMasked == MotionEvent.ACTION_DOWN) {
             val c = picked
             offFrom = if (c != null && drawingOn == null && !over(c, e) && !over(page.dock, e)) c else null
+            // A framed video or voice note: a tap anywhere else lets it go.
+            frameOff = editor.framedView?.let { f -> !over(f, e) && !over(page.dock, e) } ?: false
             offX = e.rawX; offY = e.rawY
         }
         val r = super.dispatchTouchEvent(e)
@@ -1084,7 +1079,9 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             val tap = kotlin.math.hypot(e.rawX - offX, e.rawY - offY) < android.view.ViewConfiguration.get(context).scaledTouchSlop
             // Only if nothing else was picked by the same tap.
             if (tap && offFrom != null && picked === offFrom) editor.unpick()
+            if (tap && frameOff) editor.unframe()
             offFrom = null
+            frameOff = false
         }
         if (e.actionMasked == MotionEvent.ACTION_CANCEL) offFrom = null
         return r
@@ -1275,7 +1272,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             val a = Voice.stop()
             if (a != null) {
                 note.attachments.add(a)
-                refreshVoices()
+                editor.addVoice(a)
                 dirty = true
                 saveNow()
                 Buzz.buzz(this, Buzz.Kind.CONFIRM)
@@ -1302,16 +1299,23 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         }
     }
 
-    private fun removeVoice(a: Attachment) {
+    override fun writeOut(a: Attachment) = writeOut(a, asked = true)
+
+    override fun removeVoice(a: Attachment) {
         if (Voice.playing == a.file) Voice.stopPlaying()
+        editor.flush()
         val at = note.attachments.indexOf(a)
+        // Where it sat, so the pill puts it back there.
+        val before = note.blocks.map { it.copy() }
         note.attachments.remove(a)
         refreshVoices()
         dirty = true
         saveNow()
         host.undo.show("Voice note removed") {
             note.attachments.add(at.coerceIn(0, note.attachments.size), a)
-            refreshVoices()
+            note.blocks.clear()
+            note.blocks.addAll(before)
+            editor.reset()
             dirty = true
             saveNow()
         }

@@ -166,12 +166,25 @@ class VideoCard(ctx: Context, private val host: MainActivity, clip: YouTube.Clip
         super.onMeasure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(w * 9 / 16, MeasureSpec.EXACTLY))
     }
 
+    private val small get() = height < 150 * d
+
+    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+        super.onSizeChanged(w, h, ow, oh)
+        val tiny = h < 150 * d
+        post {
+            open.visibility = if (tiny) View.GONE else View.VISIBLE
+            (play.layoutParams as LayoutParams).bottomMargin = if (tiny) 0 else (30 * d).toInt()
+            play.requestLayout()
+        }
+    }
+
     override fun onDraw(c: Canvas) {
         glass.setBounds(0, 0, width, height)
         glass.glowX = width / 2f
         glass.glowY = height / 2f - 30 * d
         glass.draw(c)
-        if (web != null) return
+        // Made small: only the play button.
+        if (web != null || small) return
         val cy = height / 2f - 15 * d
         c.drawText("YouTube", width / 2f, cy + 32 * d + 26 * d, name)
         val at = if (clip.startSec > 0) " · from ${YouTube.clock(clip.startSec)}" else ""

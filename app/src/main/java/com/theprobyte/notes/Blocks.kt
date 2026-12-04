@@ -43,6 +43,10 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         fun received(uris: List<Uri>)
         /** Words being typed into a list's item (for suggestions); [text] empty when there's nothing to suggest for. */
         fun typingItem(list: ChecklistView, item: Item, edit: android.widget.EditText, text: String) {}
+        /** A voice note taken out (the pill can bring it back). */
+        fun removeVoice(a: Attachment) {}
+        /** A voice note to be written out. */
+        fun writeOut(a: Attachment) {}
     }
 
     /** Where the cursor is: a block, and an item in it for a list, and how far in. */
@@ -92,9 +96,11 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
             note.blocks.removeAt(i)
             note.blocks.addAll(i, out)
         }
+        // Each voice note in its place (older notes kept them all under everything).
+        if (note.sealed == null) note.tidyVoices()
         // A note ending in a list (or a divider, a heading or a video) opens with a line under it to carry on writing in.
         if (!readOnly) note.blocks.lastOrNull()?.let { e ->
-            if (e.kind == Block.LIST || e.kind == Block.RULE || e.kind == Block.VIDEO || (e.kind == Block.TEXT && e.style != Block.PLAIN)) note.blocks.add(Block.text())
+            if (e.kind == Block.LIST || e.kind == Block.RULE || e.kind == Block.VIDEO || e.kind == Block.VOICE || (e.kind == Block.TEXT && e.style != Block.PLAIN)) note.blocks.add(Block.text())
         }
         build()
     }
@@ -116,7 +122,7 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         for ((i, b) in note.blocks.withIndex()) {
             val v = views[b.id] ?: continue
             // Room between parts, but none between words and words.
-            val roomy = b.kind == Block.CANVAS || b.kind == Block.VIDEO || i > 0 && note.blocks[i - 1].kind.let { it == Block.CANVAS || it == Block.VIDEO }
+            val roomy = b.kind == Block.CANVAS || b.kind == Block.VIDEO || b.kind == Block.VOICE || i > 0 && note.blocks[i - 1].kind.let { it == Block.CANVAS || it == Block.VIDEO || it == Block.VOICE }
             (v.layoutParams as LayoutParams).topMargin = if (i == 0) 0 else ((if (roomy) 14 else 6) * d).toInt()
             (v as? ChecklistView)?.let { l -> l.build(); for (e in l.edits()) marks(e) }
             if (v is NoteEdit) {
@@ -148,6 +154,7 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         }
         Block.RULE -> RuleView(context)
         Block.VIDEO -> VideoHolder(context, b)
+        Block.VOICE -> note.attachment(b.text)?.let { VoiceHolder(context, b, it) } ?: View(context)
         else -> CanvasView(context, note, b, readOnly, this)
     }
 
@@ -159,8 +166,8 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
 
     /** Throws away every view and makes them again (after undo). */
     fun reset(focus: Focus? = null) {
-        // A video still in the note keeps its card (one playing goes on).
-        val keep = views.filter { (id, v) -> v is VideoHolder && note.blocks.any { it.id == id && it.kind == Block.VIDEO } }
+        // A video or voice note still in the note keeps its view (one playing goes on).
+        val keep = views.filter { (id, v) -> v is Free && note.blocks.any { it.id == id && (it.kind == Block.VIDEO || it.kind == Block.VOICE) } }
         for (i in childCount - 1 downTo 0) if (getChildAt(i) !in keep.values) removeViewAt(i)
         for (v in views.values) if (v !in keep.values) forget(v)
         views.clear()
@@ -411,20 +418,44 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
     }
 
     /**
-     * A video in the note: its card. Hold it for what you can do with it; hold and move to carry it
-     * somewhere else in the note.
+     * A video or a voice note in the note, in a frame of its own: as wide as you make it, where you put it
+     * across the page. Hold it for its menu; hold and move to carry it somewhere else in the note.
+     * Select (in the menu) puts a frame round it: drag it across, or up and down to carry it, and drag a
+     * corner to size it (it snaps to the edges and the middle, and to a third, half, two thirds or all of
+     * the page). A tap anywhere else lets it go.
      */
     @SuppressLint("ViewConstructor")
-    private inner class VideoHolder(ctx: Context, private val first: Block) : android.widget.FrameLayout(ctx) {
+    private abstract inner class Free(ctx: Context, private val first: Block) : android.widget.FrameLayout(ctx) {
         private val id = first.id
         /** Its block as the note has it now (undo puts back copies). */
         val block: Block get() = note.blocks.firstOrNull { it.id == id } ?: first
-        val card = VideoCard(ctx, host, YouTube.clipOf(first)).apply { upright = first.text.contains("/shorts/", ignoreCase = true) }
+        /** What it shows (the video's card, the voice note's player). */
+        abstract val content: View
+        /** The narrowest it can be, as a part of the page. */
+        abstract val least: Float
+        /** Its own rows at the top of its menu. */
+        abstract fun ownRows(b: Block): List<MenuPop.Row>
+        abstract val what: String
+        abstract fun takeOut(b: Block)
+
         private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
         private var downX = 0f
         private var downY = 0f
         private var armed = false
         private var carrying = false
+        var framed = false
+            set(v) { if (v != field) { field = v; invalidate() } }
+        // Dragging it while framed: 1 across, 2 by its left corners, 3 by its right ones; 0 a tap.
+        private var mode = 0
+        private var w0 = 0f
+        private var x0 = 0f
+        private var changedIt = false
+        private var snapped = ""
+        private val frameRect = android.graphics.RectF()
+        private val framePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE; strokeWidth = 2 * resources.displayMetrics.density; color = Retro.MUSTARD
+        }
+        private val knobPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
         private val hold = Runnable {
             if (readOnly) return@Runnable
             armed = true
@@ -433,9 +464,20 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
             menuFor(this)
         }
 
-        init { addView(card, LayoutParams(Ui.MATCH, Ui.WRAP)) }
+        init { setWillNotDraw(false) }
+
+        override fun onMeasure(wSpec: Int, hSpec: Int) {
+            val full = MeasureSpec.getSize(wSpec)
+            val b = block
+            (content.layoutParams as LayoutParams).apply {
+                width = (full * b.w).toInt().coerceAtLeast(1)
+                leftMargin = (full * b.x).toInt()
+            }
+            super.onMeasure(wSpec, hSpec)
+        }
 
         override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+            if (framed && !readOnly) return true
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; armed = false; carrying = false; postDelayed(hold, Motion.HOLD_MS) }
                 MotionEvent.ACTION_MOVE -> if (!armed && kotlin.math.hypot(e.rawX - downX, e.rawY - downY) > slop) removeCallbacks(hold)
@@ -446,26 +488,164 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
 
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(e: MotionEvent): Boolean {
+            if (framed) return frameTouch(e)
             when (e.actionMasked) {
                 MotionEvent.ACTION_MOVE -> if (armed) {
-                    // Held, then moved: the menu goes and the video is carried.
-                    if (!carrying && kotlin.math.hypot(e.rawX - downX, e.rawY - downY) > slop) {
-                        carrying = true
-                        videoMenu?.close()
-                        getLocationOnScreen(spot)
-                        startCarry(Load(block = block), snapshot(this), e.rawX - spot[0], e.rawY - spot[1], e.rawX, e.rawY)
-                        alpha = 0.35f
-                    }
+                    // Held, then moved: the menu goes and it's carried.
+                    if (!carrying && kotlin.math.hypot(e.rawX - downX, e.rawY - downY) > slop) lift(e)
                     if (carrying) moveCarry(e.rawX, e.rawY)
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     removeCallbacks(hold)
-                    if (carrying) { alpha = 1f; val drop = e.actionMasked == MotionEvent.ACTION_UP; this@BlockEditor.post { endCarry(drop) } }
-                    carrying = false; armed = false
+                    land(e)
+                    armed = false
                 }
             }
             return true
         }
+
+        private fun lift(e: MotionEvent) {
+            carrying = true
+            videoMenu?.close()
+            getLocationOnScreen(spot)
+            startCarry(Load(block = block), snapshot(content), e.rawX - spot[0] - content.left, e.rawY - spot[1] - content.top, e.rawX, e.rawY)
+            alpha = 0.35f
+        }
+
+        private fun land(e: MotionEvent) {
+            if (!carrying) return
+            carrying = false
+            alpha = 1f
+            val drop = e.actionMasked == MotionEvent.ACTION_UP
+            this@BlockEditor.post { endCarry(drop) }
+        }
+
+        /** Framed: across, by a corner, or (far enough up or down) carried; a tap outside it lets it go. */
+        private fun frameTouch(e: MotionEvent): Boolean {
+            val b = block
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = e.rawX; downY = e.rawY
+                    w0 = b.w; x0 = b.x
+                    changedIt = false
+                    snapped = ""
+                    val reach = 30 * d
+                    val nearTop = kotlin.math.abs(e.y - content.top) < reach
+                    val nearBottom = kotlin.math.abs(e.y - content.bottom) < reach
+                    mode = when {
+                        (nearTop || nearBottom) && kotlin.math.abs(e.x - content.left) < reach -> 2
+                        (nearTop || nearBottom) && kotlin.math.abs(e.x - content.right) < reach -> 3
+                        e.x >= content.left && e.x <= content.right && e.y >= content.top && e.y <= content.bottom -> 1
+                        else -> 0
+                    }
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (carrying) { moveCarry(e.rawX, e.rawY); return true }
+                    val dx = (e.rawX - downX) / width.coerceAtLeast(1)
+                    when (mode) {
+                        1 -> {
+                            if (kotlin.math.abs(e.rawY - downY) > 44 * d) { lift(e); return true }
+                            val x = snapX(x0 + dx, b.w)
+                            if (x != b.x) { b.x = x; changedIt = true; requestLayout() }
+                        }
+                        2 -> {
+                            val w = snapW((w0 - dx).coerceIn(least, x0 + w0))
+                            if (w != b.w) { b.w = w; b.x = (x0 + w0 - w).coerceAtLeast(0f); changedIt = true; requestLayout() }
+                        }
+                        3 -> {
+                            val w = snapW((w0 + dx).coerceIn(least, 1f - x0))
+                            if (w != b.w) { b.w = w; changedIt = true; requestLayout() }
+                        }
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (carrying) { land(e); return true }
+                    val tap = kotlin.math.hypot(e.rawX - downX, e.rawY - downY) < slop
+                    if (mode == 0 && tap) framed = false
+                    if (changedIt) { Buzz.buzz(this, Buzz.Kind.SOFT); events.changed() }
+                    mode = 0
+                }
+            }
+            return true
+        }
+
+        /** Near the left edge, the middle or the right edge: there. */
+        private fun snapX(x: Float, w: Float): Float {
+            val free = (1f - w).coerceAtLeast(0f)
+            val v = x.coerceIn(0f, free)
+            val near = listOf("l" to 0f, "m" to free / 2f, "r" to free).firstOrNull { kotlin.math.abs(v - it.second) < 0.035f }
+            snap(near?.first?.let { "x$it" } ?: "")
+            return near?.second ?: v
+        }
+
+        /** Near a third, a half, two thirds or all of the page: that. */
+        private fun snapW(w: Float): Float {
+            val near = listOf(1f / 3f, 0.5f, 2f / 3f, 1f).firstOrNull { it >= least && kotlin.math.abs(w - it) < 0.03f }
+            snap(near?.let { "w$it" } ?: "")
+            return near ?: w
+        }
+
+        private fun snap(s: String) {
+            if (s == snapped) return
+            snapped = s
+            if (s.isNotEmpty()) Buzz.buzz(this, Buzz.Kind.TICK)
+        }
+
+        override fun dispatchDraw(c: android.graphics.Canvas) {
+            super.dispatchDraw(c)
+            if (!framed) return
+            // Its frame, and a knob at each corner to size it by.
+            frameRect.set(content.left - 3 * d, content.top - 3 * d, content.right + 3 * d, content.bottom + 3 * d)
+            c.drawRoundRect(frameRect, 20 * d, 20 * d, framePaint)
+            for (cx in floatArrayOf(frameRect.left, frameRect.right)) for (cy in floatArrayOf(frameRect.top, frameRect.bottom)) {
+                knobPaint.color = Retro.SHEET
+                c.drawCircle(cx, cy, 8 * d, knobPaint)
+                knobPaint.color = Retro.MUSTARD
+                c.drawCircle(cx, cy, 5.5f * d, knobPaint)
+            }
+        }
+    }
+
+    /** A video: its card, playing in the note. */
+    @SuppressLint("ViewConstructor")
+    private inner class VideoHolder(ctx: Context, first: Block) : Free(ctx, first) {
+        val card = VideoCard(ctx, host, YouTube.clipOf(first)).apply { upright = first.text.contains("/shorts/", ignoreCase = true) }
+        override val content: View get() = card
+        override val least = 0.4f
+        override val what = "Video"
+        init { addView(card, LayoutParams(Ui.MATCH, Ui.WRAP)) }
+
+        override fun ownRows(b: Block): List<MenuPop.Row> {
+            val clip = YouTube.clipOf(b)
+            return listOf(
+                MenuPop.Row("Open in YouTube", Glyphs.G.OPEN, Retro.BRICK) {
+                    host.launchOutside(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(YouTube.watch(clip))))
+                },
+                MenuPop.Row("Copy link", Glyphs.G.COPY) {
+                    val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("Link", b.text.trim()))
+                    host.note("Link copied")
+                },
+            )
+        }
+
+        override fun takeOut(b: Block) = removeVideo(b)
+    }
+
+    /** A voice note: its player and what was said, where it sits in the note. */
+    @SuppressLint("ViewConstructor")
+    private inner class VoiceHolder(ctx: Context, first: Block, val a: Attachment) : Free(ctx, first) {
+        val player = VoiceNote(ctx, a, if (readOnly) null else { x -> events.removeVoice(x) }, if (readOnly) null else { x -> events.writeOut(x) })
+        override val content: View get() = player
+        override val least = 0.5f
+        override val what = "Voice note"
+        init { addView(player, LayoutParams(Ui.MATCH, Ui.WRAP)) }
+
+        override fun ownRows(b: Block): List<MenuPop.Row> =
+            if (a.transcript.isBlank() && !Transcribe.busy(a)) listOf(MenuPop.Row("Write it out", Glyphs.G.TEXT, Retro.AVOCADO) { events.writeOut(a) }) else emptyList()
+
+        override fun takeOut(b: Block) = events.removeVoice(a)
     }
 
     /** How [v] looks now, to carry. */
@@ -476,30 +656,42 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         return out
     }
 
-    /** A held video's menu, beside it: open it in YouTube, copy its link, move it up or down, or (held) take it out. */
-    private fun menuFor(v: VideoHolder) {
+    /** The one framed now (Select in its menu), if any. */
+    val framedView: View? get() = views.values.firstOrNull { it is Free && it.framed }
+
+    /** Lets go of a framed video or voice note. */
+    fun unframe() { for (o in views.values) (o as? Free)?.framed = false }
+
+    /** A held video's or voice note's menu, beside it: its own things, Select, move it up or down, or (held) take it out. */
+    private fun menuFor(v: Free) {
         val screen = screenOf() ?: return
         videoMenu?.close()
         val b = v.block
-        val clip = YouTube.clipOf(b)
         val i = note.blocks.indexOf(b)
-        val rows = ArrayList<MenuPop.Row>()
-        rows.add(MenuPop.Row("Open in YouTube", Glyphs.G.OPEN, Retro.BRICK) {
-            host.launchOutside(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(YouTube.watch(clip))))
-        })
-        rows.add(MenuPop.Row("Copy link", Glyphs.G.COPY) {
-            val cm = context.getSystemService(android.content.ClipboardManager::class.java)
-            cm?.setPrimaryClip(android.content.ClipData.newPlainText("Link", b.text.trim()))
-            host.note("Link copied")
-        })
+        val rows = ArrayList<MenuPop.Row>(v.ownRows(b))
+        rows.add(MenuPop.Row("Select", Glyphs.G.CHECK, Retro.MUSTARD) { unframe(); unpick(); host.hideKeyboard(); v.framed = true })
         if (i > 0) rows.add(MenuPop.Row("Move up", Glyphs.G.UNDO) { shift(b, -1) })
         if (i < note.blocks.size - 1 && !(i == note.blocks.size - 2 && note.blocks.last().let { it.kind == Block.TEXT && it.text.isBlank() }))
             rows.add(MenuPop.Row("Move down", Glyphs.G.REDO) { shift(b, 1) })
-        rows.add(MenuPop.Row("Take it out", Glyphs.G.TRASH, Retro.BRICK, holdMs = 500L) { removeVideo(b) })
+        rows.add(MenuPop.Row("Take it out", Glyphs.G.TRASH, Retro.BRICK, holdMs = 500L) { v.takeOut(b) })
         lateinit var m: MenuPop
         m = MenuPop(context, v, rows, { host.note(it) }, { if (videoMenu === m) videoMenu = null }, beside = true)
         videoMenu = m
         m.open(screen)
+    }
+
+    /** A new voice note, put in after the part the cursor was in (or at the end). */
+    fun addVoice(a: Attachment) {
+        flush()
+        val at = last?.let { f -> note.blocks.indexOfFirst { it.id == f.block } } ?: -1
+        if (at >= 0) note.blocks.add(at + 1, Block.voice(a.id)) else note.tidyVoices()
+        settle(null)
+    }
+
+    /** Voice notes added or taken out elsewhere (undo, the notification): each in its place. */
+    fun syncVoices() {
+        note.tidyVoices()
+        build()
     }
 
     /** The screen this note is on (menus open over it). */
@@ -1366,7 +1558,7 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
     override fun lassoed(v: CanvasView, k: Drawing?) = events.lassoed(v, k)
 
     /** Lets go of any picked photo. */
-    fun unpick() { for (o in views.values) (o as? CanvasView)?.select(null) }
+    fun unpick() { for (o in views.values) (o as? CanvasView)?.select(null); unframe() }
 
     fun release() {
         for (o in views.values) (o as? CanvasView)?.release()

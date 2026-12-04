@@ -257,6 +257,9 @@ class Block(val id: String = newId(), val kind: Int) {
     var tall = 0.6f
     /** A list counted 1, 2, 3 (steps, a recipe) instead of ticked circles; tucked items go a, b, c. */
     var numbered = false
+    /** A video's or voice note's width, as a part of the page's, and how far in from the left it starts. */
+    var w = 1f
+    var x = 0f
 
     /** What a numbered list shows before item [i]: "3." for the third, "b." for the second tucked under one. */
     fun numberOf(i: Int): String {
@@ -275,6 +278,7 @@ class Block(val id: String = newId(), val kind: Int) {
         LIST -> items.all { it.text.isBlank() }
         RULE -> true
         VIDEO -> text.isBlank()
+        VOICE -> text.isBlank()
         else -> pics.isEmpty() && !inked && captions.all { it.text.isBlank() }
     }
 
@@ -288,7 +292,9 @@ class Block(val id: String = newId(), val kind: Int) {
             }
             RULE -> o.put("t", "rule")
             // A YouTube video: its link, as it was written.
-            VIDEO -> o.put("t", "video").put("url", text)
+            VIDEO -> o.put("t", "video").put("url", text).also { frame(it) }
+            // A voice note, where it sits in the note: [text] is its file's id among the note's attachments.
+            VOICE -> o.put("t", "voice").put("a", text).also { frame(it) }
             LIST -> {
                 o.put("t", "list")
                 if (numbered) o.put("n", true)
@@ -307,12 +313,18 @@ class Block(val id: String = newId(), val kind: Int) {
 
     fun copy(): Block = fromJson(toJson())
 
+    private fun frame(o: JSONObject) {
+        if (w < 0.999f) o.put("w", q(w))
+        if (x > 0.001f) o.put("x", q(x))
+    }
+
     companion object {
         const val TEXT = 0
         const val LIST = 1
         const val CANVAS = 2
         const val RULE = 3
         const val VIDEO = 4
+        const val VOICE = 5
 
         const val PLAIN = 0
         const val H1 = 1
@@ -324,6 +336,11 @@ class Block(val id: String = newId(), val kind: Int) {
         fun canvas(tall: Float = 0.6f) = Block(kind = CANVAS).also { it.tall = tall }
         fun rule() = Block(kind = RULE)
         fun video(link: String) = Block(kind = VIDEO).also { it.text = link }
+        fun voice(attachment: String) = Block(kind = VOICE).also { it.text = attachment }
+        private fun framed(b: Block, o: JSONObject) = b.also {
+            it.w = o.optDouble("w", 1.0).toFloat().coerceIn(0.3f, 1f)
+            it.x = o.optDouble("x", 0.0).toFloat().coerceIn(0f, 1f - it.w)
+        }
         fun styled(style: Int, s: String = "") = Block(kind = TEXT).also { it.style = style; it.text = s }
 
         private fun q(v: Float) = (v * 10000).roundToInt() / 10000.0
@@ -354,7 +371,8 @@ class Block(val id: String = newId(), val kind: Int) {
                     o.optJSONArray("captions")?.let { a -> for (i in 0 until a.length()) b.captions.add(Caption.fromJson(a.getJSONObject(i))) }
                 }
                 "rule" -> Block(id, RULE)
-                "video" -> Block(id, VIDEO).also { it.text = o.optString("url") }
+                "video" -> framed(Block(id, VIDEO).also { it.text = o.optString("url") }, o)
+                "voice" -> framed(Block(id, VOICE).also { it.text = o.optString("a") }, o)
                 else -> Block(id, TEXT).also { b ->
                     b.text = o.optString("body")
                     b.style = o.optInt("s").coerceIn(PLAIN, QUOTE)
@@ -490,6 +508,21 @@ class Note(
         if (loose.isEmpty()) return
         val c = blocks.firstOrNull { it.kind == Block.CANVAS } ?: Block.canvas().also { blocks.add(0, it) }
         for (a in loose) Arrange.place(c, a, this)
+    }
+
+    /**
+     * Every voice note has its place among the blocks (older notes kept them under everything: they go at
+     * the end, above an empty last line), and a place whose voice note is gone goes too.
+     */
+    fun tidyVoices() {
+        val have = voices.map { it.id }.toHashSet()
+        blocks.removeAll { it.kind == Block.VOICE && it.text !in have }
+        val placed = blocks.filter { it.kind == Block.VOICE }.map { it.text }.toHashSet()
+        for (a in voices) if (a.id !in placed) {
+            val end = blocks.lastOrNull()
+            val at = if (end != null && end.kind == Block.TEXT && end.text.isBlank()) blocks.size - 1 else blocks.size
+            blocks.add(at, Block.voice(a.id))
+        }
     }
 
     fun copy(newId: Boolean = false): Note = fromJson(toJson()).let { if (newId) it.withId(newId()) else it }
