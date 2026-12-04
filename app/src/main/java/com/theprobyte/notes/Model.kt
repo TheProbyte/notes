@@ -198,6 +198,18 @@ class Block(val id: String = newId(), val kind: Int) {
     var captions: MutableList<Caption> = ArrayList()
     /** A canvas's height, as a part of its width. */
     var tall = 0.6f
+    /** A list counted 1, 2, 3 (steps, a recipe) instead of ticked circles; tucked items go a, b, c. */
+    var numbered = false
+
+    /** What a numbered list shows before item [i]: "3." for the third, "b." for the second tucked under one. */
+    fun numberOf(i: Int): String {
+        val it = items.getOrNull(i) ?: return ""
+        if (it.indent == 0) return "${items.take(i + 1).count { x -> x.indent == 0 }}."
+        var k = 0
+        var j = i
+        while (j >= 0 && items[j].indent > 0) { k++; j-- }
+        return "${'a' + ((k - 1) % 26)}."
+    }
 
     val inked: Boolean get() = drawings.any { it.strokes.isNotEmpty() }
 
@@ -219,6 +231,7 @@ class Block(val id: String = newId(), val kind: Int) {
             RULE -> o.put("t", "rule")
             LIST -> {
                 o.put("t", "list")
+                if (numbered) o.put("n", true)
                 o.put("items", JSONArray().apply { for (it in items) put(JSONObject().put("id", it.id).put("t", it.text).put("c", it.checked).put("i", it.indent)) })
             }
             else -> {
@@ -257,6 +270,7 @@ class Block(val id: String = newId(), val kind: Int) {
             val id = o.optString("id").ifEmpty { newId() }
             return when (o.optString("t")) {
                 "list" -> Block(id, LIST).also { b ->
+                    b.numbered = o.optBoolean("n")
                     o.optJSONArray("items")?.let { a ->
                         for (i in 0 until a.length()) {
                             val j = a.getJSONObject(i)
@@ -360,7 +374,7 @@ class Note(
                 else -> ""
             } + b.text.trimEnd())
             Block.RULE -> parts.add("———")
-            Block.LIST -> parts.add(b.items.joinToString("\n") { (if (it.indent > 0) "    " else "") + (if (it.checked) "☑ " else "☐ ") + it.text })
+            Block.LIST -> parts.add(b.items.withIndex().joinToString("\n") { (i, it) -> (if (it.indent > 0) "    " else "") + (if (b.numbered) b.numberOf(i) + " " else if (it.checked) "☑ " else "☐ ") + it.text })
         }
         return parts.joinToString("\n")
     }

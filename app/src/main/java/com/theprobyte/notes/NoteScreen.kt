@@ -103,7 +103,15 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private val formatButtons = LinkedHashMap<Int, TextView>()
     // While you're in a list: end it (the words carry on below), or untick everything.
     private val listRow = Ui.hbox(context)
+    private var listBar: View? = null
     private var untickPill: TextView? = null
+    private var tickPill: TextView? = null
+    private var numberPill: TextView? = null
+    private var clearPill: HoldPill? = null
+    // While typing an item: things this list has held before ("mi" offers "Milk"), as pills.
+    private val suggestRow = Ui.hbox(context)
+    private var suggestShown = false
+    private var pastItems: List<String> = emptyList()
     private var listShown = false
     private val focusWatch = android.view.ViewTreeObserver.OnGlobalFocusChangeListener { _, now -> listFocus(now); if (now !is NoteEdit) showSmart(null) }
     // With the cursor on a link, a number, a place or a time: open it, call it, or set a reminder for it.
@@ -201,6 +209,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         base = snap()
         syncUndo()
         restoreSpot()
+        loadPastItems()
     }
 
     // ---- From the editor ----
@@ -485,11 +494,28 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         formatRow.addView(formatPill("Clear") { clearFormat() }, LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()))
         formatRow.visibility = View.GONE
         dock.addView(formatRow, Ui.lp(bottom = (10 * d).toInt()))
-        listRow.addView(formatPill("End list") { editor.endList() }, LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()).apply { rightMargin = (6 * d).toInt() })
+        val pillLp = { LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()).apply { rightMargin = (6 * d).toInt() } }
+        listRow.addView(formatPill("End list") { editor.endList() }, pillLp())
+        numberPill = formatPill("Numbered") { editor.listHere()?.let { l -> editor.setNumbered(l, !l.numbered); syncListRow() } }
+        listRow.addView(numberPill, pillLp())
+        tickPill = formatPill("Tick all") { tickAll() }
+        listRow.addView(tickPill, pillLp())
         untickPill = formatPill("Untick all") { untickAll() }
-        listRow.addView(untickPill, LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()))
-        listRow.visibility = View.GONE
-        dock.addView(listRow, Ui.lp(bottom = (10 * d).toInt()))
+        listRow.addView(untickPill, pillLp())
+        clearPill = HoldPill(context, "Remove ticked", Retro.BRICK, 600L, { host.note(it) }) { removeTicked() }
+        listRow.addView(clearPill, pillLp())
+        // More than fits: it slides sideways.
+        val listScroll = android.widget.HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            clipToPadding = false
+            addView(listRow)
+            visibility = View.GONE
+        }
+        listBar = listScroll
+        dock.addView(listScroll, Ui.lp(bottom = (10 * d).toInt()))
+        suggestRow.visibility = View.GONE
+        dock.addView(suggestRow, Ui.lp(bottom = (10 * d).toInt()))
         smartPill = formatPill("") { smartFound?.let { act(it) } }
         smartRow.addView(smartPill, LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()))
         smartRow.visibility = View.GONE
@@ -1527,10 +1553,89 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     /** The list row shows while the cursor is in a list (and words aren't selected). */
     private fun listFocus(now: View?) {
         val inList = now != null && editor.blockOf(now)?.kind == Block.LIST
-        if (inList) untickPill?.visibility = if (editor.listHere()?.items?.any { it.checked } == true) View.VISIBLE else View.GONE
+        if (inList) syncListRow()
+        if (!inList) showSuggestions(null, null, emptyList())
         if (inList == listShown) return
         listShown = inList
-        Motion.show(listRow, inList, 12f)
+        listBar?.let { Motion.show(it, inList, 12f) }
+    }
+
+    /** Only the list pills that would do something. */
+    private fun syncListRow() {
+        val l = editor.listHere() ?: return
+        val anyTicked = l.items.any { it.checked }
+        untickPill?.visibility = if (anyTicked) View.VISIBLE else View.GONE
+        clearPill?.visibility = if (anyTicked) View.VISIBLE else View.GONE
+        tickPill?.visibility = if (l.items.any { !it.checked && it.text.isNotBlank() }) View.VISIBLE else View.GONE
+        numberPill?.let { Ui.paintPill(it, l.numbered, Retro.MUSTARD) }
+    }
+
+    private fun tickAll() {
+        val l = editor.listHere() ?: return
+        val was = editor.tickAll(l) ?: return
+        Buzz.buzz(this, Buzz.Kind.CONFIRM)
+        syncListRow()
+        host.undo.show("Everything ticked") { editor.restoreItems(l, l.items.toList(), was); syncListRow() }
+    }
+
+    private fun removeTicked() {
+        val l = editor.listHere() ?: editor.last?.let { f -> note.blocks.firstOrNull { it.id == f.block && it.kind == Block.LIST } } ?: return
+        val was = editor.removeTicked(l) ?: return
+        val n = was.count { it.checked }
+        syncListRow()
+        host.undo.show(if (n == 1) "1 ticked item taken out" else "Ticked items taken out") { editor.restoreItems(l, was); syncListRow() }
+    }
+
+    // ---- Suggestions while typing an item ----
+
+    override fun typingItem(list: ChecklistView, item: Item, edit: android.widget.EditText, text: String) {
+        val q = text.trim()
+        if (q.length < 2) { showSuggestions(null, null, emptyList()); return }
+        val open = list.block.items.filter { !it.checked }.map { it.text.trim().lowercase() }.toHashSet()
+        val pool = LinkedHashSet<String>()
+        for (it in list.block.items) if (it.checked) pool.add(it.text.trim())
+        pool.addAll(pastItems)
+        val words = q.lowercase()
+        val hits = pool.filter { p ->
+            val low = p.lowercase()
+            p.isNotBlank() && low != words && low !in open && (low.startsWith(words) || low.contains(" $words"))
+        }.take(3)
+        showSuggestions(list, item, hits)
+    }
+
+    private fun showSuggestions(list: ChecklistView?, item: Item?, hits: List<String>) {
+        if (hits.isNotEmpty() && list != null && item != null) {
+            suggestRow.removeAllViews()
+            for (h in hits) suggestRow.addView(formatPill(h) {
+                // A ticked one comes back unticked instead of being written twice.
+                val ticked = list.block.items.firstOrNull { it.checked && it.text.trim().equals(h, true) }
+                if (ticked != null && ticked !== item) {
+                    list.block.items.remove(item)
+                    ticked.checked = false
+                    list.block.items.remove(ticked)
+                    val at = list.block.items.indexOfLast { !it.checked } + 1
+                    list.block.items.add(at, ticked)
+                    list.syncAll(); list.build(); list.focusItem(ticked.id, ticked.text.length)
+                    changed()
+                } else list.fill(item, h)
+                Buzz.buzz(this, Buzz.Kind.TICK)
+                showSuggestions(null, null, emptyList())
+            }, LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()).apply { rightMargin = (6 * d).toInt() })
+        }
+        val show = hits.isNotEmpty()
+        if (show == suggestShown) return
+        suggestShown = show
+        Motion.show(suggestRow, show, 12f)
+    }
+
+    /** What this note's lists have held over the last 7 days, for suggestions. */
+    private fun loadPastItems() {
+        if (trash || note.locked) return
+        Store.history(note) { versions ->
+            val seen = LinkedHashSet<String>()
+            for (v in versions.asReversed()) v.read()?.let { old -> for (b in old.blocks) if (b.kind == Block.LIST) for (it in b.items) if (it.text.isNotBlank()) seen.add(it.text.trim()) }
+            pastItems = seen.toList()
+        }
     }
 
     private fun untickAll() {
@@ -1564,6 +1669,17 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     fun demoSmart() {
         val b = note.blocks.firstOrNull { it.kind == Block.TEXT } ?: return
         (editor.viewOf(b) as? NoteEdit)?.let { it.requestFocus(); it.text.append("\nCall Sam tomorrow 9am"); it.setSelection(it.text.length) }
+    }
+    /** For screenshots: typing an item, with what the list held before offered above the dock. */
+    fun demoSuggest() {
+        val l = note.blocks.firstOrNull { it.kind == Block.LIST } ?: return
+        (editor.viewOf(l) as? ChecklistView)?.focusLast()
+        postDelayed({ (findFocus() as? android.widget.EditText)?.append("Le") }, 200)
+    }
+    /** For screenshots: a sum worked out as "=" is typed. */
+    fun demoSum() {
+        val b = note.blocks.firstOrNull { it.kind == Block.TEXT } ?: return
+        (editor.viewOf(b) as? NoteEdit)?.let { it.requestFocus(); it.setSelection(it.text.length); it.text.append("\nTaxi 12.50 + 8 "); it.text.append("=") }
     }
     /** For screenshots: finding words. */
     fun demoFind(q: String) { openFind(); findField.setText(q) }

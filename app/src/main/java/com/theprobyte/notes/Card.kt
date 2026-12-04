@@ -184,7 +184,9 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
                     val room = minOf(7 - shownItems, lines).coerceAtLeast(0)
                     val show = open.take(room)
                     for ((i, it) in show.withIndex()) {
-                        rows.add(Row(sl(it.text.ifBlank { " " }, bodyPaint, (inner - 24 * d - it.indent * 14 * d).toInt(), 2), it.checked, it.indent,
+                        // A numbered list shows its numbers where the circles would be.
+                        val words = if (b.numbered) b.numberOf(b.items.indexOf(it)) + "  " + it.text else it.text.ifBlank { " " }
+                        rows.add(Row(sl(words, bodyPaint, (inner - 24 * d - it.indent * 14 * d).toInt(), 2), if (b.numbered) null else it.checked, it.indent,
                             gap = if (i == 0) gap else 6 * d))
                     }
                     shownItems += show.size

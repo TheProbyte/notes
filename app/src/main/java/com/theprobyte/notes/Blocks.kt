@@ -39,6 +39,8 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         fun lassoed(c: CanvasView, k: Drawing?)
         /** The keyboard handed over GIFs or stickers, to go in at the cursor. */
         fun received(uris: List<Uri>)
+        /** Words being typed into a list's item (for suggestions); [text] empty when there's nothing to suggest for. */
+        fun typingItem(list: ChecklistView, item: Item, edit: android.widget.EditText, text: String) {}
     }
 
     /** Where the cursor is: a block, and an item in it for a list, and how far in. */
@@ -144,6 +146,13 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
                 // Typed shortcuts, and Enter out of a heading or a quote: once the field has finished changing.
                 val t = b.text
                 if (n == 1 && b.style == Block.PLAIN) shortcutAt(t, at)?.let { (start, kind) -> post { shortcut(b, start, at + 1, kind) } }
+                // A line ending in "=" works itself out: "12.50 + 8 =" gets " 20.50".
+                if (n == 1 && at in t.indices && t[at] == '=' && (at == t.length - 1 || t[at + 1] == '\n')) {
+                    val ls = if (at == 0) 0 else t.lastIndexOf('\n', at - 1) + 1
+                    Calc.answer(t.substring(ls, at))?.let { ans ->
+                        post { if (e.text.toString() == t) { e.text.insert(at + 1, " $ans"); e.setSelection(at + 2 + ans.length); Buzz.buzz(e, Buzz.Kind.SOFT) } }
+                    }
+                }
                 if (n >= 1 && b.style != Block.PLAIN) { val nl = t.indexOf('\n', at); if (nl in at until at + n) post { enterIn(b, nl) } }
             }
         })
@@ -187,6 +196,7 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         val ls = if (at == 0) 0 else t.lastIndexOf('\n', at - 1) + 1
         return when (t.substring(ls, at + 1)) {
             "- ", "* ", "[] ", "[ ] " -> ls to CUT_LIST
+            "1. ", "1) " -> ls to CUT_NUMBERED
             "# " -> ls to Block.H1
             "## " -> ls to Block.H2
             "> " -> ls to Block.QUOTE
@@ -208,9 +218,9 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         val tail = if (le < t.length) Block.text(t.substring(le + 1), cut(b.spans, le + 1, t.length)) else null
         val focus: Focus
         when (kind) {
-            CUT_LIST -> {
+            CUT_LIST, CUT_NUMBERED -> {
                 val item = Item(text = line)
-                val l = Block.list(listOf(item))
+                val l = Block.list(listOf(item)).also { it.numbered = kind == CUT_NUMBERED }
                 out.add(l)
                 tail?.let { out.add(it) }
                 focus = Focus(l.id, item.id, 0)
@@ -674,6 +684,44 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         return true
     }
 
+    /** Every item of [l] ticked; what each was, for undo (null if all were ticked already). */
+    fun tickAll(l: Block): List<Boolean>? {
+        if (l.items.all { it.checked }) return null
+        val was = l.items.map { it.checked }
+        for (it in l.items) it.checked = true
+        (views[l.id] as? ChecklistView)?.let { v -> v.syncAll(); v.build() }
+        events.changed()
+        return was
+    }
+
+    /** Takes the ticked items out of [l]; what it held before, for undo (null if none were ticked). */
+    fun removeTicked(l: Block): List<Item>? {
+        if (l.items.none { it.checked }) return null
+        val was = l.items.toList()
+        l.items.removeAll { it.checked }
+        if (l.items.isEmpty()) l.items.add(Item())
+        (views[l.id] as? ChecklistView)?.build()
+        events.changed()
+        return was
+    }
+
+    /** Puts [l]'s items back as they were (undo). */
+    fun restoreItems(l: Block, items: List<Item>, checks: List<Boolean>? = null) {
+        l.items = items.toMutableList()
+        if (checks != null) for ((i, x) in l.items.withIndex()) x.checked = checks.getOrElse(i) { x.checked }
+        (views[l.id] as? ChecklistView)?.let { v -> v.syncAll(); v.build() }
+        events.changed()
+    }
+
+    /** Counts [l]'s items 1, 2, 3 (or goes back to circles). */
+    fun setNumbered(l: Block, on: Boolean) {
+        l.numbered = on
+        (views[l.id] as? ChecklistView)?.let { v -> v.syncAll(); v.build() }
+        events.changed()
+    }
+
+    override fun typing(list: ChecklistView, item: Item, edit: android.widget.EditText, text: String) = events.typingItem(list, item, edit, text)
+
     /** A view's block, if [v] is (or is inside) one of them. */
     fun blockOf(v: View?): Block? {
         var x: View? = v
@@ -745,5 +793,6 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
     private companion object {
         const val CUT_LIST = 100
         const val CUT_RULE = 101
+        const val CUT_NUMBERED = 102
     }
 }

@@ -102,6 +102,9 @@ class CheckCircle(ctx: Context) : View(ctx) {
     private var run: Motion.Runner? = null
     var checked = false
         private set
+    /** In a numbered list: "3." in place of the circle (dimmed once ticked). */
+    var number: String? = null
+        set(v) { if (field != v) { field = v; invalidate() } }
 
     fun set(on: Boolean, animate: Boolean) {
         if (on == checked && animate && spring.value == (if (on) 1f else 0f)) return
@@ -118,6 +121,15 @@ class CheckCircle(ctx: Context) : View(ctx) {
         val k = spring.value.coerceIn(0f, 1.2f)
         val cx = width / 2f
         val cy = height / 2f
+        number?.let { n ->
+            p.style = Paint.Style.FILL
+            p.typeface = Fonts.mono
+            p.textSize = 15 * d
+            p.textAlign = Paint.Align.CENTER
+            p.color = Retro.blend(Retro.withAlpha(Retro.INK, 0.75f), Retro.withAlpha(Retro.TEAL, 0.9f), k.coerceIn(0f, 1f))
+            c.drawText(n, cx, cy + 5 * d, p)
+            return
+        }
         val r = 10.5f * d
         p.style = Paint.Style.STROKE
         p.strokeWidth = 1.6f * d

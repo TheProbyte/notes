@@ -30,6 +30,8 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
         fun leave(list: ChecklistView, item: Item)
         /** Backspace at the start of the first item: it becomes a line of words, joined to what's above. */
         fun backOut(list: ChecklistView, item: Item)
+        /** Words being typed into [item] (for suggestions from what this list has held before). */
+        fun typing(list: ChecklistView, item: Item, edit: EditText, text: String) {}
         /** An item dragged out of this list and let go at [rawY]: true if another list took it. */
         fun moveOut(list: ChecklistView, item: Item, rawY: Float): Boolean = false
     }
@@ -39,6 +41,8 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
     private val addRow = Ui.hbox(ctx)
     private val tickedHead = Ui.hbox(ctx)
     private val tickedWords = Ui.text(ctx, "", 14f, Fonts.bodyMedium, Retro.DIM)
+    // Prices in the items, added up, at the end of the "Add an item" line.
+    private val totalWords = Ui.text(ctx, "", 14f, Fonts.mono, Retro.DIM)
     private val fold = GlyphTap(ctx, Glyphs.G.BACK, Retro.DIM) { foldTicked() }
     private val rows = HashMap<String, Row>()
     private var showTicked = true
@@ -59,6 +63,8 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
             addRow.addView(plus, LayoutParams((40 * d).toInt(), (40 * d).toInt()).apply { leftMargin = (18 * d).toInt() })
             val words = Ui.text(ctx, "Add an item", 16f, Fonts.body, Retro.FAINT)
             addRow.addView(words, LayoutParams(0, Ui.WRAP, 1f).apply { leftMargin = (4 * d).toInt() })
+            addRow.gravity = Gravity.CENTER_VERTICAL
+            addRow.addView(totalWords, LayoutParams(Ui.WRAP, Ui.WRAP).apply { rightMargin = (12 * d).toInt() })
             addRow.setOnClickListener { addAtEnd() }
             addView(addRow, Ui.lp(top = (2 * d).toInt()))
         }
@@ -72,7 +78,28 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
         build()
     }
 
-    private val ticksBelow get() = NotesApp.prefs(context).tickedToBottom
+    // A numbered list keeps ticked steps where they are: their place is their number.
+    private val ticksBelow get() = NotesApp.prefs(context).tickedToBottom && !block.numbered
+
+    /** "Total $42.50" from the prices in the items (and how much of it is ticked). */
+    private fun refreshTotal() {
+        val all = Calc.total(block.items.map { it.text })
+        totalWords.text = if (all == null) "" else {
+            val ticked = Calc.total(block.items.filter { it.checked }.map { it.text })?.first
+            "Total " + all.first + (if (ticked != null) " · $ticked ticked" else "")
+        }
+        totalWords.visibility = if (all == null) View.GONE else View.VISIBLE
+    }
+
+    /** Puts [text] in [item] (a suggestion picked), the cursor at its end. */
+    fun fill(item: Item, text: String) {
+        val r = rows[item.id] ?: return
+        item.text = text
+        r.setText(text)
+        r.focus(text.length)
+        refreshTotal()
+        onChange()
+    }
 
     /** Where [r] sits now, in this view's own coordinates (its slide included). */
     private fun yOf(r: Row): Float {
@@ -99,6 +126,7 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
         val n = doneItems.size
         tickedHead.visibility = if (n == 0) View.GONE else View.VISIBLE
         tickedWords.text = "$n ticked"
+        refreshTotal()
         done.visibility = if (n > 0 && showTicked) View.VISIBLE else View.GONE
         building = false
         if (built && Motion.on && dragging == null) slideAfterLayout()
@@ -487,8 +515,10 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
                 }
                 edit.setOnFocusChangeListener { _, has -> cross.visibility = if (has) View.VISIBLE else View.INVISIBLE }
                 edit.addTextChangedListener(object : TextWatcher {
+                    var at = 0
+                    var n = 0
                     override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                    override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                    override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) { at = a; n = c }
                     override fun afterTextChanged(s: Editable?) {
                         if (setting || building) return
                         val t = s?.toString().orEmpty()
@@ -496,6 +526,12 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
                         if (t.contains('\n')) { pasted(t); return }
                         item.text = t
                         onChange()
+                        refreshTotal()
+                        edges?.typing(this@ChecklistView, item, edit, t)
+                        // "12.50 + 8 =" works itself out.
+                        if (n == 1 && at == t.length - 1 && t.endsWith("=")) Calc.answer(t.dropLast(1))?.let { ans ->
+                            post { if (edit.text.toString() == t) { edit.text.append(" $ans"); edit.setSelection(edit.text.length); Buzz.buzz(edit, Buzz.Kind.SOFT) } }
+                        }
                     }
                 })
             }
@@ -536,6 +572,7 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
                 } else { strike.snap(to); inked() }
             } else inked()
             setPadding((item.indent * 26 * d).toInt(), 0, 0, 0)
+            check.number = if (block.numbered) block.numberOf(block.items.indexOf(item)) else null
         }
 
         private fun inked() {
