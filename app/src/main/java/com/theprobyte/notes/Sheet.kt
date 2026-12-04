@@ -746,14 +746,82 @@ class HoldPill(ctx: Context, text: String, private val accent: Int, private val 
     }
 }
 
+/** Something opened by holding (see [Hold]) that follows the same finger until it lifts. */
+interface Held {
+    fun track(rawX: Float, rawY: Float, up: Boolean)
+}
+
+/**
+ * A hold on a view that opens a menu ([MenuPop]) and keeps following the same finger, so you can slide
+ * onto a choice and let go there without lifting. A quick tap still works as a tap.
+ */
+object Hold {
+    @SuppressLint("ClickableViewAccessibility")
+    fun attach(v: View, open: (Float, Float) -> Held?) {
+        val slop = ViewConfiguration.get(v.context).scaledTouchSlop
+        var held: Held? = null
+        var fired = false
+        var downX = 0f
+        var downY = 0f
+        var lastX = 0f
+        var lastY = 0f
+        val fire = Runnable {
+            v.parent?.requestDisallowInterceptTouchEvent(true)
+            Motion.squeeze(v, 1f)
+            Press.light(v, 0f, 0f, false)
+            fired = true
+            held = open(lastX, lastY)
+        }
+        v.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    held = null; fired = false
+                    downX = e.rawX; downY = e.rawY; lastX = e.rawX; lastY = e.rawY
+                    Motion.squeeze(v, 0.9f)
+                    Press.light(v, e.x, e.y, true)
+                    v.postDelayed(fire, Motion.HOLD_MS)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    lastX = e.rawX; lastY = e.rawY
+                    val h = held
+                    if (h != null) h.track(e.rawX, e.rawY, false)
+                    else if (!fired && kotlin.math.hypot(e.rawX - downX, e.rawY - downY) > slop) { v.removeCallbacks(fire); Motion.squeeze(v, 1f) }
+                }
+                MotionEvent.ACTION_UP -> {
+                    v.removeCallbacks(fire)
+                    Press.light(v, e.x, e.y, false)
+                    val h = held
+                    if (h != null) h.track(e.rawX, e.rawY, true)
+                    else if (!fired) {
+                        Motion.squeeze(v, 1f)
+                        if (kotlin.math.hypot(e.rawX - downX, e.rawY - downY) <= slop) v.performClick()
+                    }
+                    held = null
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    v.removeCallbacks(fire)
+                    Press.light(v, e.x, e.y, false)
+                    Motion.squeeze(v, 1f)
+                    held = null
+                }
+            }
+            true
+        }
+    }
+}
+
 /**
  * A small frosted menu that grows out of the button that opened it (a note's options), with rows you
  * tap, and [tiles] across its top for the things used most (round buttons with a word under each).
  * A row with a hold time is held instead (it fills as you hold), for Trash. A tap outside, Back, or
- * picking something closes it.
+ * picking something closes it. Opened by a hold, the same finger can slide onto a choice and let go
+ * there (the one under it lights up); letting go anywhere else leaves it open to tap.
+ * [beside]: it opens next to the anchor (a card on the board), under it in the top half of the screen
+ * and over it in the bottom half, rather than over a button in the dock.
  */
 class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private val note: (String) -> Unit,
-              private val onClosed: () -> Unit = {}, tiles: List<Row> = emptyList()) : FrameLayout(ctx) {
+              private val onClosed: () -> Unit = {}, tiles: List<Row> = emptyList(),
+              private val beside: Boolean = false) : FrameLayout(ctx), Held {
     /** [detail] is said quietly on the right (a count); [on] is where you are now; [gap] draws a rule above it. */
     class Row(val label: String, val glyph: Glyphs.G, val color: Int = Retro.INK, val holdMs: Long = 0L,
               val detail: String? = null, val on: Boolean = false, val gap: Boolean = false, val run: () -> Unit)
@@ -761,6 +829,10 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
     private val d = resources.displayMetrics.density
     private val card = Ui.vbox(ctx)
     private val lines = ArrayList<View>()
+    /** What a sliding finger can land on: each tile and each row that's tapped (not held). */
+    private val targets = ArrayList<Pair<View, Row>>()
+    private var hovered: View? = null
+    private val spot = IntArray(2)
     private val grow = Motion.pop(0f)
     private var runner: Motion.Runner? = null
     var closing = false
@@ -775,7 +847,11 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
         if (tiles.isNotEmpty()) {
             val strip = Ui.hbox(ctx)
             strip.setPadding(0, (6 * d).toInt(), 0, (4 * d).toInt())
-            for (t in tiles) strip.addView(Tile(ctx, t) { close(); t.run() }, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+            for (t in tiles) {
+                val v = Tile(ctx, t) { close(); t.run() }
+                strip.addView(v, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+                targets.add(v to t)
+            }
             card.addView(strip, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
             lines.add(strip)
             // A rule under the tiles only when rows follow.
@@ -798,6 +874,7 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
             val v = MenuRow(ctx, r, note) { close(); r.run() }
             into.addView(v, LinearLayout.LayoutParams(Ui.MATCH, ((if (tiles.isEmpty()) 50 else 46) * d).toInt()))
             if (!many) lines.add(v)
+            if (r.holdMs == 0L) targets.add(v to r)
         }
         if (many) {
             val sv = ScrollView(ctx)
@@ -828,6 +905,17 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
         anchor.getLocationInWindow(at)
         val right = (at[0] - me[0] + anchor.width).toFloat()
         val top = (at[1] - me[1]).toFloat()
+        if (beside) {
+            // Centred on the card; under it if it's high on the screen, over it if it's low.
+            val mid = at[0] - me[0] + anchor.width / 2f
+            card.x = (mid - card.width / 2f).coerceIn(12 * d, width - card.width - 12 * d)
+            val below = top + anchor.height * anchor.scaleY + 10 * d
+            card.y = if (top + anchor.height / 2f < height / 2f) below.coerceAtMost(height - card.height - 12 * d)
+                else (top - 10 * d - card.height).coerceAtLeast(12 * d)
+            card.pivotX = mid - card.x
+            card.pivotY = if (card.y > top) 0f else card.height.toFloat()
+            return
+        }
         card.x = (right - card.width).coerceIn(12 * d, width - card.width - 12 * d)
         card.y = (top - 10 * d - card.height).coerceAtLeast(12 * d)
         // It grows from the button's middle.
@@ -847,6 +935,40 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
             row.translationY = 8 * d * (1f - r)
         }
     }
+
+    /** The same finger that held the button, sliding: the choice under it lights; let go on one to pick it. */
+    override fun track(rawX: Float, rawY: Float, up: Boolean) {
+        if (closing) return
+        val over = targets.firstOrNull { (v, _) ->
+            v.getLocationOnScreen(spot)
+            rawX >= spot[0] && rawX < spot[0] + v.width && rawY >= spot[1] && rawY < spot[1] + v.height
+        }
+        hover(over?.first)
+        if (!up) return
+        hover(null)
+        over?.let { (_, r) ->
+            Buzz.buzz(this, Buzz.Kind.TICK)
+            close()
+            r.run()
+        }
+    }
+
+    private fun hover(v: View?) {
+        if (v === hovered) return
+        hovered?.let { lit(it, false) }
+        hovered = v
+        v?.let { lit(it, true); Buzz.buzz(it, Buzz.Kind.SOFT) }
+    }
+
+    private fun lit(v: View, on: Boolean) {
+        when (v) {
+            is Tile -> Motion.squeeze(v, if (on) 1.12f else 1f)
+            is MenuRow -> v.hover(on)
+        }
+    }
+
+    /** For the screenshots: the [i]th choice lit, as if a finger had slid onto it. */
+    fun demoHover(i: Int) { hover(targets.getOrNull(i)?.first) }
 
     /** For the screenshots: the held row as if held [v] of the way. */
     fun demoHold(v: Float) { lines.filterIsInstance<MenuRow>().lastOrNull { it.held }?.demo(v) }
@@ -890,6 +1012,8 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
         private var drain: Motion.Runner? = null
         val held get() = row.holdMs > 0
         fun demo(v: Float) { k = v; invalidate() }
+        /** A sliding finger is over it. */
+        fun hover(on: Boolean) { press = if (on) 1f else 0f; invalidate() }
         private val tick = object : Runnable {
             override fun run() {
                 if (!holding) return

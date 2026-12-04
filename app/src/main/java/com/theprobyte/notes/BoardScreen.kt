@@ -146,7 +146,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private val selected = LinkedHashSet<String>()
     private var builtOnce = false
 
-    // The dock: where you are on the left (tap for places and Settings, hold for the ring), a big + in
+    // The dock: where you are on the left (tap or hold for places and Settings), a big + in
     // the middle and a small search circle on the right, which opens into the search field. The kind
     // pills float above it only while searching.
     private val placesHolder = FrameLayout(context)
@@ -167,7 +167,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     }
     private val closeSearch = GlyphTap(context, Glyphs.G.CLOSE) { closeSearch() }
     // Where you are (all notes, a label, the archive...), as its glyph in its colour (the title says its name):
-    // tap for the list of places, hold for the ring.
+    // tap for the list of places, or hold it and slide to one.
     private val placeButton = RoundButton(context, Glyphs.G.NOTE) { openPlaces() }.apply { size = 56 }
     private val plus = RoundButton(context, Glyphs.G.PLUS, filled = true) { newNote("text") }.apply { size = 66 }
     private val searchButton = RoundButton(context, Glyphs.G.SEARCH) { openSearch() }.apply { size = 56 }
@@ -186,7 +186,6 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     // The dock swapping between its usual buttons and the tools for what's selected.
     private val selectK = Motion.sheet(0f)
     private var selectRun: Motion.Runner? = null
-    private var ring: ThumbRing? = null
     // Covered by a note, the board waits (it would only be blurred); it catches up when it's back on top.
     private var stale = false
     private val listen: () -> Unit = { if (host.top() === this) refreshSoon() else stale = true }
@@ -244,11 +243,11 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         normalRow.minimumHeight = (66 * d).toInt()
         dock.addView(normalRow, Ui.lp())
         emptyTrash.visibility = View.GONE
-        // Hold + and the ring blooms around your thumb: a list, a photo, a voice note; slide to one and let go.
-        Hold.attach(plus) { x, y -> openNewRing(x, y) }
-        Hold.attach(placeButton) { x, y -> openPlaceRing(x, y) }
-        // Hold the search circle: the last 5 notes you opened, around your thumb.
-        Hold.attach(searchButton) { x, y -> openRecentRing(x, y) }
+        // Hold any of the three and its menu opens: slide onto a choice and let go, or lift and tap.
+        // The +: what to make. The place button: the same places as a tap. Search: the 5 notes opened last.
+        Hold.attach(plus) { _, _ -> newMenu() }
+        Hold.attach(placeButton) { _, _ -> Buzz.buzz(placeButton, Buzz.Kind.LONG); openPlaces() }
+        Hold.attach(searchButton) { _, _ -> recentMenu() }
         placesHolder.visibility = View.GONE
 
         // Selecting: what you can do to the chosen notes.
@@ -335,7 +334,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         Filter.Place.REMINDERS -> Retro.ORANGE
         Filter.Place.ARCHIVE -> Retro.AVOCADO
         Filter.Place.TRASH -> Retro.BRICK
-        // As the + ring makes them: a photo orange, a drawing mauve, a voice note green, a list teal.
+        // As the + makes them: a photo orange, a drawing mauve, a voice note green, a list teal.
         Filter.Place.PHOTOS -> Retro.ORANGE
         Filter.Place.DRAWINGS -> NoteColor.ALL[7]
         Filter.Place.VOICE -> Retro.AVOCADO
@@ -358,8 +357,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
      * Every place, with how many notes are in each (photos, drawings, voice notes and lists only once
      * there are some); Sort and Settings at the foot.
      */
-    private fun openPlaces() {
-        if (placesMenu != null) return
+    private fun openPlaces(): MenuPop? {
+        if (placesMenu != null) return null
         host.hideKeyboard()
         val all = Store.all()
         val rows = places().mapNotNull { (name, f) ->
@@ -371,15 +370,17 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         } + MenuPop.Row("Sort", Glyphs.G.SORT, detail = Sort.NAMES[sort], gap = true) { post { openSort() } } +
             (if (compact) MenuPop.Row("Cards", Glyphs.G.GRID) { setCompact(false) } else MenuPop.Row("Compact view", Glyphs.G.ROWS) { setCompact(true) }) +
             MenuPop.Row("Settings", Glyphs.G.GEAR) { host.push(SettingsScreen(host)) }
-        pop(rows)
+        return pop(rows)
     }
 
-    /** A small list over the board from the place button; the board softens behind it. */
-    private fun pop(rows: List<MenuPop.Row>): MenuPop {
+    /** A small menu over the board from a dock button (the place button unless said); the board softens behind it. */
+    private fun pop(rows: List<MenuPop.Row>, anchor: View = placeButton, tiles: List<MenuPop.Row> = emptyList()): MenuPop {
+        placesMenu?.close()
+        host.hideKeyboard()
         lateinit var m: MenuPop
-        m = MenuPop(context, placeButton, rows, { host.note(it) }, {
+        m = MenuPop(context, anchor, rows, { host.note(it) }, {
             if (placesMenu === m) { placesMenu = null; Motion.blurBehind(page, false) }
-        })
+        }, tiles)
         placesMenu = m
         // The board softens behind the list, so the places read clearly over it.
         Motion.blurBehind(page, true)
@@ -420,34 +421,6 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         prefs.boardSort = to
         page.scroll.smoothScrollTo(0, 0)
         refresh()
-    }
-
-    /**
-     * Hold the place button: the places bloom around your thumb; slide to one and let go. Six at most:
-     * All notes, two of your labels or kinds of note (a label first, then whichever of photos,
-     * drawings, voice notes and lists you have), Reminders, Archive and Trash.
-     */
-    private fun openPlaceRing(x: Float, y: Float): ThumbRing {
-        val pick = ArrayList<ThumbRing.Action>()
-        pick.add(ThumbRing.Action("All notes", glyphOf(Filter()), colourOf(Filter())) { go(Filter()) })
-        val all = Store.all()
-        val labels = Store.labels.map { Filter(Filter.Place.LABEL, it) }
-        val kinds = Filter.SMART.map { Filter(it) }.filter { f -> all.any { Search.shows(it, f) } }
-        val extra = (labels.take(1) + kinds + labels.drop(1)).take(2)
-        for (f in extra) pick.add(ThumbRing.Action(nameOf(f), glyphOf(f), colourOf(f)) { go(f) })
-        for (f in listOf(Filter(Filter.Place.REMINDERS), Filter(Filter.Place.ARCHIVE), Filter(Filter.Place.TRASH)))
-            pick.add(ThumbRing.Action(nameOf(f), glyphOf(f), colourOf(f)) { go(f) })
-        lateinit var r: ThumbRing
-        r = ThumbRing(context, "Go to", pick) { ringClosed(r) }
-        ring?.close()
-        placesMenu?.close()
-        host.hideKeyboard()
-        Buzz.buzz(this, Buzz.Kind.LONG)
-        ring = r
-        addView(r)
-        Motion.blurBehind(page, true)
-        r.openAt(x, y)
-        return r
     }
 
     private fun go(f: Filter) {
@@ -589,34 +562,29 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         searchButton.isEnabled = k < 0.5f
     }
 
-    // ---- The ring around your thumb (hold +) ----
+    // ---- Holding the + ----
 
-    private fun openNewRing(x: Float, y: Float): ThumbRing {
-        lateinit var r: ThumbRing
-        r = ThumbRing(context, "New", listOf(
-            ThumbRing.Action("Note", Glyphs.G.TEXT) { newNote("text") },
-            ThumbRing.Action("List", Glyphs.G.CHECKLIST, Retro.TEAL) { newNote("list") },
-            ThumbRing.Action("Photo", Glyphs.G.IMAGE, Retro.ORANGE) { newNote("photo") },
-            ThumbRing.Action("Drawing", Glyphs.G.BRUSH, 0xFFC98BB0.toInt()) { newNote("draw") },
-            ThumbRing.Action("Voice note", Glyphs.G.MIC, Retro.AVOCADO) { newNote("voice") },
-            ThumbRing.Action("Today", Glyphs.G.CALENDAR, Retro.TEAL) { today() },
-        ) + (if (Templates.all(Store.all()).isEmpty()) emptyList() else listOf(
-            ThumbRing.Action("New from…", Glyphs.G.COPY, Retro.MUSTARD) { fromTemplate() }))) { ringClosed(r) }
-        ring?.close()
-        host.hideKeyboard()
-        Buzz.buzz(this, Buzz.Kind.LONG)
-        ring = r
-        addView(r)
-        Motion.blurBehind(page, true)
-        r.openAt(x, y)
-        return r
+    /** Hold the +: the kinds of note across the top, then Today and New from… (a template). */
+    private fun newMenu(): MenuPop {
+        Buzz.buzz(plus, Buzz.Kind.LONG)
+        val tiles = listOf(
+            MenuPop.Row("Note", Glyphs.G.TEXT) { newNote("text") },
+            MenuPop.Row("List", Glyphs.G.CHECKLIST, Retro.TEAL) { newNote("list") },
+            MenuPop.Row("Photo", Glyphs.G.IMAGE, Retro.ORANGE) { newNote("photo") },
+            MenuPop.Row("Drawing", Glyphs.G.BRUSH, 0xFFC98BB0.toInt()) { newNote("draw") },
+            MenuPop.Row("Voice", Glyphs.G.MIC, Retro.AVOCADO) { newNote("voice") },
+        )
+        val rows = listOf(MenuPop.Row("Today", Glyphs.G.CALENDAR, Retro.TEAL) { today() }) +
+            (if (Templates.all(Store.all()).isEmpty()) emptyList() else listOf(MenuPop.Row("New from…", Glyphs.G.COPY, Retro.MUSTARD) { post { fromTemplate() } }))
+        return pop(rows, plus, tiles)
     }
 
-    /** The last 5 notes you opened (a locked one by its title only); slide to one and let go to open it. */
-    private fun openRecentRing(x: Float, y: Float): ThumbRing {
+    /** Hold search: the last 5 notes you opened (a locked one by its title only); tap or slide to one to open it. */
+    private fun recentMenu(): MenuPop {
+        Buzz.buzz(searchButton, Buzz.Kind.LONG)
         val notes = prefs.recentNotes.mapNotNull { Store.get(it) }.filter { !it.inTrash && !it.isEmpty }.take(5)
-        val pick = notes.map { n ->
-            val name = (if (n.locked) Locks.name(n) else Sort.name(n).ifEmpty { "Untitled" }).let { if (it.length > 22) it.take(21).trimEnd() + "…" else it }
+        val rows = notes.map { n ->
+            val name = (if (n.locked) Locks.name(n) else Sort.name(n).ifEmpty { "Untitled" }).let { if (it.length > 24) it.take(23).trimEnd() + "…" else it }
             val glyph = when {
                 n.locked -> Glyphs.G.LOCK
                 n.isList -> Glyphs.G.CHECKLIST
@@ -625,19 +593,9 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
                 n.voices.isNotEmpty() -> Glyphs.G.MIC
                 else -> Glyphs.G.NOTE
             }
-            ThumbRing.Action(name, glyph, NoteColor.ALL[n.color].takeIf { it != 0 } ?: Retro.MUSTARD) { open(n) }
-        }.ifEmpty { listOf(ThumbRing.Action("Search", Glyphs.G.SEARCH) { openSearch() }) }
-        lateinit var r: ThumbRing
-        r = ThumbRing(context, if (notes.isEmpty()) "Notes you open show here" else "Opened lately", pick) { ringClosed(r) }
-        ring?.close()
-        placesMenu?.close()
-        host.hideKeyboard()
-        Buzz.buzz(this, Buzz.Kind.LONG)
-        ring = r
-        addView(r)
-        Motion.blurBehind(page, true)
-        r.openAt(x, y)
-        return r
+            MenuPop.Row(name, glyph, NoteColor.ALL[n.color].takeIf { it != 0 } ?: Retro.MUSTARD) { open(n) }
+        }.ifEmpty { listOf(MenuPop.Row("Notes you open show here", Glyphs.G.SEARCH) { openSearch() }) }
+        return pop(rows, searchButton)
     }
 
     /** The day's note: opened if it's there, made (titled with the date) if it isn't yet. */
@@ -659,12 +617,6 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         placesMenu = m
         Motion.blurBehind(page, true)
         m.open(this)
-    }
-
-    private fun ringClosed(r: ThumbRing) {
-        if (ring !== r) return
-        ring = null
-        Motion.blurBehind(page, false)
     }
 
     // ---- Filling the board ----
@@ -859,7 +811,67 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         Buzz.buzz(c, Buzz.Kind.LONG)
         host.hideKeyboard()
         wasChosen = c.note.id in selected
-        toggle(c)
+        // Choosing several already: a hold adds or takes one away, as a tap does.
+        if (selecting) { toggle(c); return }
+        cardMenu(c)
+    }
+
+    // ---- Holding a card: what you can do to it, beside it ----
+
+    private var cardMenu: MenuPop? = null
+
+    /**
+     * A menu beside the held card: pin, colour, labels and archive across the top; then send, make a
+     * copy, select (to choose more) and, held, the trash. In the trash: restore, or hold to delete for
+     * good. Moving the finger instead lifts the card to be put somewhere else, and the menu goes.
+     */
+    private fun cardMenu(c: NoteCard) {
+        cardMenu?.close()
+        placesMenu?.close()
+        val n = c.note
+        val tiles = ArrayList<MenuPop.Row>()
+        val rows = ArrayList<MenuPop.Row>()
+        if (n.inTrash) {
+            rows.add(MenuPop.Row("Restore", Glyphs.G.RESTORE, Retro.TEAL) { only(n) { restoreSelected() } })
+            rows.add(MenuPop.Row("Delete for good", Glyphs.G.TRASH, Retro.BRICK, holdMs = 800L) { only(n) { deleteSelected() } })
+        } else {
+            tiles.add(MenuPop.Row(if (n.pinned) "Unpin" else "Pin", if (n.pinned) Glyphs.G.PIN_FILLED else Glyphs.G.PIN, Retro.ORANGE) { only(n) { pinSelected(!n.pinned) } })
+            tiles.add(MenuPop.Row("Colour", Glyphs.G.PALETTE, NoteColor.ALL[n.color].takeIf { it != 0 } ?: Retro.MUSTARD) { only(n) { colourSelected() } })
+            tiles.add(MenuPop.Row("Labels", Glyphs.G.LABEL, Retro.TEAL) { only(n) { labelSelected() } })
+            tiles.add(MenuPop.Row(if (n.archived) "Unarchive" else "Archive", if (n.archived) Glyphs.G.UNARCHIVE else Glyphs.G.ARCHIVE, Retro.AVOCADO) { only(n) { archiveSelected(!n.archived) } })
+            // A locked note's Send asks for your fingerprint first; it isn't copied from here.
+            if (n.sealed == null) rows.add(MenuPop.Row("Send", Glyphs.G.SHARE) { post { Send.choose(host, this, plus, n) } })
+            if (!n.locked && n.sealed == null) rows.add(MenuPop.Row("Make a copy", Glyphs.G.COPY) { copyOf(n) })
+            rows.add(MenuPop.Row("Select", Glyphs.G.CHECK) { selected.add(n.id); c.chosen = true; Motion.squeeze(c, 1f, from = 0.95f); syncSelection() })
+            rows.add(MenuPop.Row("Move to the trash", Glyphs.G.TRASH, Retro.BRICK, holdMs = 600L) { only(n) { trashSelected() } })
+        }
+        lateinit var m: MenuPop
+        m = MenuPop(context, c, rows, { host.note(it) }, {
+            if (cardMenu === m) cardMenu = null
+            if (drag !== c) Motion.squeeze(c, 1f)
+        }, tiles, beside = true)
+        cardMenu = m
+        // The held card stays a little raised while its menu is open.
+        Motion.squeeze(c, 1.03f)
+        m.open(this)
+    }
+
+    /** Does what the selection tools do, to [n] alone. */
+    private fun only(n: Note, f: () -> Unit) {
+        selected.clear()
+        selected.add(n.id)
+        f()
+        selected.clear()
+    }
+
+    /** A copy of [n] beside it on the board (not pinned, no reminder). */
+    private fun copyOf(n: Note) {
+        val c = n.copy(newId = true)
+        c.created = System.currentTimeMillis()
+        c.pinned = false
+        c.clearReminder()
+        Store.put(context, c)
+        host.undo.show("Copied") { Store.deleteForever(context, c) }
     }
 
     // ---- Moving a card by hand: hold it, then move ----
@@ -899,6 +911,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private fun sectionOf(c: NoteCard) = if (sectioned && c.note.pinned && !c.note.archived) 1 else 0
 
     override fun lift(c: NoteCard, x: Float, y: Float) {
+        // Moving it instead: its menu goes.
+        cardMenu?.close()
         // Picking it up lets go of the choosing the hold began.
         if (wasChosen) selected.add(c.note.id) else selected.remove(c.note.id)
         c.chosen = c.note.id in selected
@@ -1195,7 +1209,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         val list = chosen()
         for (n in list) { n.archived = on; if (on) n.pinned = false; Store.put(context, n, touch = false) }
         clearSelection()
-        host.undo.show(if (on) "Archived ${list.size}" else "Back from the archive") { for (n in list) { n.archived = !on; Store.put(context, n, touch = false) } }
+        host.undo.show(if (!on) "Back from the archive" else if (list.size == 1) "Archived" else "Archived ${list.size}") { for (n in list) { n.archived = !on; Store.put(context, n, touch = false) } }
     }
 
     private fun trashSelected() {
@@ -1203,14 +1217,14 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         val now = System.currentTimeMillis()
         for (n in list) { n.trashed = now; Reminders.cancel(context, n); Store.put(context, n, touch = false) }
         clearSelection()
-        host.undo.show("Moved ${list.size} to the trash") { for (n in list) { n.trashed = 0; Store.put(context, n, touch = false); Reminders.schedule(context, n) } }
+        host.undo.show(if (list.size == 1) "Moved to the trash" else "Moved ${list.size} to the trash") { for (n in list) { n.trashed = 0; Store.put(context, n, touch = false); Reminders.schedule(context, n) } }
     }
 
     private fun restoreSelected() {
         val list = chosen()
         for (n in list) { n.trashed = 0; Store.put(context, n, touch = false); Reminders.schedule(context, n) }
         clearSelection()
-        host.undo.show("Restored ${list.size}") { for (n in list) { n.trashed = System.currentTimeMillis(); Store.put(context, n, touch = false) } }
+        host.undo.show(if (list.size == 1) "Restored" else "Restored ${list.size}") { for (n in list) { n.trashed = System.currentTimeMillis(); Store.put(context, n, touch = false) } }
     }
 
     private fun deleteSelected() {
@@ -1352,13 +1366,10 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     }
 
     // For screenshots (debug builds only).
-    fun demoPlus(hover: Int = 1) {
-        val a = IntArray(2)
-        plus.getLocationOnScreen(a)
-        val r = openNewRing(a[0] + plus.width / 2f, a[1] + plus.height / 2f)
-        r.postDelayed({ r.demoHover(hover) }, 500)
-    }
+    fun demoPlus(hover: Int = 1) { newMenu().let { m -> m.postDelayed({ m.demoHover(hover) }, 500) } }
     fun demoTemplates() = fromTemplate()
+    /** For screenshots: a card held, its menu open beside it. */
+    fun demoCardMenu() { firstCard()?.let { cardMenu(it) } }
     fun demoSearchOpen() { openSearch() }
     /** For screenshots: search open, narrowed to notes edited this week, in one colour. */
     fun demoPills() {
@@ -1390,18 +1401,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         t.getLocationOnScreen(at)
         dragTo(c, at[0] + t.width * 0.5f, at[1] + t.height * 0.85f)
     }
-    fun demoPlaceRing() {
-        val a = IntArray(2)
-        placeButton.getLocationOnScreen(a)
-        val r = openPlaceRing(a[0] + placeButton.width / 2f, a[1] + placeButton.height / 2f)
-        r.postDelayed({ r.demoHover(2) }, 500)
-    }
-    fun demoRecentRing() {
-        val a = IntArray(2)
-        searchButton.getLocationOnScreen(a)
-        val r = openRecentRing(a[0] + searchButton.width / 2f, a[1] + searchButton.height / 2f)
-        r.postDelayed({ r.demoHover(1) }, 500)
-    }
+    fun demoPlaceRing() { openPlaces()?.let { m -> m.postDelayed({ m.demoHover(2) }, 500) } }
+    fun demoRecentRing() { recentMenu().let { m -> m.postDelayed({ m.demoHover(1) }, 500) } }
     fun demoSelect(count: Int) { for (c in cards.values.take(count)) toggle(c) }
     fun demoSearch(q: String) { openSearch(); searchField.setText(q); searchField.setSelection(q.length); host.hideKeyboard() }
     /** Goes to a place by its key ("trash", "label:Home"); Settings' Trash tile uses it too. */

@@ -104,6 +104,7 @@ object DebugHooks {
             "places" -> { val b = board(a); b.postDelayed({ b.demoPlaces() }, 700) }
             "labels_colour" -> { val b = board(a); b.postDelayed({ b.demoLabels() }, 700) }
             "merge" -> { val b = board(a); b.postDelayed({ b.demoMerge() }, 700) }
+            "card_menu" -> { val b = board(a); b.postDelayed({ b.demoCardMenu() }, 700) }
             "drag_card" -> { val b = board(a); b.postDelayed({ b.demoDrag() }, 700) }
             "board_sort" -> { val b = board(a); b.postDelayed({ b.demoSort() }, 700) }
             "ring_places" -> { val b = board(a); b.postDelayed({ b.demoPlaceRing() }, 700) }
@@ -121,7 +122,7 @@ object DebugHooks {
             "reminder" -> open(a, "Dentist") { it.demoReminder() }
             "colour" -> open(a, "Sunday plan") { it.demoColour() }
             "more" -> open(a, "Sunday plan") { it.demoMore() }
-            "add" -> open(a, "Sunday plan") { it.demoAdd() }
+            "add" -> open(a, "Sunday plan")
             // A note's Send: as words, as a PDF, with its voice notes.
             "send" -> open(a, "Song idea") { it.demoSend() }
             "new" -> { val b = board(a); b.postDelayed({ b.newNote("text") }, 700) }
@@ -143,7 +144,6 @@ object DebugHooks {
             "pick" -> open(a, "Coast walk") { it.demoPick() }
             "draw" -> open(a, "Weekend away") { it.demoDraw() }
             "pick_drawing" -> open(a, "Weekend away") { it.demoPickDrawing() }
-            "ring_note" -> open(a, "Sunday plan") { it.demoRing() }
             "gif_trim" -> open(a, "Little wave") { n -> val i = ImageScreen(a, n.note, n.note.images.first(), false); a.push(i); i.postDelayed({ i.demoTrim() }, 900) }
             "video_gif" -> open(a, "Coast walk") {
                 // A short made-up clip (debug builds only), copied out of the app's assets.

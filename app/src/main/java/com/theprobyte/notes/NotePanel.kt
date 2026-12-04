@@ -2,23 +2,19 @@ package com.theprobyte.notes
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Canvas
-import android.graphics.Paint
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
-import android.view.ViewConfiguration
 import android.widget.LinearLayout
 import android.widget.ScrollView
 
 /**
- * Everything about a note, pulled up from its dock: the colours along the top (tap one and the note
+ * Everything about a note, from the panel button at the right of its dock (tapped or pulled up): the colours along the top (tap one and the note
  * takes it), then the reminder, labels, pin and archive as glass tiles that say how they're set, a row
  * of round buttons (send, find, copy, lock, history), saving it out, and holding to move it to the trash.
  * Pull it down, tap outside or go back to close it.
  */
 @SuppressLint("ViewConstructor")
-class NotePanel(ctx: Context, private val note: Note, private val does: Does, onClosed: () -> Unit) : Sheet(ctx, onClosed) {
+class NotePanel(ctx: Context, private val note: Note, edited: String, private val does: Does, onClosed: () -> Unit) : Sheet(ctx, onClosed) {
     /** What the panel's buttons do (the note page does them, after the panel has gone). */
     interface Does {
         fun colour(c: Int)
@@ -39,6 +35,9 @@ class NotePanel(ctx: Context, private val note: Note, private val does: Does, on
 
     init {
         val inner = Ui.vbox(ctx)
+        // When it was last changed, quietly at the top.
+        if (edited.isNotEmpty()) inner.addView(Ui.text(ctx, edited, 12.5f, Fonts.body, Retro.DIM).apply { gravity = Gravity.CENTER },
+            Ui.lp(bottom = (12 * d).toInt()))
         // The colours in one row that slides sideways, the current one ringed (and scrolled into view).
         val dots = Sheets.swatches(ctx, note.color, oneRow = true) { c ->
             does.colour(c)
@@ -145,58 +144,5 @@ class NotePanel(ctx: Context, private val note: Note, private val does: Does, on
 
     companion object {
         fun hasHeadings(n: Note) = n.blocks.count { it.kind == Block.TEXT && (it.style == Block.H1 || it.style == Block.H2) && it.text.isNotBlank() } >= 2
-    }
-}
-
-/**
- * The middle of a note's dock: a small grab bar over when it was last edited. Tap it, or pull it up,
- * and the note's panel ([NotePanel]) comes up.
- */
-@SuppressLint("ViewConstructor")
-class Grab(ctx: Context, private val edited: View, private val pull: () -> Unit) : LinearLayout(ctx) {
-    private val d = resources.displayMetrics.density
-    private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
-    private val bar = object : View(ctx) {
-        private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Retro.withAlpha(Retro.INK, 0.28f) }
-        override fun onDraw(c: Canvas) {
-            val r = height / 2f
-            c.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), r, r, p)
-        }
-    }
-    private var downY = 0f
-    private var downX = 0f
-    private var fired = false
-
-    init {
-        orientation = VERTICAL
-        gravity = Gravity.CENTER
-        addView(bar, LayoutParams((36 * d).toInt(), (4 * d).toInt()).apply { bottomMargin = (7 * d).toInt() })
-        addView(edited, LayoutParams(Ui.WRAP, Ui.WRAP))
-        contentDescription = "Everything about this note"
-        Ui.pressable(this, 0.96f)
-        isClickable = true
-    }
-
-    @SuppressLint("ClickableViewAccessibility")
-    override fun onTouchEvent(e: MotionEvent): Boolean {
-        when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; fired = false }
-            MotionEvent.ACTION_MOVE -> {
-                val up = downY - e.rawY
-                if (!fired && up > slop + 8 * d && up > kotlin.math.abs(e.rawX - downX)) {
-                    fired = true
-                    Buzz.buzz(this, Buzz.Kind.TICK)
-                    pull()
-                }
-            }
-            MotionEvent.ACTION_UP -> {
-                val still = kotlin.math.abs(downY - e.rawY) < slop && kotlin.math.abs(downX - e.rawX) < slop
-                if (!fired && still) { Buzz.buzz(this, Buzz.Kind.TICK); pull() }
-                fired = false
-            }
-            MotionEvent.ACTION_CANCEL -> fired = false
-        }
-        super.onTouchEvent(e)
-        return true
     }
 }

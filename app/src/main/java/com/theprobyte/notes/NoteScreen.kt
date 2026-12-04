@@ -73,8 +73,8 @@ fun noteField(e: EditText, hint: String, sp: Float, multiline: Boolean) {
  * frosts behind it) and shrinks back into it when you leave; a new note grows out of the + button.
  *
  * The title, then its words, lists and canvases ([BlockEditor]) fill the page. The dock at the bottom
- * holds undo and redo, a grab bar over when it was last edited (tap it or pull it up for everything about
- * the note: [NotePanel]), and the + (tap it for what you can add, or hold it and slide to one). Select some words and the formatting row slides in;
+ * holds undo and redo, what you can add (a list, photos, the camera, a drawing, a voice note: always there),
+ * and the panel button (tap it or pull it up for everything about the note: [NotePanel]). Select some words and the formatting row slides in;
  * pick a photo and the dock holds what you can do to it; draw, and it holds the pens.
  * Changes keep themselves as you type. Swipe back (or the faint arrow at the top) to leave.
  */
@@ -162,7 +162,10 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private val undoTool = GlyphTap(context, Glyphs.G.UNDO) { undo() }
     private val redoTool = GlyphTap(context, Glyphs.G.REDO) { redo() }
     private val edited = Ui.text(context, "", 12.5f, Fonts.body, Retro.FAINT)
-    private val plus = RoundButton(context, Glyphs.G.PLUS, filled = true) { addMenu(it) }.apply { size = 58 }
+    // The dock's right end: everything about the note (tap it, or pull it up).
+    private val panelButton = RoundButton(context, Glyphs.G.PANEL) { openPanel() }.apply { size = 48; contentDescription = "Everything about this note" }
+    // What you can add, always there in one glass capsule: a list, photos, the camera, a drawing, a voice note.
+    private val listTool = GlyphTap(context, Glyphs.G.CHECKLIST, Retro.TEAL) { editor.toggleList() }.apply { contentDescription = "List" }
     private val pens = ArrayList<PenChip>()
     private val dots = ArrayList<PenChip>()
     private val drawUndo = GlyphTap(context, Glyphs.G.UNDO) { undo() }
@@ -183,7 +186,6 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private var loading = true
     private var sheet: Sheet? = null
     private var menu: MenuPop? = null
-    private var ring: ThumbRing? = null
     private val saver = Runnable { saveNow() }
     private var picked: CanvasView? = null
     private var drawingOn: CanvasView? = null
@@ -606,19 +608,32 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             return
         }
 
-        // The usual row: undo and redo on the left, the grab bar (over when it was edited) in the middle, the + on the right.
+        // The usual row: undo and redo on the left, what you can add in the middle (always there), and on
+        // the right the button for everything about the note (tap it or pull it up).
         undoPill.background = Glass(22 * d, d, null, Glass.Depth.WELL)
         undoPill.setPadding((4 * d).toInt(), (2 * d).toInt(), (4 * d).toInt(), (2 * d).toInt())
         undoPill.addView(undoTool, LinearLayout.LayoutParams((42 * d).toInt(), (40 * d).toInt()))
         undoPill.addView(redoTool, LinearLayout.LayoutParams((42 * d).toInt(), (40 * d).toInt()))
-        val mid = Gravity.CENTER_VERTICAL
-        toolsRow.addView(undoPill, FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.START or mid))
-        edited.gravity = Gravity.CENTER
-        toolsRow.addView(Grab(context, edited) { openPanel() }, FrameLayout.LayoutParams((150 * d).toInt(), (58 * d).toInt(), Gravity.CENTER))
-        toolsRow.addView(plus, FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.END or mid))
-        toolsRow.minimumHeight = (58 * d).toInt()
+        val kit = Ui.hbox(context)
+        kit.background = Glass(22 * d, d, null, Glass.Depth.WELL)
+        kit.setPadding((4 * d).toInt(), (2 * d).toInt(), (4 * d).toInt(), (2 * d).toInt())
+        val cell = { LinearLayout.LayoutParams((40 * d).toInt(), (40 * d).toInt()) }
+        kit.addView(listTool, cell())
+        kit.addView(GlyphTap(context, Glyphs.G.IMAGE, Retro.ORANGE) { choosePhotos() }.apply { contentDescription = "Photos" }, cell())
+        kit.addView(GlyphTap(context, Glyphs.G.CAMERA, Retro.MUSTARD) { takePhoto() }.apply { contentDescription = "Camera" }, cell())
+        kit.addView(GlyphTap(context, Glyphs.G.BRUSH, 0xFFC98BB0.toInt()) { draw() }.apply { contentDescription = "Draw" }, cell())
+        kit.addView(GlyphTap(context, Glyphs.G.MIC, Retro.AVOCADO) { record() }.apply { contentDescription = "Voice note" }, cell())
+        val bar = Ui.hbox(context)
+        bar.gravity = Gravity.CENTER_VERTICAL
+        bar.addView(undoPill, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP))
+        bar.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+        bar.addView(kit, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP))
+        bar.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+        bar.addView(panelButton, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP))
+        pullUp(panelButton)
+        toolsRow.addView(bar, FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP, Gravity.CENTER_VERTICAL))
+        toolsRow.minimumHeight = (54 * d).toInt()
         dock.addView(toolsRow, Ui.lp())
-        Hold.attach(plus) { x, y -> openRing(x, y) }
 
         // Something picked on a canvas: its tools (see fillPickRow).
         photoRow.gravity = Gravity.CENTER_VERTICAL
@@ -777,21 +792,42 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         f.requestLayout()
     }
 
-    // ---- The +: tap for what you can add, hold for the ring; the grab bar for the panel ----
+    // ---- The panel: everything about the note ----
 
-    private fun addMenu(anchor: View) {
-        if (menu != null) return
-        host.hideKeyboard()
-        val inList = editor.current()?.let { f -> note.blocks.firstOrNull { it.id == f.block }?.kind == Block.LIST } == true
-        val tiles = listOf(
-            MenuPop.Row(if (inList) "Words" else "List", if (inList) Glyphs.G.TEXT else Glyphs.G.CHECKLIST, Retro.TEAL) { editor.toggleList() },
-            MenuPop.Row("Photo", Glyphs.G.IMAGE, Retro.ORANGE) { choosePhotos() },
-            MenuPop.Row("Camera", Glyphs.G.CAMERA, Retro.MUSTARD) { takePhoto() },
-            MenuPop.Row("Draw", Glyphs.G.BRUSH, 0xFFC98BB0.toInt()) { draw() },
-            MenuPop.Row("Voice", Glyphs.G.MIC, Retro.AVOCADO) { record() },
-        )
-        menu = MenuPop(context, anchor, emptyList(), { host.note(it) }, { menu = null }, tiles)
-        menu?.open(this)
+    /** Pulling [v] up opens the panel too (a tap still taps). */
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    private fun pullUp(v: View) {
+        val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+        var downX = 0f
+        var downY = 0f
+        var fired = false
+        v.setOnTouchListener { _, e ->
+            if (e.actionMasked == MotionEvent.ACTION_DOWN) fired = false
+            if (fired) return@setOnTouchListener true
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = e.rawX; downY = e.rawY
+                    Motion.squeeze(v, 0.9f); Press.light(v, e.x, e.y, true)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    Press.follow(v, e.x, e.y)
+                    val up = downY - e.rawY
+                    if (up > slop + 8 * d && up > kotlin.math.abs(e.rawX - downX)) {
+                        // Once pulled, the rest of the touch is the pull's, not a tap.
+                        fired = true
+                        val c = MotionEvent.obtain(e).apply { action = MotionEvent.ACTION_CANCEL }
+                        v.onTouchEvent(c)
+                        c.recycle()
+                        Motion.squeeze(v, 1f); Press.light(v, e.x, e.y, false)
+                        Buzz.buzz(v, Buzz.Kind.TICK)
+                        openPanel()
+                        return@setOnTouchListener true
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { Motion.squeeze(v, 1f); Press.light(v, e.x, e.y, false) }
+            }
+            false
+        }
     }
 
     /** Everything about the note, pulled up from the dock. */
@@ -799,7 +835,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         if (sheet?.parent != null || menu != null) return
         editor.current()
         host.hideKeyboard()
-        val p = NotePanel(context, note, object : NotePanel.Does {
+        val p = NotePanel(context, note, edited.text.toString(), object : NotePanel.Does {
             override fun colour(c: Int) { setColour(c) }
             override fun reminder() = this@NoteScreen.reminder()
             override fun labels() = this@NoteScreen.labels()
@@ -820,32 +856,12 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         p.open()
     }
 
-    private fun openRing(x: Float, y: Float): ThumbRing {
-        lateinit var r: ThumbRing
-        r = ThumbRing(context, "Add", listOf(
-            ThumbRing.Action("List", Glyphs.G.CHECKLIST, Retro.TEAL) { editor.toggleList() },
-            ThumbRing.Action("Photo", Glyphs.G.IMAGE, Retro.ORANGE) { choosePhotos() },
-            ThumbRing.Action("Camera", Glyphs.G.CAMERA, Retro.MUSTARD) { takePhoto() },
-            ThumbRing.Action("Draw", Glyphs.G.BRUSH, 0xFFC98BB0.toInt()) { draw() },
-            ThumbRing.Action("Voice note", Glyphs.G.MIC, Retro.AVOCADO) { record() },
-        )) { if (ring === r) { ring = null; Motion.blurBehind(page, false) } }
-        ring?.close()
-        editor.current()
-        host.hideKeyboard()
-        Buzz.buzz(this, Buzz.Kind.LONG)
-        ring = r
-        addView(r)
-        Motion.blurBehind(page, true)
-        r.openAt(x, y)
-        return r
-    }
-
     // ---- Jumping to a heading ----
 
     /** The note's headings (big and small), in order. */
     private fun headings(): List<Block> = note.blocks.filter { it.kind == Block.TEXT && (it.style == Block.H1 || it.style == Block.H2) && it.text.isNotBlank() }
 
-    /** The headings in a list over the + button; tap one and the note scrolls it to near the top. */
+    /** The headings in a list over the dock; tap one and the note scrolls it to near the top. */
     private fun jumpMenu() {
         if (menu != null) return
         editor.flush()
@@ -855,7 +871,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         }
         if (rows.isEmpty()) return
         host.hideKeyboard()
-        menu = MenuPop(context, plus, rows, { host.note(it) }, { menu = null })
+        menu = MenuPop(context, panelButton, rows, { host.note(it) }, { menu = null })
         menu?.open(this)
     }
 
@@ -1276,14 +1292,14 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         host.undo.show("Copied") { Store.deleteForever(context, c) }
     }
 
-    /** Send: as words, as a PDF, or with its voice notes (a small menu from the + button; see [Send]). */
+    /** Send: as words, as a PDF, or with its voice notes (a small menu over the dock; see [Send]). */
     private fun share() {
         saveNow()
-        Send.choose(host, this, plus, note)
+        Send.choose(host, this, panelButton, note)
     }
 
     /** The Send menu, open (for screenshots). */
-    fun demoSend() = Send.menu(host, this, plus, note)
+    fun demoSend() = Send.menu(host, this, panelButton, note)
 
     private fun toTrash() {
         saveNow()
@@ -1441,7 +1457,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         if (photoOpen) { photoOpen = false; reload() }
         if (opened) return
         opened = true
-        // For the ring on the board's search circle: the notes opened lately.
+        // For holding the board's search circle: the notes opened lately.
         NotesApp.prefs(context).noteOpened(note.id)
         val r = from
         if (r != null) {
@@ -1576,7 +1592,6 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
 
     override fun onBack(): Boolean {
         if (finding) { closeFind(); return true }
-        ring?.let { if (!it.closing) { it.close(); return true } }
         menu?.let { if (!it.closing) { it.close(); return true } }
         sheet?.let { if (it.parent != null) { it.close(); sheet = null; return true } }
         if (Voice.recording) { stopRecording(keep = true); return true }
@@ -1836,6 +1851,10 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         if (!inList) showSuggestions(null, null, emptyList())
         if (inList == listShown) return
         listShown = inList
+        // In a list, the dock's list button turns it back into words.
+        listTool.glyph = if (inList) Glyphs.G.TEXT else Glyphs.G.CHECKLIST
+        listTool.contentDescription = if (inList) "Words" else "List"
+        listTool.invalidate()
         listBar?.let { Motion.show(it, inList, 12f) }
     }
 
@@ -2006,16 +2025,9 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     }
     fun demoReminder() = reminder()
     fun demoMore() = openPanel()
-    fun demoAdd() = addMenu(plus)
     /** For screenshots: a long note's headings, to jump to. */
     fun demoJump() = jumpMenu()
     fun demoColour() = colour()
-    fun demoRing() {
-        val a = IntArray(2)
-        plus.getLocationOnScreen(a)
-        val r = openRing(a[0] + plus.width / 2f, a[1] + plus.height / 2f)
-        r.postDelayed({ r.demoHover(2) }, 500)
-    }
     /** For screenshots: the first photo picked, its frame and corners showing. */
     fun demoPick() {
         val b = note.blocks.firstOrNull { it.kind == Block.CANVAS && it.pics.isNotEmpty() } ?: return

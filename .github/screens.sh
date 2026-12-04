@@ -32,7 +32,7 @@ shot() {
 
 "$A" shell am start -n $P/.MainActivity > /dev/null
 sleep 6
-for s in board board_one select search plus places ring_places label reminders archive trash note note_format list photo voice recording reminder typing smart find mixed suggest sum pick pick_drawing draw ring_note colour more add new image crop pill settings settings_look settings_backup settings_updates settings_search search_open wall wall_look plain gif_trim video_gif photo_zoom transcript board_sort places_smart board_compact drag_card merge labels_colour locked; do
+for s in board board_one select search plus places ring_places label reminders archive trash note note_format list photo voice recording reminder typing smart find mixed suggest sum pick pick_drawing draw colour more add new image crop pill settings settings_look settings_backup settings_updates settings_search search_open wall wall_look plain gif_trim video_gif photo_zoom transcript board_sort places_smart board_compact drag_card merge card_menu labels_colour locked; do
   shot "$s"
 done
 for s in history export_pdf smoothness; do shot "$s"; done

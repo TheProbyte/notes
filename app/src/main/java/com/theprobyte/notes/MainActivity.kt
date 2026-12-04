@@ -114,7 +114,6 @@ abstract class Screen(val host: MainActivity) : FrameLayout(host) {
             when (val v = getChildAt(i)) {
                 is MenuPop -> if (!v.closing) { v.close(); return true }
                 is Sheet -> if (!v.closing) { v.close(); return true }
-                is ThumbRing -> if (!v.closing) { v.close(); return true }
             }
         }
         return false
