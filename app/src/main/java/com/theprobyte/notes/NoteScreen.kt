@@ -481,6 +481,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
 
     /** Puts the note back as [s] was: its title, blocks and files (a photo added after it goes again). */
     private fun put(s: Snap) {
+        // The lists are made again: rows picked in the old ones are let go (else the row bar acts on a list no longer there).
+        dropRows()
         restoring = true
         val o = org.json.JSONObject(s.json)
         titleField.setText(o.optString("title"))
@@ -562,6 +564,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
 
     /** The note changed somewhere else (a photo cropped or taken out on its own page): show it again. */
     fun reload() {
+        dropRows()
         loading = true
         editor.reset()
         refreshVoices()
@@ -2208,9 +2211,17 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         }
     }
 
+    /** Lets go of picked rows at once, the row bar with them. */
+    private fun dropRows() {
+        if (rowsList == null) return
+        rowsList = null
+        rowsBar?.let { Motion.put(it, false) }
+    }
+
     /** Does [act] to the picked rows as one step (undo puts it all back), says what it did, and lets them go. */
     private fun rowsDo(act: (ChecklistView) -> String) {
         val l = rowsList ?: return
+        if (note.blocks.none { it === l.block }) { dropRows(); return }
         commit()
         val said = act(l)
         changed()
