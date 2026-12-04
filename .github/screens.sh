@@ -14,6 +14,9 @@ for k in window_animation_scale transition_animation_scale animator_duration_sca
 "$A" shell settings put system screen_off_timeout 2147483647
 "$A" shell settings put secure lockscreen.disabled 1 || true
 "$A" shell locksettings set-disabled true || true
+# No on-screen keyboard: the emulator dies when it opens. Shots show the screen without it.
+"$A" shell settings put secure show_ime_with_hard_keyboard 0 || true
+for ime in $("$A" shell ime list -s | tr -d '\r'); do "$A" shell ime disable "$ime" || true; done
 wake() {
   "$A" shell input keyevent KEYCODE_WAKEUP || true
   "$A" shell wm dismiss-keyguard || true
