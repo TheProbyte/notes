@@ -1030,6 +1030,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             saveNow()
             commit()
             post { revealY(y, tall) }
+            // Picked as soon as it's there, ready to move or size (tap off it to type).
+            set.pics.firstOrNull()?.let { p -> post { if (p in note.page.pics) editor.page.canvas.select(p) } }
         }
         Buzz.buzz(this, Buzz.Kind.CONFIRM)
     }
@@ -2199,6 +2201,14 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         note.attachment(p.id)?.let { openPhoto(it, crop = true) }
     }
     /** For screenshots: a photo added at the cursor, as the photo picker hands it over. */
+    /** For screenshots: a photo added before typing anywhere: it goes in at the top, picked. */
+    fun demoAddPhotoTop() {
+        val a = Store.all().flatMap { it.images }.firstOrNull() ?: return
+        editor.demoForget()
+        findFocus()?.clearFocus()
+        host.hideKeyboard()
+        postDelayed({ addPhotos(listOf(Attachment(kind = Attachment.IMAGE, file = a.file, w = a.w, h = a.h))) }, 400)
+    }
     fun demoAddPhoto() {
         val a = note.images.firstOrNull() ?: return
         editor.focusStart()

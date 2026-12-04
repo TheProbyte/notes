@@ -187,6 +187,7 @@ object DebugHooks {
             "photo_add" -> open(a, "Coast walk") { it.demoAddPhoto() }
             "list_first" -> open(a, "Sunday plan") { it.demoListFirst() }
             "tap_off" -> open(a, "Coast walk") { it.demoTapOff() }
+            "photo_top" -> open(a, "Sunday plan") { it.demoAddPhotoTop() }
             "draw" -> open(a, "Weekend away") { it.demoDraw() }
             "pick_drawing" -> open(a, "Weekend away") { it.demoPickDrawing() }
             "gif_trim" -> open(a, "Little wave") { n -> val i = ImageScreen(a, n.note, n.note.images.first(), false); a.push(i); i.postDelayed({ i.demoTrim() }, 900) }

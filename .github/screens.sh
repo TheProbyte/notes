@@ -36,7 +36,7 @@ for s in board board_one select search plus places ring_places label reminders a
   shot "$s"
 done
 for s in history export_pdf smoothness; do shot "$s"; done
-for s in page_side page_video crop_straight tap_below photo_add list_first tap_off; do shot "$s" 5; done
+for s in page_side page_video crop_straight tap_below photo_add list_first tap_off photo_top; do shot "$s" 5; done
 for s in pdf_samsung pdf_android import_pdf pdf_progress clean_up; do shot "$s" 6; done
 for s in search_lit search_open_note search_pills ring_recent links_place note_link_typing note_link list_smart note_formats note_sizes jump_to; do shot "$s"; done
 for s in backup_stopped backup_page import_page storage send; do shot "$s"; done
@@ -91,6 +91,15 @@ scroll_board() {
 }
 start board 3; measure board_scroll scroll_board
 measure note_open_close start motion_open 9
+# A card swiped off the board, slowly then let go, recorded at normal speed (to look at frame by frame).
+start board 3
+"$A" shell screenrecord --time-limit 5 --bit-rate 12000000 /sdcard/swipe.mp4 &
+rec=$!
+sleep 1
+"$A" shell input swipe 200 1700 760 1700 1400
+wait $rec || true
+sleep 1
+"$A" pull /sdcard/swipe.mp4 "$OUT/swipe.mp4" || true
 for k in window_animation_scale transition_animation_scale animator_duration_scale; do "$A" shell settings put global "$k" 0; done
 cat "$OUT/frames.txt"
 

@@ -93,6 +93,8 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
     /** Where the cursor was last, kept while the keyboard is away (a menu open, say). */
     var last: Focus? = null
         private set
+    /** For screenshots: as if the words were never tapped. */
+    fun demoForget() { last = null }
 
     init {
         orientation = VERTICAL
@@ -626,19 +628,26 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         // Nowhere to make room (not laid out yet): under everything.
         val under = Runnable { then(contentEnd().toFloat() + 8 * d) }
         val f = current() ?: last
-        val b = f?.let { x -> note.blocks.firstOrNull { it.id == x.block } } ?: note.blocks.lastOrNull() ?: run { post(under); return }
+        // Never in the words yet: at the top.
+        val atTop = f == null
+        val b = f?.let { x -> note.blocks.firstOrNull { it.id == x.block } } ?: note.blocks.firstOrNull() ?: run { post(under); return }
         val v = views[b.id] ?: run { post(under); return }
         if (b.kind == Block.TEXT && v is NoteEdit && v.layout != null) {
             val l = v.layout
             val t = v.text
-            val at = (if (f?.block == b.id) f.at else t.length).coerceIn(0, t.length)
+            val at = (if (f?.block == b.id) f.at else if (atTop) 0 else t.length).coerceIn(0, t.length)
             val ps = if (at == 0) 0 else t.lastIndexOf('\n', at - 1) + 1
             val pe = t.indexOf('\n', at).let { if (it < 0) t.length else it }
             val n = maxOf(1, Math.ceil((h / v.lineHeight.coerceAtLeast(1)).toDouble()).toInt())
             val top = v.top + v.compoundPaddingTop
             val y: Float
             val cursor: Int
-            if (t.substring(ps, pe).isBlank()) {
+            if (atTop && t.substring(ps, pe).isNotBlank()) {
+                // Above the first line, which moves down under it.
+                y = (top + l.getLineTop(0)).toFloat()
+                t.insert(0, "\n".repeat(n))
+                cursor = n
+            } else if (t.substring(ps, pe).isBlank()) {
                 // On the empty line, which moves down under it.
                 y = (top + l.getLineTop(l.getLineForOffset(ps))).toFloat()
                 t.insert(ps, "\n".repeat(n))
@@ -656,11 +665,11 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
             put(Focus(b.id, null, cursor.coerceIn(0, t.length)))
             return
         }
-        // After a list (or anything else): a new run of empty lines.
+        // After a list (or anything else; before it, if it's first and nothing was typed yet): a new run of empty lines.
         val n = maxOf(1, Math.ceil((h / (26 * d)).toDouble()).toInt())
-        val y = v.bottom + 6 * d
+        val y = if (atTop) v.top.toFloat() else v.bottom + 6 * d
         val sp = Block.text("\n".repeat(n))
-        note.blocks.add(note.blocks.indexOf(b) + 1, sp)
+        note.blocks.add(note.blocks.indexOf(b) + if (atTop) 0 else 1, sp)
         editAt = y - 0.5f
         editTime = android.os.SystemClock.uptimeMillis()
         editGlide = y - 0.5f
