@@ -469,7 +469,7 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         override fun onMeasure(wSpec: Int, hSpec: Int) {
             val full = MeasureSpec.getSize(wSpec)
             val b = block
-            (content.layoutParams as LayoutParams).apply {
+            (content.layoutParams as android.widget.FrameLayout.LayoutParams).apply {
                 width = (full * b.w).toInt().coerceAtLeast(1)
                 leftMargin = (full * b.x).toInt()
             }
@@ -614,7 +614,7 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         override val content: View get() = card
         override val least = 0.4f
         override val what = "Video"
-        init { addView(card, LayoutParams(Ui.MATCH, Ui.WRAP)) }
+        init { addView(card, android.widget.FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP)) }
 
         override fun ownRows(b: Block): List<MenuPop.Row> {
             val clip = YouTube.clipOf(b)
@@ -640,7 +640,7 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         override val content: View get() = player
         override val least = 0.5f
         override val what = "Voice note"
-        init { addView(player, LayoutParams(Ui.MATCH, Ui.WRAP)) }
+        init { addView(player, android.widget.FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP)) }
 
         override fun ownRows(b: Block): List<MenuPop.Row> =
             if (a.transcript.isBlank() && !Transcribe.busy(a)) listOf(MenuPop.Row("Write it out", Glyphs.G.TEXT, Retro.AVOCADO) { events.writeOut(a) }) else emptyList()
