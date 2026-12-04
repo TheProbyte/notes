@@ -165,7 +165,12 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
 
     private fun place(box: LinearLayout, items: List<Item>) {
         val want = items.map { rowFor(it) }
-        for (i in box.childCount - 1 downTo 0) if (box.getChildAt(i) !in want) box.removeViewAt(i)
+        for (i in box.childCount - 1 downTo 0) {
+            val r = box.getChildAt(i)
+            if (r in want) continue
+            // An item taken out fades where it was; one moving to the other part (ticked) just goes there.
+            if (r is Row && block.items.none { it === r.item } && built) Motion.fadeAway(box, r) else box.removeViewAt(i)
+        }
         for ((i, r) in want.withIndex()) {
             if (box.getChildAt(i) === r) continue
             Ui.detach(r)

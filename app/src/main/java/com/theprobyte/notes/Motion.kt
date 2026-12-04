@@ -57,6 +57,18 @@ object Motion {
         return r
     }
 
+    /**
+     * [v] leaves [parent]: rather than vanishing, it fades out where it was (on the parent's overlay, so
+     * what moves up into its place isn't held back by it).
+     */
+    fun fadeAway(parent: android.view.ViewGroup, v: View) {
+        if (!on || !parent.isAttachedToWindow || v.width == 0 || v.height == 0 || v.parent !== parent) { parent.removeView(v); return }
+        parent.overlay.add(v)
+        val s = leave(v.alpha)
+        s.to(0f)
+        run(parent, s, { k -> v.alpha = k.coerceIn(0f, 1f) }, { parent.overlay.remove(v); v.alpha = 1f })
+    }
+
     private class Shown(val s: Spring) { var run: Runner? = null }
     private val showing = java.util.WeakHashMap<View, Shown>()
 
