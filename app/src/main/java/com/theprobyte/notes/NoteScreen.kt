@@ -945,11 +945,11 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             is Pic -> {
                 add(RoundButton(context, Glyphs.G.CROP) { (picked?.selected as? Pic)?.let { p -> note.attachment(p.id)?.let { openPhoto(it) } } }.apply { size = 48 })
                 add(RoundButton(context, Glyphs.G.WIDTH) { picked?.fitWidth() }.apply { size = 48 })
-                add(RoundButton(context, Glyphs.G.LAYERS) { picked?.toFront() }.apply { size = 48 })
+                if (picked?.overlapsAnother() == true) add(frontButton())
             }
             is Drawing -> {
                 add(RoundButton(context, Glyphs.G.PEN) { val c = picked; if (c != null) draw(c, thing) }.apply { size = 48 })
-                add(RoundButton(context, Glyphs.G.LAYERS) { picked?.toFront() }.apply { size = 48 })
+                if (picked?.overlapsAnother() == true) add(frontButton())
             }
             is Caption -> {
                 add(RoundButton(context, Glyphs.G.EDIT) { val c = picked; if (c != null) editCaption(c, thing, thing.x, thing.y) }.apply { size = 48 })
@@ -957,6 +957,11 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         }
         val what = when (thing) { is Drawing -> "this drawing"; is Caption -> "these words"; else -> "this photo" }
         add(HoldRound(context, Glyphs.G.TRASH, Retro.BRICK, 500L, { host.note("Hold to take $what away") }) { removePicked() }.apply { size = 48 })
+    }
+
+    /** Over or under something else on the canvas: brings it on top (and says so). */
+    private fun frontButton() = RoundButton(context, Glyphs.G.LAYERS) { picked?.toFront(); host.note("On top") }.apply {
+        size = 48; contentDescription = "Bring to the front"
     }
 
     // A tap anywhere off a picked photo, drawing or words lets it go (the dock's tools for it don't).

@@ -761,6 +761,19 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
     // ---- What the dock does to the picked thing ----
 
     /** The picked thing goes in front of the others of its kind. */
+    /** Does the picked thing lie over (or under) anything else on the canvas? Only then can it be brought to the front. */
+    fun overlapsAnother(): Boolean {
+        val t = selected ?: return false
+        val me = unitFrame(t, RectF())
+        val other = RectF()
+        for (o in block.pics + block.drawings + block.captions) {
+            if (o === t) continue
+            unitFrame(o, other)
+            if (RectF.intersects(me, other)) return true
+        }
+        return false
+    }
+
     fun toFront() {
         when (val t = selected) {
             is Pic -> { block.pics.remove(t); block.pics.add(t) }
