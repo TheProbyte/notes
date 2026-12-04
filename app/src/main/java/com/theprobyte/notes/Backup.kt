@@ -445,11 +445,12 @@ object Backup {
         val there = Docs.list(app, tree, media)
         val byName = there.associateBy { it.name }
         val local = Store.media(app)
-        val used = HashSet<String>()
+        // Every file a note or its history needs is kept in the folder, here on the phone or not
+        // (the folder's copy may be the only one left).
+        val used = HashSet<String>(s.files.plain + s.files.sealed + s.files.waiting)
         for (name in s.files.plain) {
             val f = File(local, name)
             if (!f.exists()) continue
-            used.add(name)
             val have = byName[name]
             // Each file is written once (a file's name never changes what's in it).
             if (have != null && (have.size == f.length() || have.size == 0L)) continue
@@ -461,14 +462,12 @@ object Backup {
             val f = File(local, name)
             if (!f.exists()) continue
             val sealedName = pw.fileName(name)
-            used.add(sealedName)
             byName[name]?.let { Docs.delete(app, it.uri) }
             if (byName[sealedName] != null) continue
             Docs.write(app, media, sealedName, "application/octet-stream", there) { o -> o.write(Seal.sealFile(pw.key, pw.salt, pw.iterations, name, f.readBytes())) }
         }
         // Notes still waiting for their password: their sealed files, as they came.
         for (f in waitingFiles(app, s.files.waiting)) {
-            used.add(f.name)
             if (byName[f.name] != null) continue
             Docs.write(app, media, f.name, "application/octet-stream", there) { o -> f.inputStream().use { it.copyTo(o) } }
         }
@@ -491,7 +490,9 @@ object Backup {
         val seen = HashMap<String, Long>()
         try { JSONObject(book.readText()).let { o -> for (k in o.keys()) seen[k] = o.optLong(k) } } catch (e: Exception) { }
         val there = Docs.list(app, tree, media).filter { !it.dir }
-        val (keep, gone) = MediaSweep.plan(seen, there.map { it.name }, used, now)
+        // A sealed copy counts as the file it stands for.
+        val inUse = there.map { it.name }.filter { (Seal.plainName(it) ?: it) in used }.toSet()
+        val (keep, gone) = MediaSweep.plan(seen, there.map { it.name }, inUse, now)
         for (d in there) if (d.name in gone) Docs.delete(app, d.uri)
         try {
             val tmp = File(app.filesDir, "backup-media.json.part")
