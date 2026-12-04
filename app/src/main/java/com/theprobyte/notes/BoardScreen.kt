@@ -1206,7 +1206,11 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         val n = c.note
         val f = filter.place
         when {
-            n.inTrash -> { n.trashed = 0; Store.put(context, n, touch = false); host.undo.show("Brought back") { n.trashed = System.currentTimeMillis(); Store.put(context, n, touch = false) } }
+            n.inTrash -> {
+                // Its reminder comes back with it (as when brought back from the selection menu).
+                n.trashed = 0; Store.put(context, n, touch = false); Reminders.schedule(context, n)
+                host.undo.show("Brought back") { n.trashed = System.currentTimeMillis(); Store.put(context, n, touch = false); Reminders.cancel(context, n) }
+            }
             n.archived -> { n.archived = false; Store.put(context, n, touch = false); host.undo.show("Back from the archive") { n.archived = true; Store.put(context, n, touch = false) } }
             else -> {
                 n.archived = true
@@ -1369,7 +1373,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             if (many && k > 0) host.undo.progress("Cleaning up ${flat[k - 1].first + 1} of ${list.size}…", k.toFloat() / texts.size)
         }) { fixes ->
             var spelled = 0
-            fixes.forEachIndexed { j, f -> if (f.isNotEmpty()) { val (i, p) = flat[j]; p.set(p.get(), f); changed[i] = true; spelled += f.size } }
+            // Only onto words as the checker read them (a note opened and changed meanwhile is left as it is now).
+            fixes.forEachIndexed { j, f -> if (f.isNotEmpty() && flat[j].second.get() == texts[j].first) { val (i, p) = flat[j]; p.set(p.get(), f); changed[i] = true; spelled += f.size } }
             val done = list.indices.filter { changed[it] }
             if (done.isEmpty()) { host.undo.note(Tidy.already(sp.answered, list.size)); return@check }
             for (i in done) Store.put(context, list[i], touch = false)
