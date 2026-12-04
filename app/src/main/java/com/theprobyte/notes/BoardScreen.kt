@@ -553,7 +553,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             ThumbRing.Action("Drawing", Glyphs.G.BRUSH, 0xFFC98BB0.toInt()) { newNote("draw") },
             ThumbRing.Action("Voice note", Glyphs.G.MIC, Retro.AVOCADO) { newNote("voice") },
             ThumbRing.Action("Today", Glyphs.G.CALENDAR, Retro.TEAL) { today() },
-        )) { ringClosed(r) }
+        ) + (if (Templates.all(Store.all()).isEmpty()) emptyList() else listOf(
+            ThumbRing.Action("New from…", Glyphs.G.COPY, Retro.MUSTARD) { fromTemplate() }))) { ringClosed(r) }
         ring?.close()
         host.hideKeyboard()
         Buzz.buzz(this, Buzz.Kind.LONG)
@@ -569,6 +570,20 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         val n = Today.find(Store.all())
         if (n != null) { open(n); return }
         startNote(Note(title = Today.title()), "text")
+    }
+
+    /** A new note from a template: straight away with one, or pick from a small list with several. */
+    private fun fromTemplate() {
+        val all = Templates.all(Store.all())
+        if (all.size == 1) { startNote(Templates.copy(all[0]), "text"); return }
+        if (all.isEmpty() || placesMenu != null) return
+        lateinit var m: MenuPop
+        m = MenuPop(context, plus, all.map { t -> MenuPop.Row(Sort.name(t).ifEmpty { "Untitled" }, if (t.hasList) Glyphs.G.CHECKLIST else Glyphs.G.NOTE) {
+            Store.get(t.id)?.let { startNote(Templates.copy(it), "text") }
+        } }, { host.note(it) }, { if (placesMenu === m) { placesMenu = null; Motion.blurBehind(page, false) } })
+        placesMenu = m
+        Motion.blurBehind(page, true)
+        m.open(this)
     }
 
     private fun ringClosed(r: ThumbRing) {
