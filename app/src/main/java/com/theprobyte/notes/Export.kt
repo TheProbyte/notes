@@ -102,30 +102,37 @@ object Export {
 
     private fun escape(s: String): String = s.replace("\\", "\\\\").replace("*", "\\*").replace("_", "\\_").replace("`", "\\`")
 
-    /** The block's words with `**bold**` and `*italic*` where it has them (marks kept inside each line, off the spaces). */
+    /** The block's words with `**bold**`, `*italic*`, `~~struck~~`, `==highlighted==` and code where it has them (marks kept inside each line, off the spaces). */
     fun inline(b: Block): String {
         val t = b.text
         if (t.isEmpty()) return ""
         val bold = BooleanArray(t.length)
         val italic = BooleanArray(t.length)
+        val strike = BooleanArray(t.length)
+        val high = BooleanArray(t.length)
+        val code = BooleanArray(t.length)
         for (s in b.spans) for (i in s.start.coerceAtLeast(0) until s.end.coerceAtMost(t.length)) when (s.kind) {
             Span.BOLD -> bold[i] = true
             Span.ITALIC -> italic[i] = true
+            Span.STRIKE -> strike[i] = true
+            Span.HIGHLIGHT -> high[i] = true
+            Span.CODE -> code[i] = true
         }
         val sb = StringBuilder()
         var i = 0
         while (i < t.length) {
             if (t[i] == '\n') { sb.append('\n'); i++; continue }
             var j = i
-            while (j < t.length && t[j] != '\n' && bold[j] == bold[i] && italic[j] == italic[i]) j++
+            while (j < t.length && t[j] != '\n' && bold[j] == bold[i] && italic[j] == italic[i] && strike[j] == strike[i] && high[j] == high[i] && code[j] == code[i]) j++
             val run = t.substring(i, j)
-            val mark = (if (bold[i]) "**" else "") + (if (italic[i]) "*" else "")
+            // Bold, italic, struck through (~~), highlighted (==) and code (backticks, its words as they are).
+            val mark = (if (bold[i]) "**" else "") + (if (italic[i]) "*" else "") + (if (strike[i]) "~~" else "") + (if (high[i]) "==" else "") + (if (code[i]) "`" else "")
             val core = run.trim()
             if (mark.isEmpty() || core.isEmpty()) sb.append(escape(run))
             else {
                 val lead = run.substring(0, run.indexOf(core))
                 val tail = run.substring(run.indexOf(core) + core.length)
-                sb.append(lead).append(mark).append(escape(core)).append(mark.reversed()).append(tail)
+                sb.append(lead).append(mark).append(if (code[i]) core else escape(core)).append(mark.reversed()).append(tail)
             }
             i = j
         }

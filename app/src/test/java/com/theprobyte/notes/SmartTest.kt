@@ -14,6 +14,14 @@ class SmartTest {
         return "%d %02d:%02d".format(c.get(Calendar.DAY_OF_MONTH), c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE))
     }
 
+    /** Day, month (1 to 12), year and time. */
+    private fun full(t: Long): String {
+        val c = Calendar.getInstance().apply { timeInMillis = t }
+        return "%d/%d/%d %02d:%02d".format(c.get(Calendar.DAY_OF_MONTH), c.get(Calendar.MONTH) + 1, c.get(Calendar.YEAR), c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE))
+    }
+
+    private fun one(t: String, dayFirst: Boolean = true) = Smart.times(t, now, dayFirst).single()
+
     @Test fun linksMailPhonesAndPlaces() {
         val t = "See example.com/menu, write to sam@mail.org, call 0412 345 678 or go to 12 Smith Street, Fitzroy."
         val f = Smart.find(t, now)
@@ -38,5 +46,65 @@ class SmartTest {
         assertEquals("3 20:00", at(Smart.times("tonight", now).single().at))
         assertEquals("10 09:00", at(Smart.times("wednesday", now).single().at))
         assertTrue(Smart.times("I sat down today, it was 12 degrees", now).isEmpty())
+    }
+
+    @Test fun linksToNotes() {
+        val f = Smart.find("See [[Shopping]] and example.com", now)
+        assertEquals(listOf(Smart.NOTE, Smart.LINK), f.map { it.kind })
+        assertEquals("Shopping", f[0].value)
+        // Nothing inside a link to a note is anything else.
+        assertEquals(listOf(Smart.NOTE), Smart.find("[[Call Sam tomorrow 9am at site.com]]", now).map { it.kind })
+        assertEquals(4 to "Sho", Smart.typingNote("See [[Sho", 9))
+        assertEquals(4 to "", Smart.typingNote("See [[", 6))
+        assertEquals(null, Smart.typingNote("See [[Shopping]] x", 18))
+        assertEquals(null, Smart.typingNote("[[a\nb", 5))
+    }
+
+    @Test fun datesWithMonths() {
+        assertEquals("12/3/2026 09:00", full(one("dinner on 12 March").at))
+        assertEquals("12/3/2026 09:00", full(one("March 12").at))
+        assertEquals("12/3/2026 15:00", full(one("12th Mar 3pm").at))
+        assertEquals("24/12/2025 19:30", full(one("Dec 24 at 7:30pm").at))
+        // Later this month is this year; gone already, next year.
+        assertEquals("1/12/2026 09:00", full(one("1 December").at))
+        assertEquals("Dec 24 at 7:30pm", one("Dec 24 at 7:30pm").value)
+        assertTrue(Smart.times("you may 2 go", now).isEmpty())
+        assertTrue(Smart.times("31 February", now).isEmpty())
+    }
+
+    @Test fun slashDatesByTheLocale() {
+        assertEquals("12/3/2026 09:00", full(one("on 12/3", dayFirst = true).at))
+        assertEquals("3/12/2025 09:00", full(one("on 12/3", dayFirst = false).at))
+        assertEquals("5/1/2027 10:00", full(one("5/1/27 10am").at))
+        assertTrue(Smart.times("1/2 cup", now, true).single().let { full(it.at) == "1/2/2026 09:00" })
+        assertTrue(Smart.times("version 1.12/3", now, true).isEmpty())
+    }
+
+    @Test fun inSomeTime() {
+        assertEquals("3 16:00", at(one("in 2 hours").at))
+        assertEquals("3 14:30", at(one("in 30 minutes").at))
+        assertEquals("3 15:00", at(one("in an hour").at))
+        assertEquals("6 09:00", at(one("in 3 days").at))
+        assertEquals("6 17:00", at(one("in 3 days at 5pm").at))
+        assertEquals("17 09:00", at(one("in 2 weeks").at))
+    }
+
+    @Test fun nextWeekAndThisEvening() {
+        // The Monday after this week.
+        assertEquals("8 09:00", at(one("next week").at))
+        assertEquals("3 19:00", at(one("this evening").at))
+        assertEquals("3 20:30", at(one("this evening 8:30").at))
+    }
+
+    @Test fun everyWeekNeedsATime() {
+        val f = one("gym every monday 8am")
+        assertEquals("8 08:00", at(f.at))
+        assertEquals(Repeat.WEEKLY, f.repeat)
+        assertEquals("every monday 8am", f.value)
+        val d = one("every day at 7:15")
+        assertEquals(Repeat.DAILY, d.repeat)
+        assertEquals("4 07:15", at(d.at))
+        assertTrue(Smart.times("every monday", now).isEmpty())
+        assertEquals(Repeat.NONE, one("monday 8am").repeat)
     }
 }

@@ -140,6 +140,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     /** What each card was last drawn from: its note's version, and the labels' colours'. */
     private val bound = HashMap<String, Long>()
     private val headers = HashMap<String, TextView>()
+    /** The Links place's lines, by note and address. */
+    private val linkLines = HashMap<String, LinkLine>()
     private var filter = Filter()
     private val selected = LinkedHashSet<String>()
     private var builtOnce = false
@@ -155,6 +157,9 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private var sort = prefs.boardSort
     /** The board as single lines rather than cards. */
     private var compact = prefs.compact
+    // The kind pills and colour dots (declared before they're made).
+    private val kindViews = HashMap<Filter.Kind, TextView>()
+    private val colourDots = ArrayList<ColourDot>()
     private val kindsRow = kindPills()
     private val normalRow = FrameLayout(context)
     private val searchField = Ui.input(context, "Search notes").apply {
@@ -185,6 +190,10 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private var stale = false
     private val listen: () -> Unit = { if (host.top() === this) refreshSoon() else stale = true }
     private var landingId: String? = null
+    private val searchLater = Runnable { refresh() }
+    private var wasSearching = false
+    /** Cards fading out of the board (drawn over it where they were, no longer in it). */
+    private val fading = HashMap<View, Motion.Runner>()
 
     override val way: Way get() = Way.FADE
 
@@ -241,6 +250,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         // Hold + and the ring blooms around your thumb: a list, a photo, a voice note; slide to one and let go.
         Hold.attach(plus) { x, y -> openNewRing(x, y) }
         Hold.attach(placeButton) { x, y -> openPlaceRing(x, y) }
+        // Hold the search circle: the last 5 notes you opened, around your thumb.
+        Hold.attach(searchButton) { x, y -> openRecentRing(x, y) }
         placesHolder.visibility = View.GONE
 
         // Selecting: what you can do to the chosen notes.
@@ -256,7 +267,9 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 filter = filter.copy(query = s?.toString().orEmpty())
-                refresh()
+                // Typing quickly, the board waits for a pause (80 ms) before it looks again.
+                removeCallbacks(searchLater)
+                postDelayed(searchLater, 80)
             }
         })
         searchField.setOnFocusChangeListener { _, has -> if (has && !searchOpen) openSearch(); showKinds(has || filter.searching) }
@@ -303,6 +316,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         Filter.Place.DRAWINGS -> "Drawings"
         Filter.Place.VOICE -> "Voice notes"
         Filter.Place.LISTS -> "Lists"
+        Filter.Place.LINKS -> "Links"
     }
 
     private fun glyphOf(f: Filter) = when (f.place) {
@@ -315,6 +329,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         Filter.Place.DRAWINGS -> Glyphs.G.BRUSH
         Filter.Place.VOICE -> Glyphs.G.MIC
         Filter.Place.LISTS -> Glyphs.G.CHECKLIST
+        Filter.Place.LINKS -> Glyphs.G.GLOBE
     }
 
     private fun colourOf(f: Filter) = when (f.place) {
@@ -328,6 +343,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         Filter.Place.DRAWINGS -> NoteColor.ALL[7]
         Filter.Place.VOICE -> Retro.AVOCADO
         Filter.Place.LISTS -> Retro.TEAL
+        Filter.Place.LINKS -> NoteColor.ALL[5]
     }
 
     /** The place button says where you are; changing place, the old name lifts away as the new one rises. */
@@ -352,7 +368,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         host.hideKeyboard()
         val all = Store.all()
         val rows = places().mapNotNull { (name, f) ->
-            val n = all.count { Search.shows(it, f) }
+            // Links counts the addresses, not the notes they're in.
+            val n = if (f.place == Filter.Place.LINKS) all.filter { Search.shows(it, f) }.sumOf { Search.links(it).size } else all.count { Search.shows(it, f) }
             if (f.smart && n == 0 && f.key() != filter.key()) return@mapNotNull null
             MenuPop.Row(if (f.place == Filter.Place.ALL) "All notes" else name, glyphOf(f), colourOf(f),
                 detail = if (n == 0) null else "$n", on = f.key() == filter.key()) { go(f) }
@@ -440,20 +457,26 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
 
     private fun go(f: Filter) {
         clearSelection()
-        filter = f.copy(query = filter.query, kinds = filter.kinds)
+        filter = f.copy(query = filter.query, kinds = filter.kinds, color = filter.color)
         NotesApp.prefs(context).boardFilter = filter.key()
         placesSig = ""
         page.scroll.smoothScrollTo(0, 0)
         refresh()
     }
 
-    /** While searching, the pills narrow it down by kind (lists, photos, voice notes, reminders); any number at once. */
+    /**
+     * While searching, the pills narrow it down by kind (lists, photos, drawings, voice notes, reminders,
+     * notes with a web address, notes edited this week; any number at once), and a row of colour dots by
+     * the note's colour (tap one again to let it go).
+     */
     private fun kindPills(): HorizontalScrollView {
         val hs = HorizontalScrollView(context)
         hs.isHorizontalScrollBarEnabled = false
         hs.overScrollMode = View.OVER_SCROLL_NEVER
+        val col = Ui.vbox(context)
         val row = Ui.hbox(context)
-        val kinds = listOf("Lists" to Filter.Kind.LISTS, "Photos" to Filter.Kind.PHOTOS, "Voice" to Filter.Kind.VOICE, "Reminders" to Filter.Kind.REMINDERS)
+        val kinds = listOf("Lists" to Filter.Kind.LISTS, "Photos" to Filter.Kind.PHOTOS, "Drawings" to Filter.Kind.DRAWINGS,
+            "Voice" to Filter.Kind.VOICE, "Reminders" to Filter.Kind.REMINDERS, "Links" to Filter.Kind.LINKS, "This week" to Filter.Kind.WEEK)
         for ((name, k) in kinds) {
             val t = TextView(context)
             t.text = name
@@ -468,10 +491,33 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
                 Ui.paintPill(t, on, Retro.TEAL)
                 refresh()
             }
+            kindViews[k] = t
             row.addView(t, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { rightMargin = (8 * d).toInt() })
         }
-        hs.addView(row)
+        col.addView(row)
+        // The colours, as small dots under the pills.
+        val dots = Ui.hbox(context)
+        dots.gravity = Gravity.CENTER_VERTICAL
+        for (i in 1 until NoteColor.ALL.size) {
+            val dot = ColourDot(context, NoteColor.ALL[i]) {
+                Buzz.buzz(this, Buzz.Kind.SOFT)
+                filter = filter.copy(color = if (filter.color == i) 0 else i)
+                syncPills()
+                refresh()
+            }
+            dot.contentDescription = NoteColor.NAMES[i]
+            colourDots.add(dot)
+            dots.addView(dot, LinearLayout.LayoutParams((34 * d).toInt(), (34 * d).toInt()).apply { rightMargin = (2 * d).toInt() })
+        }
+        col.addView(dots, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { topMargin = (6 * d).toInt() })
+        hs.addView(col)
         return hs
+    }
+
+    /** The pills and dots lit as the filter has them (after search is closed, say). */
+    private fun syncPills() {
+        for ((k, t) in kindViews) Ui.paintPill(t, k in filter.kinds, Retro.TEAL)
+        for ((i, dot) in colourDots.withIndex()) dot.on = filter.color == i + 1
     }
 
     /** The kind pills sit over the dock only while searching. */
@@ -503,7 +549,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         searchOpen = false
         host.hideKeyboard()
         if (searchField.text.isNotEmpty()) searchField.setText("")
-        if (filter.kinds.isNotEmpty()) { filter = filter.copy(kinds = emptySet()); placesSig = ""; refresh() }
+        if (filter.kinds.isNotEmpty() || filter.color != 0) { filter = filter.copy(kinds = emptySet(), color = 0); placesSig = ""; refresh() }
+        syncPills()
         showKinds(false)
         animateSearch(0f)
     }
@@ -565,6 +612,34 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         return r
     }
 
+    /** The last 5 notes you opened (a locked one by its title only); slide to one and let go to open it. */
+    private fun openRecentRing(x: Float, y: Float): ThumbRing {
+        val notes = prefs.recentNotes.mapNotNull { Store.get(it) }.filter { !it.inTrash && !it.isEmpty }.take(5)
+        val pick = notes.map { n ->
+            val name = (if (n.locked) Locks.name(n) else Sort.name(n).ifEmpty { "Untitled" }).let { if (it.length > 22) it.take(21).trimEnd() + "…" else it }
+            val glyph = when {
+                n.locked -> Glyphs.G.LOCK
+                n.isList -> Glyphs.G.CHECKLIST
+                n.images.isNotEmpty() -> Glyphs.G.IMAGE
+                n.drawn -> Glyphs.G.BRUSH
+                n.voices.isNotEmpty() -> Glyphs.G.MIC
+                else -> Glyphs.G.NOTE
+            }
+            ThumbRing.Action(name, glyph, NoteColor.ALL[n.color].takeIf { it != 0 } ?: Retro.MUSTARD) { open(n) }
+        }.ifEmpty { listOf(ThumbRing.Action("Search", Glyphs.G.SEARCH) { openSearch() }) }
+        lateinit var r: ThumbRing
+        r = ThumbRing(context, if (notes.isEmpty()) "Notes you open show here" else "Opened lately", pick) { ringClosed(r) }
+        ring?.close()
+        placesMenu?.close()
+        host.hideKeyboard()
+        Buzz.buzz(this, Buzz.Kind.LONG)
+        ring = r
+        addView(r)
+        Motion.blurBehind(page, true)
+        r.openAt(x, y)
+        return r
+    }
+
     private fun ringClosed(r: ThumbRing) {
         if (ring !== r) return
         ring = null
@@ -577,35 +652,56 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         if (!Store.loaded) return
         // A card is being moved (or settling): the board catches up once it's down.
         if (drag != null || settling) { deferred = true; return }
-        if (filter.place == Filter.Place.LABEL && filter.label !in Store.labels) filter = Filter(query = filter.query, kinds = filter.kinds)
+        if (filter.place == Filter.Place.LABEL && filter.label !in Store.labels) filter = Filter(query = filter.query, kinds = filter.kinds, color = filter.color)
         buildPlaces()
         grid.columns = columns()
         grid.gap = ((if (compact) 6 else 10) * d).toInt()
         val list = Search.board(Store.all(), filter, sort)
         selected.retainAll(list.map { it.id }.toSet())
         val views = ArrayList<View>()
-        sectioned = !filter.searching && (filter.place == Filter.Place.ALL || filter.place == Filter.Place.LABEL || filter.smart)
+        val linking = filter.place == Filter.Place.LINKS
+        sectioned = !filter.searching && !linking && (filter.place == Filter.Place.ALL || filter.place == Filter.Place.LABEL || filter.smart)
         val pinned = if (sectioned) list.filter { it.pinned } else emptyList()
-        if (pinned.isNotEmpty()) {
+        var lines = 0
+        if (linking) {
+            // Links: one line per web address, in the board's order of their notes.
+            val used = HashSet<String>()
+            for (n in list) for (l in Search.links(n)) {
+                val key = "${n.id}|${l.field.block}|${l.field.item}|${l.start}|${l.url}"
+                if (!used.add(key)) continue
+                views.add(linkLines.getOrPut(key) { LinkLine(context, { openAt(it) }, { browse(it) }) }.also { it.bind(l) })
+            }
+            linkLines.keys.retainAll(used)
+            lines = used.size
+        } else if (pinned.isNotEmpty()) {
             views.add(header("Pinned"))
             for (n in pinned) views.add(card(n))
             if (list.size > pinned.size) views.add(header("Others"))
             for (n in list) if (!n.pinned) views.add(card(n))
         } else for (n in list) views.add(card(n))
-        // Put the children in this order, reusing the views that stay.
+        // Put the children in this order, reusing the views that stay. While searching, cards that no longer
+        // match fade out where they are (the ones that stay glide to their new places, new ones rise in).
         val keep = views.toHashSet()
-        for (i in grid.childCount - 1 downTo 0) if (grid.getChildAt(i) !in keep) grid.removeViewAt(i)
+        val fade = Motion.on && builtOnce && (filter.searching || wasSearching)
+        for (i in grid.childCount - 1 downTo 0) {
+            val v = grid.getChildAt(i)
+            if (v in keep) continue
+            if (fade && v.isLaidOut) fadeOut(v) else grid.removeViewAt(i)
+        }
         for ((i, v) in views.withIndex()) {
             if (grid.getChildAt(i) === v) continue
+            fading.remove(v)?.let { r -> r.cancel(); grid.overlay.remove(v); v.alpha = 1f; v.scaleX = 1f; v.scaleY = 1f }
             Ui.detach(v)
             grid.addView(v, i)
         }
+        wasSearching = filter.searching
         cards.keys.retainAll(list.map { it.id }.toSet())
         bound.keys.retainAll(cards.keys)
         // Headings and counts.
         title.text = placeTitle()
         val count = list.size
         sub.text = when {
+            linking -> "$lines ${if (lines == 1) "address" else "addresses"} in $count ${plural(count)}"
             filter.searching -> "$count found"
             filter.place == Filter.Place.TRASH -> if (count == 0) "Empty" else "$count ${plural(count)} · each is deleted 7 days after it came here"
             pinned.isNotEmpty() -> "$count ${plural(count)} · ${pinned.size} pinned"
@@ -640,6 +736,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             filter.place == Filter.Place.DRAWINGS -> "No drawings yet. Hold + for a drawing"
             filter.place == Filter.Place.VOICE -> "No voice notes yet. Hold + to record one"
             filter.place == Filter.Place.LISTS -> "No lists yet. Hold + for a list"
+            linking -> "No web addresses in your notes yet"
             else -> "No notes yet. Tap + to write one, or hold it for a list, a photo or a voice note"
         }
         // In the trash, holding to empty it takes the +'s place in the middle.
@@ -655,8 +752,25 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         }
     }
 
+    private fun fadeOut(v: View) {
+        grid.overlay.add(v)
+        val a0 = v.alpha
+        val s = Motion.leave(0f)
+        s.to(1f)
+        fading[v]?.cancel()
+        fading[v] = Motion.run(grid, s, { k ->
+            val q = k.coerceIn(0f, 1f)
+            v.alpha = a0 * (1f - q)
+            v.scaleX = 1f - 0.05f * q; v.scaleY = 1f - 0.05f * q
+        }) {
+            fading.remove(v)
+            grid.overlay.remove(v)
+            v.alpha = 1f; v.scaleX = 1f; v.scaleY = 1f
+        }
+    }
+
     private fun placeTitle(): String = when {
-        filter.query.isNotBlank() || filter.kinds.isNotEmpty() -> "Search"
+        filter.query.isNotBlank() || filter.kinds.isNotEmpty() || filter.color != 0 -> "Search"
         filter.place == Filter.Place.LABEL -> filter.label ?: "Label"
         filter.place == Filter.Place.REMINDERS -> "Reminders"
         filter.place == Filter.Place.ARCHIVE -> "Archive"
@@ -682,6 +796,9 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             bound[n.id] = rev
         }
         c.chosen = n.id in selected
+        // Searching for words: the card lights them, and shows the line they were found on.
+        val q = filter.query
+        c.light(if (q.isBlank()) "" else "$q|${n.rev}|${n.locked}") { if (q.isBlank()) null else Search.match(n, q) }
         return c
     }
 
@@ -1099,7 +1216,30 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         val c = cards[n.id]
         val r = c?.takeIf { it.isAttachedToWindow && it.isShown }?.let { rectOf(it) }
         val onScreen = r != null && r.bottom > 0 && r.top < height
-        host.push(NoteScreen(host, n, from = if (onScreen) r else null, card = if (onScreen) c else null))
+        val ns = NoteScreen(host, n, from = if (onScreen) r else null, card = if (onScreen) c else null)
+        // Found by searching: it opens on the first place the words are, with Find in note ready.
+        val q = filter.query
+        if (q.isNotBlank() && !n.locked) Search.match(n, q)?.first?.let { h -> if (h.field.where == Search.WORDS || h.field.where == Search.ITEM) ns.findOnOpen(q) }
+        host.push(ns)
+    }
+
+    /** A line in Links, tapped: its note opens with the cursor on the address (its pill offers to open it). */
+    private fun openAt(l: Search.Link) {
+        val n = l.note
+        host.hideKeyboard()
+        val go = {
+            val ns = NoteScreen(host, n)
+            ns.landOn(l.field.block ?: "", l.field.item, l.start)
+            host.push(ns)
+        }
+        if (n.locked) Locks.unlock(host, Locks.name(n)) { if (Store.get(n.id) === n) go() } else go()
+    }
+
+    /** A line in Links, held: the address opens in the browser. */
+    private fun browse(l: Search.Link) {
+        Buzz.buzz(this, Buzz.Kind.LONG)
+        try { host.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(l.url))) }
+        catch (_: android.content.ActivityNotFoundException) { host.note("Nothing on the phone opens that") }
     }
 
     /** A new note grows out of the + button (a list, a photo or a voice note start that way). */
@@ -1150,8 +1290,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
 
     override fun onBack(): Boolean {
         if (selected.isNotEmpty()) { clearSelection(); return true }
-        if (searchOpen || filter.query.isNotEmpty() || filter.kinds.isNotEmpty()) {
-            filter = filter.copy(query = "", kinds = emptySet())
+        if (searchOpen || filter.query.isNotEmpty() || filter.kinds.isNotEmpty() || filter.color != 0) {
+            filter = filter.copy(query = "", kinds = emptySet(), color = 0)
             closeSearch()
             placesSig = ""
             refresh()
@@ -1170,6 +1310,14 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         r.postDelayed({ r.demoHover(1) }, 500)
     }
     fun demoSearchOpen() { openSearch() }
+    /** For screenshots: search open, narrowed to notes edited this week, in one colour. */
+    fun demoPills() {
+        openSearch()
+        host.hideKeyboard()
+        filter = filter.copy(kinds = setOf(Filter.Kind.WEEK), color = 5)
+        syncPills()
+        refresh()
+    }
     fun demoPlaces() { openPlaces() }
     fun demoSort() { openSort() }
     fun demoLabels() { firstCard()?.let { Sheets.labels(host, this, listOf(it.note)) { } } }
@@ -1197,6 +1345,12 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         placeButton.getLocationOnScreen(a)
         val r = openPlaceRing(a[0] + placeButton.width / 2f, a[1] + placeButton.height / 2f)
         r.postDelayed({ r.demoHover(2) }, 500)
+    }
+    fun demoRecentRing() {
+        val a = IntArray(2)
+        searchButton.getLocationOnScreen(a)
+        val r = openRecentRing(a[0] + searchButton.width / 2f, a[1] + searchButton.height / 2f)
+        r.postDelayed({ r.demoHover(1) }, 500)
     }
     fun demoSelect(count: Int) { for (c in cards.values.take(count)) toggle(c) }
     fun demoSearch(q: String) { openSearch(); searchField.setText(q); searchField.setSelection(q.length); host.hideKeyboard() }
@@ -1226,5 +1380,96 @@ object Merge {
         if (into.color == 0) into.color = add.color
         into.tidyPics()
         from.trashed = now
+    }
+}
+
+/** A note colour to narrow search to: a small lit dot, ringed while it's chosen. */
+@SuppressLint("ViewConstructor")
+class ColourDot(ctx: Context, private val color: Int, private val tap: () -> Unit) : View(ctx) {
+    private val d = resources.displayMetrics.density
+    private val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
+    private val ring = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { style = android.graphics.Paint.Style.STROKE; strokeWidth = 2 * d; this.color = Retro.INK }
+    private val k = Motion.pop(0f)
+    private var run: Motion.Runner? = null
+    var on = false
+        set(v) {
+            if (v == field) return
+            field = v
+            run?.cancel()
+            k.to(if (v) 1f else 0f)
+            run = Motion.run(this, k, { invalidate() })
+        }
+
+    init {
+        isClickable = true
+        Ui.pressable(this)
+        setOnClickListener { tap() }
+    }
+
+    override fun onDraw(c: android.graphics.Canvas) {
+        val cx = width / 2f
+        val cy = height / 2f
+        val v = k.value.coerceIn(0f, 1.2f)
+        c.drawCircle(cx, cy, 8 * d + 2 * d * v, fill)
+        if (v > 0.01f) {
+            ring.alpha = (255 * v.coerceAtMost(1f)).toInt()
+            c.drawCircle(cx, cy, 12.5f * d, ring)
+        }
+    }
+}
+
+/**
+ * One web address in Links: a globe, the address, and the title of the note it's in. Tap opens the note
+ * at it; hold opens it in the browser.
+ */
+@SuppressLint("ViewConstructor")
+class LinkLine(ctx: Context, private val tap: (Search.Link) -> Unit, private val hold: (Search.Link) -> Unit) : View(ctx), Lit {
+    private val d = resources.displayMetrics.density
+    private val glass = Glass(18 * d, d)
+    override val touch get() = glass.touch
+    private val addr = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { typeface = Fonts.bodyMedium; textSize = 15.5f * d; color = Retro.INK }
+    private val sub = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { typeface = Fonts.body; textSize = 12.5f * d; color = Retro.DIM }
+    private val ink = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 1.6f * d }
+    private val dot = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    private var link: Search.Link? = null
+    private var shown = ""
+    private var title = ""
+
+    init {
+        isClickable = true
+        isLongClickable = true
+        Ui.pressable(this, 0.97f)
+        setOnClickListener { link?.let { Buzz.buzz(this, Buzz.Kind.TICK); tap(it) } }
+        setOnLongClickListener { link?.let { hold(it) }; true }
+    }
+
+    fun bind(l: Search.Link) {
+        link = l
+        val t = Sort.name(l.note).ifEmpty { "Untitled" }
+        if (l.shown == shown && t == title) return
+        shown = l.shown
+        title = t
+        contentDescription = "$shown, in $title"
+        invalidate()
+    }
+
+    // 64 high, with 4 of room above and below (the board puts no gap between full-width lines).
+    override fun onMeasure(wSpec: Int, hSpec: Int) = setMeasuredDimension(MeasureSpec.getSize(wSpec), (72 * d).toInt())
+
+    override fun onDraw(c: android.graphics.Canvas) {
+        glass.setBounds(0, (4 * d).toInt(), width, height - (4 * d).toInt())
+        glass.draw(c)
+        val cy = height / 2f
+        val sky = NoteColor.ALL[5]
+        dot.color = Retro.withAlpha(sky, 0.18f)
+        c.drawCircle(30 * d, cy, 17 * d, dot)
+        ink.color = sky
+        Glyphs.draw(c, Glyphs.G.GLOBE, 30 * d, cy, 19 * d, ink)
+        val x = 58 * d
+        val room = width - x - 16 * d
+        val a = android.text.TextUtils.ellipsize(shown, addr, room, android.text.TextUtils.TruncateAt.END)
+        c.drawText(a, 0, a.length, x, cy - 3 * d, addr)
+        val b = android.text.TextUtils.ellipsize(title, sub, room, android.text.TextUtils.TruncateAt.END)
+        c.drawText(b, 0, b.length, x, cy + 15 * d, sub)
     }
 }

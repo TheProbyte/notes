@@ -111,6 +111,9 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
     private var lineTitled = false
     private val marks = ArrayList<Glyphs.G>()
     private val chipPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Fonts.body; textSize = 11.5f * d; color = Retro.DIM; fontFeatureSettings = "tnum" }
+    /** While searching: what was found, lit in the title, and the line it was found on in place of the note's words. */
+    private var found: Search.Match? = null
+    private var foundKey = ""
 
     init {
         paintGlass()
@@ -133,6 +136,42 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         contentDescription = if (n.locked) Locks.name(n) else n.title.ifBlank { n.plainBody().take(40).ifBlank { "Note" } }
         requestLayout()
         invalidate()
+    }
+
+    /**
+     * What a search found in this note ([key] says which search of which version, so the same one isn't laid
+     * out again); null when not searching.
+     */
+    fun light(key: String, m: () -> Search.Match?) {
+        if (key == foundKey) return
+        foundKey = key
+        found = m()
+        laidFor = -1
+        requestLayout()
+        invalidate()
+    }
+
+    /** Words found, in mustard on a soft mustard wash. */
+    private class LitWords : android.text.style.CharacterStyle(), android.text.style.UpdateAppearance {
+        override fun updateDrawState(tp: TextPaint) {
+            tp.color = Retro.MUSTARD
+            tp.bgColor = Retro.withAlpha(Retro.MUSTARD, 0.17f)
+        }
+    }
+
+    private fun lit(s: CharSequence, spots: List<IntArray>): CharSequence {
+        if (spots.isEmpty()) return s
+        val b = android.text.SpannableStringBuilder(s)
+        for (p in spots) if (p[0] < p[1] && p[1] <= b.length) b.setSpan(LitWords(), p[0], p[1], android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        return b
+    }
+
+    /** The title, with the words found in it lit. */
+    private fun titleText(t: String): CharSequence {
+        val m = found ?: return t
+        val lead = t.length - t.trimStart().length
+        val s = t.trim()
+        return lit(s, m.inTitle.map { intArrayOf(it.start - lead, it.end - lead) }.filter { it[0] >= 0 && it[1] <= s.length })
     }
 
     /** Lit in the note's colour; with none of its own, faintly tinted in its first coloured label's. */
@@ -165,14 +204,25 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         if (n.locked) { layLocked(inner); return }
         art = n.blocks.firstOrNull { it.kind == Block.CANVAS && !it.isBlank }
         photoH = art?.let { b -> (w * Arrange.bottom(b, n).coerceIn(0.3f, 1.3f)).toInt() } ?: 0
-        title = n.title.takeIf { it.isNotBlank() }?.let { sl(it.trim(), titlePaint, inner, 3, 1.05f) }
+        title = n.title.takeIf { it.isNotBlank() }?.let { sl(titleText(it), titlePaint, inner, 3, 1.05f) }
         rows.clear()
+        // Searching: the line the words were found on, lit, instead of the note's words.
+        val snip = found?.let { Search.snippet(it) }
+        if (snip != null) {
+            val lead = when (snip.where) { Search.VOICE -> "Voice note · "; Search.CAPTION -> "On a canvas · "; else -> "" }
+            val spots = snip.lit.map { intArrayOf(it[0] + lead.length, it[1] + lead.length) }
+            val words = android.text.SpannableStringBuilder(lead).append(snip.text)
+            if (lead.isNotEmpty()) words.setSpan(android.text.style.ForegroundColorSpan(Retro.DIM), 0, lead.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            val text = lit(words, spots)
+            if (snip.where == Search.ITEM) rows.add(Row(sl(text, bodyPaint, (inner - 24 * d).toInt(), 4), snip.checked, 0))
+            else rows.add(Row(sl(text, bodyPaint, inner, 4, 1.18f), null, 0))
+        }
         // Words and lists in the order they come, until the card is full.
         val ticked = NotesApp.prefs(context).tickedToBottom
         var lines = maxBodyLines
         var shownItems = 0
         for (b in n.blocks) {
-            if (lines <= 0) break
+            if (lines <= 0 || snip != null) break
             val gap = if (rows.isEmpty()) 0f else 8 * d
             when (b.kind) {
                 Block.TEXT -> if (b.text.isNotBlank()) {
@@ -213,7 +263,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         rows.clear()
         meta.clear()
         items = 0; ticks = 0
-        title = sl(Locks.name(note), titlePaint, inner, 3, 1.05f)
+        title = sl(if (note.title.isBlank()) Locks.name(note) else titleText(note.title), titlePaint, inner, 3, 1.05f)
         meta.add(Meta(Glyphs.G.LOCK, "Locked"))
     }
 

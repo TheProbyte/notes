@@ -81,7 +81,7 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
             val v = views[b.id] ?: continue
             // Room between parts, but none between words and words.
             (v.layoutParams as LayoutParams).topMargin = if (i == 0) 0 else ((if (b.kind == Block.CANVAS || note.blocks[i - 1].kind == Block.CANVAS) 14 else 6) * d).toInt()
-            (v as? ChecklistView)?.build()
+            (v as? ChecklistView)?.let { l -> l.build(); for (e in l.edits()) marks(e) }
             if (v is NoteEdit) {
                 val only = note.blocks.count { it.kind == Block.TEXT || it.kind == Block.LIST } == 1
                 val afterList = i == note.blocks.size - 1 && i > 0 && note.blocks[i - 1].kind != Block.TEXT
@@ -102,7 +102,13 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
 
     private fun make(b: Block): View = when (b.kind) {
         Block.TEXT -> words(b)
-        Block.LIST -> ChecklistView(context, b, host, readOnly, { events.changed() }, this)
+        Block.LIST -> ChecklistView(context, b, host, readOnly, { events.changed() }, this).also { v ->
+            if (!readOnly) {
+                // Links, numbers, places and times in an item: marked as in words, and offered above the dock.
+                v.onTyped = { e -> markSoon(e) }
+                v.onSelection = { e, a, z -> if (e.hasFocus()) events.selection(e, a, z) }
+            }
+        }
         Block.RULE -> RuleView(context)
         else -> CanvasView(context, note, b, readOnly, this)
     }
@@ -299,6 +305,18 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         }
     }
 
+    private var marking: EditText? = null
+    private val markLater = Runnable { marking?.let { marks(it) } }
+
+    /** An item's marks, once typing pauses (another item's at once, if it was waiting). */
+    private fun markSoon(e: EditText) {
+        val was = marking
+        if (was != null && was !== e) marks(was)
+        marking = e
+        removeCallbacks(markLater)
+        postDelayed(markLater, 350)
+    }
+
     private fun marks(e: EditText) {
         val t = e.text ?: return
         for (m in t.getSpans(0, t.length, LinkMark::class.java)) t.removeSpan(m)
@@ -315,18 +333,17 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
 
     private class FindMark(color: Int) : android.text.style.BackgroundColorSpan(color)
 
-    /** Everywhere [q] is in the note's words and lists, in order. */
+    /**
+     * Everywhere [q] is in the note's words and lists, in order: the whole of it as typed (accents and case
+     * forgiven), or where it isn't there whole, each of its words.
+     */
     fun find(q: String): List<Hit> {
         if (q.isBlank()) return emptyList()
         flush()
         val out = ArrayList<Hit>()
-        fun all(t: String, each: (Int) -> Unit) {
-            var i = t.indexOf(q, 0, ignoreCase = true)
-            while (i >= 0) { each(i); i = t.indexOf(q, i + q.length, ignoreCase = true) }
-        }
         for (b in note.blocks) when (b.kind) {
-            Block.TEXT -> all(b.text) { out.add(Hit(b.id, null, it, it + q.length)) }
-            Block.LIST -> for (item in b.items) all(item.text) { out.add(Hit(b.id, item.id, it, it + q.length)) }
+            Block.TEXT -> for (s in Search.spots(b.text, q)) out.add(Hit(b.id, null, s[0], s[1]))
+            Block.LIST -> for (item in b.items) for (s in Search.spots(item.text, q)) out.add(Hit(b.id, item.id, s[0], s[1]))
         }
         return out
     }
@@ -373,6 +390,23 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         e.requestFocus()
         e.setSelection(f.at.coerceIn(0, e.text.length))
         last = f
+    }
+
+    /** The cursor put at [f] without the keyboard, and scrolled into sight (words on a canvas: the canvas). */
+    fun land(f: Focus) {
+        val v = views[f.block] ?: return
+        val e = when (v) {
+            is NoteEdit -> v
+            is ChecklistView -> f.item?.let { v.editOf(it) }
+            else -> null
+        }
+        if (e == null) { v.post { v.requestRectangleOnScreen(android.graphics.Rect(0, 0, v.width, v.height), false) }; return }
+        rest(f)
+        e.post {
+            val l = e.layout ?: return@post
+            val line = l.getLineForOffset(f.at.coerceIn(0, e.text.length))
+            e.requestRectangleOnScreen(android.graphics.Rect(0, e.paddingTop + l.getLineTop(line), e.width, e.paddingTop + l.getLineBottom(line)), false)
+        }
     }
 
     // ---- The cursor ----

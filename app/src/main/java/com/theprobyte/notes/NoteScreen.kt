@@ -113,12 +113,16 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private var suggestShown = false
     private var pastItems: List<String> = emptyList()
     private var listShown = false
-    private val focusWatch = android.view.ViewTreeObserver.OnGlobalFocusChangeListener { _, now -> listFocus(now); if (now !is NoteEdit) showSmart(null) }
+    private val focusWatch = android.view.ViewTreeObserver.OnGlobalFocusChangeListener { _, now -> listFocus(now); if (now !is NoteEdit) { showSmart(null); offerTitles(null, 0) } }
     // With the cursor on a link, a number, a place or a time: open it, call it, or set a reminder for it.
     private val smartRow = Ui.hbox(context)
     private var smartPill: TextView? = null
     private var smartFound: Smart.Found? = null
     private var smartShown = false
+    // Typing "[[": the notes' titles to link to.
+    private val titlePills = TitlePills(context) { t -> writeLink(t) }
+    private var linking: NoteEdit? = null
+    private var titlesShown = false
     // Finding words in the note.
     private val findRow = Ui.hbox(context)
     private val findField = Ui.input(context, "Find in this note")
@@ -126,6 +130,12 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private var hits: List<BlockEditor.Hit> = emptyList()
     private var hitAt = 0
     private var finding = false
+    /** Opened from search: what was searched for, to find in the note once it's open. */
+    private var pendingFind: String? = null
+    /** Opened from Links: where the address is, for the cursor to land on. */
+    private var pendingLand: BlockEditor.Focus? = null
+    /** Opened at a place (from search or Links): where you were last time isn't gone back to. */
+    private var aimed = false
     private val recRow = Ui.hbox(context)
     private val recWave = Wave(context).apply { color = Retro.BRICK }
     private val recTime = Ui.text(context, "0:00", 14f, Fonts.mono, Retro.INK)
@@ -479,19 +489,30 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private fun buildDock() {
         val dock = page.dock
         // Formatting.
-        val fm = listOf(Span.BOLD to "B", Span.ITALIC to "I", Span.UNDERLINE to "U", Span.H1 to "H1", Span.H2 to "H2")
+        // Bold, italic, underline, struck through, highlighted, code, the two headings, and Clear; it scrolls sideways if it doesn't fit.
+        val fm = listOf(Span.BOLD to "B", Span.ITALIC to "I", Span.UNDERLINE to "U", Span.STRIKE to "S", Span.HIGHLIGHT to "ab",
+            Span.CODE to "<>", Span.H1 to "H1", Span.H2 to "H2")
+        val formats = Ui.hbox(context)
         for ((kind, s) in fm) {
             val t = formatPill(s) { format(kind) }
             when (kind) {
                 Span.BOLD -> t.typeface = Fonts.bodyBold
                 Span.ITALIC -> t.setTypeface(Fonts.body, android.graphics.Typeface.ITALIC)
                 Span.UNDERLINE -> t.paintFlags = t.paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG
+                Span.STRIKE -> t.paintFlags = t.paintFlags or android.graphics.Paint.STRIKE_THRU_TEXT_FLAG
+                Span.HIGHLIGHT -> t.text = android.text.SpannableString(s).apply { setSpan(HighStyle(), 0, s.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+                Span.CODE -> t.typeface = Fonts.mono
                 else -> t.typeface = Fonts.display
             }
+            // Its face, put back each time it's lit (lighting sets the plain one).
+            t.tag = t.typeface to (if (kind == Span.ITALIC) android.graphics.Typeface.ITALIC else android.graphics.Typeface.NORMAL)
             formatButtons[kind] = t
-            formatRow.addView(t, LinearLayout.LayoutParams(0, (40 * d).toInt(), 1f).apply { rightMargin = (6 * d).toInt() })
+            formats.addView(t, LinearLayout.LayoutParams((if (kind == Span.H1 || kind == Span.H2) 50 else 44).let { (it * d).toInt() }, (40 * d).toInt()).apply { rightMargin = (6 * d).toInt() })
         }
-        formatRow.addView(formatPill("Clear") { clearFormat() }, LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()))
+        formats.addView(formatPill("Clear") { clearFormat() }, LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()))
+        val formatScroll = android.widget.HorizontalScrollView(context).apply { isHorizontalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER }
+        formatScroll.addView(formats)
+        formatRow.addView(formatScroll, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
         formatRow.visibility = View.GONE
         dock.addView(formatRow, Ui.lp(bottom = (10 * d).toInt()))
         val pillLp = { LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()).apply { rightMargin = (6 * d).toInt() } }
@@ -520,6 +541,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         smartRow.addView(smartPill, LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()))
         smartRow.visibility = View.GONE
         dock.addView(smartRow, Ui.lp(bottom = (10 * d).toInt()))
+        titlePills.visibility = View.GONE
+        dock.addView(titlePills, Ui.lp(bottom = (10 * d).toInt()))
         buildFind(dock)
 
         // Recording.
@@ -634,11 +657,16 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private fun selectionMoved(e: NoteEdit, a: Int, b: Int) {
         if (loading) return
         showSmart(if (a == b && a >= 0 && e.hasFocus() && !trash) editor.smartAt(e, a) else null)
-        val show = a != b && e.hasFocus()
+        offerTitles(if (a == b && e.hasFocus() && !trash) e else null, a)
+        // In a list item: links and times only (an item keeps no formatting).
+        val show = a != b && e.hasFocus() && editor.blockOf(e)?.kind != Block.LIST
         if (show) {
             formatting = e
             val on = Format.active(e.text, minOf(a, b), maxOf(a, b))
-            for ((k, t) in formatButtons) Ui.paintPill(t, k in on, Retro.MUSTARD)
+            for ((k, t) in formatButtons) {
+                Ui.paintPill(t, k in on, Retro.MUSTARD)
+                (t.tag as? Pair<*, *>)?.let { (face, style) -> t.setTypeface(face as? android.graphics.Typeface, style as Int) }
+            }
         } else if (formatting !== e && formatting?.hasFocus() == true) return
         if (show == formatShown) return
         formatShown = show
@@ -692,6 +720,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         rows.add(MenuPop.Row("Make a copy", Glyphs.G.COPY) { copyNote() })
         rows.add(MenuPop.Row("Send", Glyphs.G.SHARE) { share() })
         rows.add(MenuPop.Row("Find in note", Glyphs.G.FIND) { openFind() })
+        // A long note with headings: a list of them to jump to.
+        if (headings().size >= 2) rows.add(MenuPop.Row("Jump to", Glyphs.G.HEADING) { post { jumpMenu() } })
         rows.add(MenuPop.Row(if (note.locked) "Take the lock off" else "Lock", if (note.locked) Glyphs.G.LOCK_OPEN else Glyphs.G.LOCK) { saveNow(); Locks.setLocked(host, note, !note.locked) })
         rows.add(MenuPop.Row("History", Glyphs.G.HISTORY) { history() })
         rows.add(MenuPop.Row("Save as PDF", Glyphs.G.DOWNLOAD) { saveOut(pdf = true) })
@@ -710,7 +740,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             ThumbRing.Action("Voice note", Glyphs.G.MIC, Retro.AVOCADO) { record() },
             ThumbRing.Action("Remind me", Glyphs.G.BELL, Retro.MUSTARD) { reminder() },
             ThumbRing.Action("Colour", Glyphs.G.PALETTE, Retro.BRICK) { colour() },
-        )) { if (ring === r) { ring = null; Motion.blurBehind(page, false) } }
+        ) + (if (headings().size >= 2) listOf(ThumbRing.Action("Jump to", Glyphs.G.HEADING, Retro.TEAL) { post { jumpMenu() } }) else emptyList())
+        ) { if (ring === r) { ring = null; Motion.blurBehind(page, false) } }
         ring?.close()
         editor.current()
         host.hideKeyboard()
@@ -720,6 +751,33 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         Motion.blurBehind(page, true)
         r.openAt(x, y)
         return r
+    }
+
+    // ---- Jumping to a heading ----
+
+    /** The note's headings (big and small), in order. */
+    private fun headings(): List<Block> = note.blocks.filter { it.kind == Block.TEXT && (it.style == Block.H1 || it.style == Block.H2) && it.text.isNotBlank() }
+
+    /** The headings in a list over the options button; tap one and the note scrolls it to near the top. */
+    private fun jumpMenu() {
+        if (menu != null) return
+        editor.flush()
+        val rows = headings().map { b ->
+            val line = b.text.trim().lineSequence().first().let { if (it.length > 26) it.take(25).trimEnd() + "…" else it }
+            MenuPop.Row(if (b.style == Block.H2) "   $line" else line, if (b.style == Block.H1) Glyphs.G.HEADING else Glyphs.G.TEXT, Retro.TEAL) { jumpTo(b) }
+        }
+        if (rows.isEmpty()) return
+        host.hideKeyboard()
+        menu = MenuPop(context, options, rows, { host.note(it) }, { menu = null })
+        menu?.open(this)
+    }
+
+    private fun jumpTo(b: Block) {
+        val v = editor.viewOf(b) ?: return
+        val r = android.graphics.Rect(0, 0, v.width, v.height)
+        page.scroll.offsetDescendantRectToMyCoords(v, r)
+        Buzz.buzz(this, Buzz.Kind.SOFT)
+        page.scroll.smoothScrollTo(0, (r.top - 24 * d).toInt().coerceAtLeast(0))
     }
 
     // ---- Photos and GIFs ----
@@ -1254,6 +1312,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         if (photoOpen) { photoOpen = false; reload() }
         if (opened) return
         opened = true
+        // For the ring on the board's search circle: the notes opened lately.
+        NotesApp.prefs(context).noteOpened(note.id)
         val r = from
         if (r != null) {
             keep(card)
@@ -1278,6 +1338,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
 
     /** In place: a new note gets the keyboard (or starts recording, or picking photos). */
     private fun landed() {
+        pendingFind?.let { pendingFind = null; findFrom(it) }
+        pendingLand?.let { pendingLand = null; editor.land(it) }
         if (!isNew || trash) return
         when (start) {
             "voice" -> record()
@@ -1399,7 +1461,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     // ---- Links, numbers, places and times ----
 
     private fun showSmart(f: Smart.Found?) {
-        val show = f != null && !(f.kind == Smart.WHEN && (f.at <= System.currentTimeMillis() || note.remindAt == f.at))
+        val show = f != null && !(f.kind == Smart.WHEN && (f.at <= System.currentTimeMillis() || (note.remindAt == f.at && note.repeat == f.repeat)))
         if (show && f != null) {
             smartFound = f
             smartPill?.text = when (f.kind) {
@@ -1407,7 +1469,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
                 Smart.MAIL -> "Write to " + f.value
                 Smart.PHONE -> "Call " + f.value
                 Smart.PLACE -> "Show on a map"
-                else -> "Remind me " + Reminders.describe(f.at, Repeat.NONE)
+                Smart.NOTE -> NoteLinks.target(f.value, note.id)?.let { "Open " + Sort.name(it).let { t -> if (t.length > 24) t.take(23).trimEnd() + "…" else t } } ?: "No note called that"
+                else -> "Remind me " + Reminders.describe(f.at, f.repeat)
             }
         }
         if (show == smartShown) return
@@ -1416,7 +1479,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     }
 
     private fun act(f: Smart.Found) {
-        if (f.kind == Smart.WHEN) { remindAt(f.at); showSmart(null); return }
+        if (f.kind == Smart.WHEN) { remindAt(f.at, f.repeat); showSmart(null); return }
+        if (f.kind == Smart.NOTE) { openLinked(f.value); return }
         val uri = when (f.kind) {
             Smart.LINK -> Uri.parse(f.value)
             Smart.MAIL -> Uri.parse("mailto:" + f.value)
@@ -1427,19 +1491,52 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         try { host.startActivity(i) } catch (_: android.content.ActivityNotFoundException) { host.note("Nothing on the phone opens that") }
     }
 
-    /** A reminder at [at], from a time in the words. */
-    private fun remindAt(at: Long) {
+    /** [[A title]]: that note opens on top of this one (a locked one asks for your fingerprint first). */
+    private fun openLinked(title: String) {
+        val n = NoteLinks.target(title, note.id) ?: run { host.note("No note called that"); return }
+        saveNow()
+        host.hideKeyboard()
+        if (n.locked) Locks.unlock(host, Locks.name(n)) { if (Store.get(n.id) === n) host.push(NoteScreen(host, n)) }
+        else host.push(NoteScreen(host, n))
+    }
+
+    /** While "[[" is being typed in [e], titles to link to show over the dock, fewer as more is typed. */
+    private fun offerTitles(e: NoteEdit?, at: Int) {
+        val typed = e?.let { Smart.typingNote(it.text, at) }
+        val titles = if (typed != null) NoteLinks.titles(typed.second, note.id) else emptyList()
+        val show = titles.isNotEmpty()
+        if (show) { linking = e; titlePills.show(titles) }
+        if (show == titlesShown) return
+        titlesShown = show
+        Motion.show(titlePills, show, 12f)
+    }
+
+    /** A title picked: what was typed after "[[" becomes [[That title]], the cursor after it. */
+    private fun writeLink(title: String) {
+        val e = linking ?: return
+        val at = e.selectionStart
+        val (start, _) = Smart.typingNote(e.text, at) ?: return
+        var end = at
+        if (e.text.length >= end + 2 && e.text.substring(end, end + 2) == "]]") end += 2
+        val link = "[[$title]]"
+        e.text.replace(start, end, link)
+        e.setSelection((start + link.length).coerceAtMost(e.text.length))
+        offerTitles(null, 0)
+    }
+
+    /** A reminder at [at], from a time in the words, coming round again as [repeat] says ("every monday 8am": weekly). */
+    private fun remindAt(at: Long, repeat: Int = Repeat.NONE) {
         host.ask(android.Manifest.permission.POST_NOTIFICATIONS) { ok ->
             if (!ok) host.note("Reminders need notifications. Allow them in Android's settings")
             val was = note.remindAt
             val wasRepeat = note.repeat
             note.remindAt = at
-            note.repeat = Repeat.NONE
+            note.repeat = repeat
             Reminders.cancel(context, note)
             Reminders.schedule(context, note)
             keepMeta()
             Buzz.buzz(this, Buzz.Kind.CONFIRM)
-            host.undo.show("Reminder " + Reminders.describe(at, Repeat.NONE)) {
+            host.undo.show("Reminder " + Reminders.describe(at, repeat)) {
                 note.remindAt = was
                 note.repeat = wasRepeat
                 Reminders.cancel(context, note)
@@ -1478,6 +1575,21 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         findField.requestFocus()
         findField.selectAll()
         host.showKeyboard(findField)
+        runFind()
+    }
+
+    /** Opened from Links: the cursor lands on the address (the keyboard stays down), scrolled into sight. */
+    fun landOn(block: String, item: String?, at: Int) { pendingLand = BlockEditor.Focus(block, item, at); aimed = true }
+
+    /** Opened from search: Find in note is open with what was searched for, on the first place it's found (the keyboard stays down). */
+    fun findOnOpen(q: String) { pendingFind = q; aimed = true }
+
+    private fun findFrom(q: String) {
+        finding = true
+        editor.unpick()
+        Motion.show(findRow, true, 12f)
+        findField.setText(q)
+        findField.setSelection(findField.text.length)
         runFind()
     }
 
@@ -1539,6 +1651,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             override fun onGlobalLayout() {
                 if ((sv.getChildAt(0)?.height ?: 0) <= 0) return
                 sv.viewTreeObserver.removeOnGlobalLayoutListener(this)
+                if (aimed) return
                 if (f != null) editor.rest(f)
                 sv.scrollTo(0, y)
             }
@@ -1683,6 +1796,32 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     }
     /** For screenshots: finding words. */
     fun demoFind(q: String) { openFind(); findField.setText(q) }
+    /** For screenshots: a web address typed in a list item, the cursor on it, and the pill it offers. */
+    fun demoItemLink() {
+        val b = note.blocks.firstOrNull { it.kind == Block.LIST } ?: return
+        val e = (editor.viewOf(b) as? ChecklistView)?.editOf(b.items.first().id) ?: return
+        e.requestFocus()
+        e.text.append(" from farmbox.com")
+        e.setSelection(e.text.length)
+    }
+    /** For screenshots: "[[" typed, the titles to link to over the dock. */
+    fun demoLinkTyping(words: String = "\nRecipe: [[To") {
+        val b = note.blocks.firstOrNull { it.kind == Block.TEXT } ?: return
+        (editor.viewOf(b) as? NoteEdit)?.let { it.requestFocus(); it.text.append(words); it.setSelection(it.text.length) }
+    }
+    /** For screenshots: words struck through, highlighted and set as code, and some selected (the formatting row showing). */
+    fun demoFormats() {
+        val b = note.blocks.firstOrNull { it.kind == Block.TEXT } ?: return
+        val e = editor.viewOf(b) as? NoteEdit ?: return
+        val t = e.text
+        fun mark(w: String, kind: Int) { val i = t.indexOf(w); if (i >= 0) Format.toggle(t, i, i + w.length, kind) }
+        mark("long walk", Span.HIGHLIGHT)
+        mark("birthday dinner", Span.STRIKE)
+        mark("7 people", Span.CODE)
+        e.requestFocus()
+        val i = t.indexOf("long walk")
+        if (i >= 0) e.setSelection(i, i + 9)
+    }
     fun demoSelect() {
         val b = note.blocks.firstOrNull { it.kind == Block.TEXT } ?: return
         (editor.viewOf(b) as? NoteEdit)?.let { it.requestFocus(); it.setSelection(0, minOf(12, it.text.length)) }
@@ -1696,6 +1835,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     }
     fun demoReminder() = reminder()
     fun demoMore() = options(options)
+    /** For screenshots: a long note's headings, to jump to. */
+    fun demoJump() = jumpMenu()
     fun demoColour() = colour()
     fun demoRing() {
         val a = IntArray(2)

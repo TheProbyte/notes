@@ -51,6 +51,9 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
     private val was = HashMap<Row, Float>()
     private val slides = HashMap<Row, Motion.Runner>()
     private var built = false
+    /** An item's words changed, or its cursor moved (the editor marks links and times in it, and offers them above the dock). */
+    var onTyped: ((EditText) -> Unit)? = null
+    var onSelection: ((NoteEdit, Int, Int) -> Unit)? = null
 
     init {
         orientation = VERTICAL
@@ -471,7 +474,7 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
     private inner class Row(val item: Item) : LinearLayout(context) {
         val handle = Handle()
         val check = CheckCircle(context)
-        val edit = EditText(context)
+        val edit = NoteEdit(context)
         val cross = GlyphTap(context, Glyphs.G.CLOSE, Retro.DIM) { remove(item) }
         private var setting = false
         // Ticking draws a line through the words, left to right; unticking draws it back.
@@ -514,6 +517,7 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
                     else false
                 }
                 edit.setOnFocusChangeListener { _, has -> cross.visibility = if (has) View.VISIBLE else View.INVISIBLE }
+                edit.onSelection = { a, b -> onSelection?.invoke(edit, a, b) }
                 edit.addTextChangedListener(object : TextWatcher {
                     var at = 0
                     var n = 0
@@ -526,6 +530,7 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
                         if (t.contains('\n')) { pasted(t); return }
                         item.text = t
                         onChange()
+                        onTyped?.invoke(edit)
                         refreshTotal()
                         edges?.typing(this@ChecklistView, item, edit, t)
                         // "12.50 + 8 =" works itself out.

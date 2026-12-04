@@ -6,10 +6,11 @@ import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextPaint
 import android.text.style.MetricAffectingSpan
+import android.text.style.StrikethroughSpan
 import android.text.style.StyleSpan
 import android.text.style.UnderlineSpan
 
-/** Formatting in a text note, as in Keep: bold, italic, underline, and two sizes of heading. */
+/** Formatting in a text note, as in Keep: bold, italic, underline, struck through, highlighted, code, and two sizes of heading. */
 interface NoteStyle { val kind: Int }
 
 class BoldStyle : MetricAffectingSpan(), NoteStyle {
@@ -24,6 +25,24 @@ class BoldStyle : MetricAffectingSpan(), NoteStyle {
 
 class ItalicStyle : StyleSpan(Typeface.ITALIC), NoteStyle { override val kind = Span.ITALIC }
 class UnderStyle : UnderlineSpan(), NoteStyle { override val kind = Span.UNDERLINE }
+class StrikeStyle : StrikethroughSpan(), NoteStyle { override val kind = Span.STRIKE }
+
+/** Highlighted: a soft mustard wash behind the words. */
+class HighStyle : android.text.style.CharacterStyle(), android.text.style.UpdateAppearance, NoteStyle {
+    override val kind = Span.HIGHLIGHT
+    override fun updateDrawState(tp: TextPaint) { tp.bgColor = Retro.withAlpha(Retro.MUSTARD, 0.3f) }
+}
+
+/** Code: Space Mono, a little smaller, on a faint wash. */
+class CodeStyle : MetricAffectingSpan(), NoteStyle {
+    override val kind = Span.CODE
+    override fun updateDrawState(tp: TextPaint) { apply(tp); tp.bgColor = Retro.withAlpha(Retro.INK, 0.09f) }
+    override fun updateMeasureState(tp: TextPaint) = apply(tp)
+    private fun apply(tp: TextPaint) {
+        tp.typeface = Fonts.mono
+        tp.textSize *= 0.9f
+    }
+}
 
 class HeadStyle(override val kind: Int) : MetricAffectingSpan(), NoteStyle {
     override fun updateDrawState(tp: TextPaint) = apply(tp)
@@ -35,10 +54,16 @@ class HeadStyle(override val kind: Int) : MetricAffectingSpan(), NoteStyle {
 }
 
 object Format {
+    /** The kinds that go over words (not whole lines). */
+    val INLINE = listOf(Span.BOLD, Span.ITALIC, Span.UNDERLINE, Span.STRIKE, Span.HIGHLIGHT, Span.CODE)
+
     fun span(kind: Int): Any = when (kind) {
         Span.BOLD -> BoldStyle()
         Span.ITALIC -> ItalicStyle()
         Span.UNDERLINE -> UnderStyle()
+        Span.STRIKE -> StrikeStyle()
+        Span.HIGHLIGHT -> HighStyle()
+        Span.CODE -> CodeStyle()
         else -> HeadStyle(kind)
     }
 
@@ -88,7 +113,7 @@ object Format {
         return at >= end
     }
 
-    /** Bold, italic or underline on [start]..[end] if it isn't all that already, off if it is. */
+    /** Bold, italic, underline, struck through, highlighted or code on [start]..[end] if it isn't all that already, off if it is. */
     fun toggle(e: Editable, start: Int, end: Int, kind: Int) {
         if (start >= end) return
         val on = has(e, start, end, kind)
@@ -124,7 +149,7 @@ object Format {
 
     /** Takes every kind of formatting off [start]..[end]. */
     fun clear(e: Editable, start: Int, end: Int) {
-        for (k in listOf(Span.BOLD, Span.ITALIC, Span.UNDERLINE)) if (e.getSpans(start, end, NoteStyle::class.java).any { it.kind == k }) {
+        for (k in INLINE) if (e.getSpans(start, end, NoteStyle::class.java).any { it.kind == k }) {
             if (has(e, start, end, k)) toggle(e, start, end, k) else { toggle(e, start, end, k); toggle(e, start, end, k) }
         }
         for (s in e.getSpans(start, end, HeadStyle::class.java)) e.removeSpan(s)
@@ -153,7 +178,7 @@ object Format {
     fun active(e: Spanned, start: Int, end: Int): Set<Int> {
         val out = HashSet<Int>()
         if (start >= end) return out
-        for (k in listOf(Span.BOLD, Span.ITALIC, Span.UNDERLINE, Span.H1, Span.H2)) if (has(e, start, end, k)) out.add(k)
+        for (k in INLINE + listOf(Span.H1, Span.H2)) if (has(e, start, end, k)) out.add(k)
         return out
     }
 }

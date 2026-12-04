@@ -61,6 +61,32 @@ object DebugHooks {
             "board", "board_one", "board_compact", "locked" -> board(a)
             "select" -> { val b = board(a); b.postDelayed({ b.demoSelect(2) }, 700) }
             "search" -> { val b = board(a); b.postDelayed({ b.demoSearch("tomato") }, 700) }
+            // The line each note was found on, the words lit; then one opened on them, Find in note ready.
+            "search_lit" -> { val b = board(a); b.postDelayed({ b.demoSearch("river walk") }, 700) }
+            "search_pills" -> { val b = board(a); b.postDelayed({ b.demoPills() }, 700) }
+            "ring_recent" -> {
+                val p2 = NotesApp.prefs(a)
+                for (t in listOf("Book list", "Weekend away", "Groceries", "Q3 review", "Sunday plan")) p2.noteOpened(note(t).id)
+                val b = board(a); b.postDelayed({ b.demoRecentRing() }, 700)
+            }
+            "links_place" -> { linkNotes(a); val b = board(a); b.postDelayed({ b.demoPlace("links") }, 500) }
+            "note_link_typing" -> open(a, "Sunday plan") { it.demoLinkTyping() }
+            // The cursor on a link to a note: the pill offers to open it.
+            "note_link" -> open(a, "Sunday plan") { it.demoLinkTyping("\nShopping first: [[Groceries]]") }
+            "list_smart" -> open(a, "Groceries") { it.demoItemLink() }
+            "note_formats" -> open(a, "Sunday plan") { it.demoFormats() }
+            // A long note with headings (a copy, never kept), and the list of them to jump to.
+            "jump_to" -> {
+                val b = board(a)
+                val n = note("Weekend away").copy(newId = true).apply {
+                    blocks.add(0, Block.styled(Block.H1, "Getting there"))
+                    blocks.add(2, Block.styled(Block.H2, "What to pack"))
+                    blocks.add(Block.styled(Block.H1, "At the cabin"))
+                    blocks.add(Block.text("Dinner at 7, then a film by the fire."))
+                }
+                b.postDelayed({ val s = NoteScreen(a, n); a.push(s); s.postDelayed({ s.demoJump() }, 900) }, 700)
+            }
+            "search_open_note" -> { val b = board(a); b.postDelayed({ b.demoSearch("river"); b.postDelayed({ b.firstCard()?.let { b.open(it.note) } }, 600) }, 700) }
             "plus" -> { val b = board(a); b.postDelayed({ b.demoPlus() }, 700) }
             "places" -> { val b = board(a); b.postDelayed({ b.demoPlaces() }, 700) }
             "labels_colour" -> { val b = board(a); b.postDelayed({ b.demoLabels() }, 700) }
@@ -152,6 +178,17 @@ object DebugHooks {
                 }
             }
         }
+    }
+
+    /** Two archived notes with web addresses in them, for Links (added only for the shots that need them). */
+    private fun linkNotes(a: MainActivity) {
+        if (Store.all().any { it.title == "Cabin booking" }) return
+        val now = System.currentTimeMillis()
+        Store.put(a, Note(title = "Cabin booking", archived = true, body = "Booked through pinecabins.com/stay/42, check in from 3pm.\nMap: maps.example.org/cabin").also { it.edited = now - 3600_000L }, touch = false)
+        Store.put(a, Note(title = "Reading", archived = true, isList = true).also {
+            it.blocks = arrayListOf(Block.list(listOf(Item(text = "https://www.theatlantic.com/long-read"), Item(text = "Slow food at slowfood.org"))))
+            it.edited = now - 7200_000L
+        }, touch = false)
     }
 
     /** The first voice note's words, the 7th lit. */
