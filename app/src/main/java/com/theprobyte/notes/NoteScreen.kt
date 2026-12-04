@@ -101,6 +101,9 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     // Dock rows: formatting (while words are selected), and one of: the usual row, recording, a picked photo's tools, the pens.
     private val formatRow = Ui.hbox(context)
     private val formatButtons = LinkedHashMap<Int, TextView>()
+    private val styleCells = Ui.hbox(context)
+    private val sizeCells = Ui.hbox(context)
+    private var bodyCell: TextView? = null
     // While you're in a list: end it (the words carry on below), or untick everything.
     private val listRow = Ui.hbox(context)
     private var listBar: View? = null
@@ -497,13 +500,14 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
 
     private fun buildDock() {
         val dock = page.dock
-        // Formatting.
-        // Bold, italic, underline, struck through, highlighted, code, the two headings, and Clear; it scrolls sideways if it doesn't fit.
-        val fm = listOf(Span.BOLD to "B", Span.ITALIC to "I", Span.UNDERLINE to "U", Span.STRIKE to "S", Span.HIGHLIGHT to "ab",
-            Span.CODE to "<>", Span.H1 to "H1", Span.H2 to "H2")
-        val formats = Ui.hbox(context)
-        for ((kind, s) in fm) {
-            val t = formatPill(s) { format(kind) }
+        // Formatting: one glass capsule. Bold, italic, underline, struck through, highlighted, code, and Aa,
+        // which turns the capsule to the sizes (body, heading, title) and Clear.
+        formatRow.background = Glass(24 * d, d, null, Glass.Depth.WELL)
+        formatRow.setPadding((4 * d).toInt(), (4 * d).toInt(), (4 * d).toInt(), (4 * d).toInt())
+        val swap = FrameLayout(context)
+        val cellLp = { LinearLayout.LayoutParams(0, (40 * d).toInt(), 1f) }
+        for ((kind, s) in listOf(Span.BOLD to "B", Span.ITALIC to "I", Span.UNDERLINE to "U", Span.STRIKE to "S", Span.HIGHLIGHT to "ab", Span.CODE to "<>")) {
+            val t = formatCell(s) { format(kind) }
             when (kind) {
                 Span.BOLD -> t.typeface = Fonts.bodyBold
                 Span.ITALIC -> t.setTypeface(Fonts.body, android.graphics.Typeface.ITALIC)
@@ -511,17 +515,28 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
                 Span.STRIKE -> t.paintFlags = t.paintFlags or android.graphics.Paint.STRIKE_THRU_TEXT_FLAG
                 Span.HIGHLIGHT -> t.text = android.text.SpannableString(s).apply { setSpan(HighStyle(), 0, s.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
                 Span.CODE -> t.typeface = Fonts.mono
-                else -> t.typeface = Fonts.display
             }
-            // Its face, put back each time it's lit (lighting sets the plain one).
+            // Its face, put back each time it's lit.
             t.tag = t.typeface to (if (kind == Span.ITALIC) android.graphics.Typeface.ITALIC else android.graphics.Typeface.NORMAL)
             formatButtons[kind] = t
-            formats.addView(t, LinearLayout.LayoutParams((if (kind == Span.H1 || kind == Span.H2) 50 else 44).let { (it * d).toInt() }, (40 * d).toInt()).apply { rightMargin = (6 * d).toInt() })
+            styleCells.addView(t, cellLp())
         }
-        formats.addView(formatPill("Clear") { clearFormat() }, LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()))
-        val formatScroll = android.widget.HorizontalScrollView(context).apply { isHorizontalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER }
-        formatScroll.addView(formats)
-        formatRow.addView(formatScroll, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
+        val aa = formatCell("Aa") { showSizes(true) }.apply { typeface = Fonts.display }
+        styleCells.addView(aa, cellLp())
+        sizeCells.addView(formatCell("‹") { showSizes(false) }.apply { setTextColor(Retro.DIM) }, LinearLayout.LayoutParams((40 * d).toInt(), (40 * d).toInt()))
+        bodyCell = formatCell("Body") { size(0) }
+        sizeCells.addView(bodyCell, cellLp())
+        for ((kind, s) in listOf(Span.H2 to "Heading", Span.H1 to "Title")) {
+            val t = formatCell(s) { size(kind) }.apply { typeface = Fonts.display }
+            t.tag = t.typeface to android.graphics.Typeface.NORMAL
+            formatButtons[kind] = t
+            sizeCells.addView(t, cellLp())
+        }
+        sizeCells.addView(formatCell("Clear") { clearFormat() }.apply { setTextColor(Retro.DIM) }, cellLp())
+        sizeCells.visibility = View.GONE
+        swap.addView(styleCells, FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
+        swap.addView(sizeCells, FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
+        formatRow.addView(swap, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
         formatRow.visibility = View.GONE
         dock.addView(formatRow, Ui.lp(bottom = (10 * d).toInt()))
         val pillLp = { LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()).apply { rightMargin = (6 * d).toInt() } }
@@ -652,6 +667,47 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         if (row.visibility != View.VISIBLE) Motion.show(row, true)
     }
 
+    /** One of the formatting capsule's cells: words or a letter, lit with a soft mustard wash when it's on. */
+    private fun formatCell(s: String, onTap: () -> Unit): TextView {
+        val t = TextView(context)
+        t.text = s
+        t.gravity = Gravity.CENTER
+        t.setTextColor(Retro.INK)
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        t.isSingleLine = true
+        Ui.pressable(t)
+        t.isFocusable = false
+        t.setOnClickListener { Buzz.buzz(it, Buzz.Kind.TICK); onTap() }
+        return t
+    }
+
+    private fun lightCell(t: TextView, on: Boolean) {
+        t.background = if (on) android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = 20 * d; setColor(Retro.withAlpha(Retro.MUSTARD, 0.24f))
+        } else null
+        t.setTextColor(if (on) Retro.blend(Retro.INK, Retro.MUSTARD, 0.55f) else Retro.INK)
+    }
+
+    /** The capsule turns to the sizes (or back to the styles). */
+    private fun showSizes(on: Boolean) {
+        if (on == (sizeCells.visibility == View.VISIBLE && sizeCells.alpha > 0.5f)) return
+        Motion.show(styleCells, !on, 0f)
+        Motion.show(sizeCells, on, 0f)
+    }
+
+    /** The selected lines as body words, a heading or a title. */
+    private fun size(kind: Int) {
+        val f = formatting ?: return
+        val a = minOf(f.selectionStart, f.selectionEnd)
+        val b = maxOf(f.selectionStart, f.selectionEnd)
+        if (a < 0 || a == b) return
+        val on = Format.active(f.text, a, b)
+        when {
+            kind == 0 -> { if (Span.H1 in on) format(Span.H1) else if (Span.H2 in on) format(Span.H2) }
+            kind !in on -> format(kind)
+        }
+    }
+
     private fun formatPill(s: String, onTap: () -> Unit): TextView {
         val t = TextView(context)
         t.text = s
@@ -680,12 +736,15 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             formatting = e
             val on = Format.active(e.text, minOf(a, b), maxOf(a, b))
             for ((k, t) in formatButtons) {
-                Ui.paintPill(t, k in on, Retro.MUSTARD)
+                lightCell(t, k in on)
                 (t.tag as? Pair<*, *>)?.let { (face, style) -> t.setTypeface(face as? android.graphics.Typeface, style as Int) }
             }
+            bodyCell?.let { lightCell(it, Span.H1 !in on && Span.H2 !in on) }
         } else if (formatting !== e && formatting?.hasFocus() == true) return
         if (show == formatShown) return
         formatShown = show
+        // Each time it comes up, it starts at the styles.
+        if (show) { styleCells.visibility = View.VISIBLE; styleCells.alpha = 1f; styleCells.translationY = 0f; sizeCells.visibility = View.GONE }
         Motion.show(formatRow, show, 12f)
     }
 
@@ -1895,6 +1954,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         val i = t.indexOf("long walk")
         if (i >= 0) e.setSelection(i, i + 9)
     }
+    /** For screenshots: words picked and the capsule turned to the sizes. */
+    fun demoSizes() { demoFormats(); postDelayed({ showSizes(true) }, 400) }
     fun demoSelect() {
         val b = note.blocks.firstOrNull { it.kind == Block.TEXT } ?: return
         (editor.viewOf(b) as? NoteEdit)?.let { it.requestFocus(); it.setSelection(0, minOf(12, it.text.length)) }

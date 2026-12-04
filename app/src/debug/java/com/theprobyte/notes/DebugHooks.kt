@@ -87,6 +87,7 @@ object DebugHooks {
             "note_link" -> open(a, "Sunday plan") { it.demoLinkTyping("\nShopping first: [[Groceries]]") }
             "list_smart" -> open(a, "Groceries") { it.demoItemLink() }
             "note_formats" -> open(a, "Sunday plan") { it.demoFormats() }
+            "note_sizes" -> open(a, "Sunday plan") { it.demoSizes() }
             // A long note with headings (a copy, never kept), and the list of them to jump to.
             "jump_to" -> {
                 val b = board(a)
