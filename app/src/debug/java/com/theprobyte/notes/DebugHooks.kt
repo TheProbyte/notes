@@ -70,6 +70,9 @@ object DebugHooks {
                 val b = board(a); b.postDelayed({ b.demoRecentRing() }, 700)
             }
             "links_place" -> { linkNotes(a); val b = board(a); b.postDelayed({ b.demoPlace("links") }, 500) }
+            "note_link_typing" -> open(a, "Sunday plan") { it.demoLinkTyping() }
+            // The cursor on a link to a note: the pill offers to open it.
+            "note_link" -> open(a, "Sunday plan") { it.demoLinkTyping("\nShopping first: [[Groceries]]") }
             "search_open_note" -> { val b = board(a); b.postDelayed({ b.demoSearch("river"); b.postDelayed({ b.firstCard()?.let { b.open(it.note) } }, 600) }, 700) }
             "plus" -> { val b = board(a); b.postDelayed({ b.demoPlus() }, 700) }
             "places" -> { val b = board(a); b.postDelayed({ b.demoPlaces() }, 700) }

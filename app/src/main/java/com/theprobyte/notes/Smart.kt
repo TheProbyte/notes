@@ -13,10 +13,13 @@ object Smart {
     const val PHONE = 3
     const val PLACE = 4
     const val WHEN = 5
+    /** A link to another note, written [[Its title]]: [Found.value] is the title. */
+    const val NOTE = 6
 
     /** [start] to [end] of the words is a [kind]; [value] is what to open (or, for [WHEN], [at] is the time). */
     class Found(val start: Int, val end: Int, val kind: Int, val value: String, val at: Long = 0L)
 
+    private val noteLink = Regex("""\[\[([^\[\]\n]{1,100})]]""")
     private val mail = Regex("""[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}""")
     private val link = Regex("""(?:https?://|www\.)[^\s<>"]+|\b[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|dev|app|co|uk|au|nz|ca|de|fr|nl|edu|gov|me|info|xyz)\b(?:/[^\s<>"]*)?""", RegexOption.IGNORE_CASE)
     private val phone = Regex("""(?<![\w/:.])\+?\(?\d[\d ().-]{6,}\d(?![\w/:])""")
@@ -39,6 +42,7 @@ object Smart {
     fun find(t: String, now: Long = System.currentTimeMillis()): List<Found> {
         val out = ArrayList<Found>()
         fun free(a: Int, b: Int) = out.none { a < it.end && b > it.start }
+        for (m in noteLink.findAll(t)) if (m.groupValues[1].isNotBlank()) out.add(Found(m.range.first, m.range.last + 1, NOTE, m.groupValues[1].trim()))
         addLinks(t, out)
         for (m in place.findAll(t)) if (free(m.range.first, m.range.last + 1)) out.add(Found(m.range.first, m.range.last + 1, PLACE, m.value))
         for (m in phone.findAll(t)) {
@@ -55,7 +59,7 @@ object Smart {
     /** Emails, then web addresses (an email isn't a web address), into [out]. */
     private fun addLinks(t: String, out: MutableList<Found>) {
         fun free(a: Int, b: Int) = out.none { a < it.end && b > it.start }
-        for (m in mail.findAll(t)) out.add(Found(m.range.first, m.range.last + 1, MAIL, m.value))
+        for (m in mail.findAll(t)) if (free(m.range.first, m.range.last + 1)) out.add(Found(m.range.first, m.range.last + 1, MAIL, m.value))
         for (m in link.findAll(t)) {
             var e = m.range.last + 1
             while (e > m.range.first && t[e - 1] in ".,;:!?)'\"") e--
@@ -63,6 +67,25 @@ object Smart {
             val v = t.substring(m.range.first, e)
             out.add(Found(m.range.first, e, LINK, if (v.startsWith("http", ignoreCase = true)) v else "https://$v"))
         }
+    }
+
+    /**
+     * Typing a link to a note: "[[" before the cursor at [at] on the same line, not closed yet. Where the
+     * "[[" starts and what's been typed after it, or null.
+     */
+    fun typingNote(t: CharSequence, at: Int): Pair<Int, String>? {
+        if (at < 2 || at > t.length) return null
+        var i = at - 1
+        while (i >= 1) {
+            val c = t[i]
+            if (c == '\n' || c == ']') return null
+            if (c == '[' && t[i - 1] == '[') {
+                val typed = t.subSequence(i + 1, at).toString()
+                return if (typed.contains('[') || typed.length > 60) null else (i - 1) to typed
+            }
+            i--
+        }
+        return null
     }
 
     /** Only the web addresses in [t], in order. */

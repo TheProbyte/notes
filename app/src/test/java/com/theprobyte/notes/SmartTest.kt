@@ -39,4 +39,16 @@ class SmartTest {
         assertEquals("10 09:00", at(Smart.times("wednesday", now).single().at))
         assertTrue(Smart.times("I sat down today, it was 12 degrees", now).isEmpty())
     }
+
+    @Test fun linksToNotes() {
+        val f = Smart.find("See [[Shopping]] and example.com", now)
+        assertEquals(listOf(Smart.NOTE, Smart.LINK), f.map { it.kind })
+        assertEquals("Shopping", f[0].value)
+        // Nothing inside a link to a note is anything else.
+        assertEquals(listOf(Smart.NOTE), Smart.find("[[Call Sam tomorrow 9am at site.com]]", now).map { it.kind })
+        assertEquals(4 to "Sho", Smart.typingNote("See [[Sho", 9))
+        assertEquals(4 to "", Smart.typingNote("See [[", 6))
+        assertEquals(null, Smart.typingNote("See [[Shopping]] x", 18))
+        assertEquals(null, Smart.typingNote("[[a\nb", 5))
+    }
 }

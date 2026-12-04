@@ -105,12 +105,16 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private val listRow = Ui.hbox(context)
     private var untickPill: TextView? = null
     private var listShown = false
-    private val focusWatch = android.view.ViewTreeObserver.OnGlobalFocusChangeListener { _, now -> listFocus(now); if (now !is NoteEdit) showSmart(null) }
+    private val focusWatch = android.view.ViewTreeObserver.OnGlobalFocusChangeListener { _, now -> listFocus(now); if (now !is NoteEdit) { showSmart(null); offerTitles(null, 0) } }
     // With the cursor on a link, a number, a place or a time: open it, call it, or set a reminder for it.
     private val smartRow = Ui.hbox(context)
     private var smartPill: TextView? = null
     private var smartFound: Smart.Found? = null
     private var smartShown = false
+    // Typing "[[": the notes' titles to link to.
+    private val titlePills = TitlePills(context) { t -> writeLink(t) }
+    private var linking: NoteEdit? = null
+    private var titlesShown = false
     // Finding words in the note.
     private val findRow = Ui.hbox(context)
     private val findField = Ui.input(context, "Find in this note")
@@ -498,6 +502,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         smartRow.addView(smartPill, LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()))
         smartRow.visibility = View.GONE
         dock.addView(smartRow, Ui.lp(bottom = (10 * d).toInt()))
+        titlePills.visibility = View.GONE
+        dock.addView(titlePills, Ui.lp(bottom = (10 * d).toInt()))
         buildFind(dock)
 
         // Recording.
@@ -612,6 +618,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private fun selectionMoved(e: NoteEdit, a: Int, b: Int) {
         if (loading) return
         showSmart(if (a == b && a >= 0 && e.hasFocus() && !trash) editor.smartAt(e, a) else null)
+        offerTitles(if (a == b && e.hasFocus() && !trash) e else null, a)
         val show = a != b && e.hasFocus()
         if (show) {
             formatting = e
@@ -1389,6 +1396,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
                 Smart.MAIL -> "Write to " + f.value
                 Smart.PHONE -> "Call " + f.value
                 Smart.PLACE -> "Show on a map"
+                Smart.NOTE -> NoteLinks.target(f.value, note.id)?.let { "Open " + Sort.name(it).let { t -> if (t.length > 24) t.take(23).trimEnd() + "…" else t } } ?: "No note called that"
                 else -> "Remind me " + Reminders.describe(f.at, Repeat.NONE)
             }
         }
@@ -1399,6 +1407,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
 
     private fun act(f: Smart.Found) {
         if (f.kind == Smart.WHEN) { remindAt(f.at); showSmart(null); return }
+        if (f.kind == Smart.NOTE) { openLinked(f.value); return }
         val uri = when (f.kind) {
             Smart.LINK -> Uri.parse(f.value)
             Smart.MAIL -> Uri.parse("mailto:" + f.value)
@@ -1407,6 +1416,39 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         }
         val i = android.content.Intent(if (f.kind == Smart.PHONE) android.content.Intent.ACTION_DIAL else if (f.kind == Smart.MAIL) android.content.Intent.ACTION_SENDTO else android.content.Intent.ACTION_VIEW, uri)
         try { host.startActivity(i) } catch (_: android.content.ActivityNotFoundException) { host.note("Nothing on the phone opens that") }
+    }
+
+    /** [[A title]]: that note opens on top of this one (a locked one asks for your fingerprint first). */
+    private fun openLinked(title: String) {
+        val n = NoteLinks.target(title, note.id) ?: run { host.note("No note called that"); return }
+        saveNow()
+        host.hideKeyboard()
+        if (n.locked) Locks.unlock(host, Locks.name(n)) { if (Store.get(n.id) === n) host.push(NoteScreen(host, n)) }
+        else host.push(NoteScreen(host, n))
+    }
+
+    /** While "[[" is being typed in [e], titles to link to show over the dock, fewer as more is typed. */
+    private fun offerTitles(e: NoteEdit?, at: Int) {
+        val typed = e?.let { Smart.typingNote(it.text, at) }
+        val titles = if (typed != null) NoteLinks.titles(typed.second, note.id) else emptyList()
+        val show = titles.isNotEmpty()
+        if (show) { linking = e; titlePills.show(titles) }
+        if (show == titlesShown) return
+        titlesShown = show
+        Motion.show(titlePills, show, 12f)
+    }
+
+    /** A title picked: what was typed after "[[" becomes [[That title]], the cursor after it. */
+    private fun writeLink(title: String) {
+        val e = linking ?: return
+        val at = e.selectionStart
+        val (start, _) = Smart.typingNote(e.text, at) ?: return
+        var end = at
+        if (e.text.length >= end + 2 && e.text.substring(end, end + 2) == "]]") end += 2
+        val link = "[[$title]]"
+        e.text.replace(start, end, link)
+        e.setSelection((start + link.length).coerceAtMost(e.text.length))
+        offerTitles(null, 0)
     }
 
     /** A reminder at [at], from a time in the words. */
@@ -1590,6 +1632,11 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     }
     /** For screenshots: finding words. */
     fun demoFind(q: String) { openFind(); findField.setText(q) }
+    /** For screenshots: "[[" typed, the titles to link to over the dock. */
+    fun demoLinkTyping(words: String = "\nRecipe: [[To") {
+        val b = note.blocks.firstOrNull { it.kind == Block.TEXT } ?: return
+        (editor.viewOf(b) as? NoteEdit)?.let { it.requestFocus(); it.text.append(words); it.setSelection(it.text.length) }
+    }
     fun demoSelect() {
         val b = note.blocks.firstOrNull { it.kind == Block.TEXT } ?: return
         (editor.viewOf(b) as? NoteEdit)?.let { it.requestFocus(); it.setSelection(0, minOf(12, it.text.length)) }
