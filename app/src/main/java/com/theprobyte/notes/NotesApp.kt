@@ -40,19 +40,33 @@ class NotesApp : Application() {
 
 /** The five buzzes, as in Bloom and Vault: soft, tick, long, confirm and reject. Off, one buzz, or stronger. */
 object Buzz {
-    enum class Kind { SOFT, TICK, LONG, CONFIRM, REJECT }
+    /** [RISE]: something will happen if you let go now (a card swiped far enough, a note held over another). */
+    enum class Kind { SOFT, TICK, LONG, CONFIRM, REJECT, RISE }
 
     fun buzz(v: View, k: Kind) {
         val mode = NotesApp.prefs(v.context).haptics
         if (mode == 0) return
         if (mode == 2) {
             val vib = v.context.getSystemService(Vibrator::class.java)
+            // "No" is two low knocks and "ready" a rising swell, so they never feel like "done".
+            val shaped = when (k) {
+                Kind.REJECT -> VibrationEffect.Composition.PRIMITIVE_LOW_TICK to intArrayOf(VibrationEffect.Composition.PRIMITIVE_LOW_TICK)
+                Kind.RISE -> VibrationEffect.Composition.PRIMITIVE_QUICK_RISE to intArrayOf()
+                else -> null
+            }
+            if (shaped != null && vib != null && vib.areAllPrimitivesSupported(shaped.first, *shaped.second)) {
+                val c = VibrationEffect.startComposition().addPrimitive(shaped.first, 1f)
+                for (p in shaped.second) c.addPrimitive(p, 1f, 70)
+                vib.vibrate(c.compose())
+                return
+            }
             val e = when (k) {
                 Kind.SOFT -> VibrationEffect.EFFECT_TICK
                 Kind.TICK -> VibrationEffect.EFFECT_CLICK
                 Kind.LONG -> VibrationEffect.EFFECT_HEAVY_CLICK
                 Kind.CONFIRM -> VibrationEffect.EFFECT_DOUBLE_CLICK
-                Kind.REJECT -> VibrationEffect.EFFECT_DOUBLE_CLICK
+                Kind.REJECT -> VibrationEffect.EFFECT_HEAVY_CLICK
+                Kind.RISE -> VibrationEffect.EFFECT_TICK
             }
             vib?.vibrate(VibrationEffect.createPredefined(e))
             return
@@ -63,6 +77,7 @@ object Buzz {
             Kind.LONG -> HapticFeedbackConstants.LONG_PRESS
             Kind.CONFIRM -> HapticFeedbackConstants.CONFIRM
             Kind.REJECT -> HapticFeedbackConstants.REJECT
+            Kind.RISE -> if (android.os.Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE else HapticFeedbackConstants.CLOCK_TICK
         })
     }
 }

@@ -54,7 +54,8 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
     override val touch get() = (if (compact) slim else glass).touch
     private val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Fonts.display; textSize = 17.5f * d; color = Retro.INK }
     private val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Fonts.body; textSize = 14f * d; color = Retro.blend(Retro.INK, Retro.DIM, 0.3f) }
-    private val metaPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Fonts.body; textSize = 12.5f * d; color = Retro.DIM }
+    // Counts and times keep their width as they change ("4 of 9", "9:05").
+    private val metaPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Fonts.body; textSize = 12.5f * d; color = Retro.DIM; fontFeatureSettings = "tnum" }
     private val ink = Paint(Paint.ANTI_ALIAS_FLAG)
     private val img = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val clip = Path()
@@ -109,7 +110,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
     private var line = ""
     private var lineTitled = false
     private val marks = ArrayList<Glyphs.G>()
-    private val chipPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Fonts.body; textSize = 11.5f * d; color = Retro.DIM }
+    private val chipPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Fonts.body; textSize = 11.5f * d; color = Retro.DIM; fontFeatureSettings = "tnum" }
 
     init {
         paintGlass()
@@ -222,8 +223,23 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         ticks = all.count { it.checked }
     }
 
+    // The list's ring glides to its new place when you come back from ticking things off.
+    private val ringSpring = Motion.settle(-1f)
+    private var ringRun: Motion.Runner? = null
+
+    private fun shownRing(k: Float): Float {
+        if (ringSpring.value < 0f || !isAttachedToWindow || !Motion.on) { ringSpring.snap(k); return k }
+        if (ringSpring.target != k) {
+            ringSpring.to(k)
+            ringRun?.cancel()
+            ringRun = Motion.run(this, ringSpring, { invalidate() })
+        }
+        return ringSpring.value.coerceIn(0f, 1f)
+    }
+
     /** A small ring, [k] of the way round in teal from the top (all the way: every item ticked). */
-    private fun ring(c: Canvas, cx: Float, cy: Float, r: Float, k: Float) {
+    private fun ring(c: Canvas, cx: Float, cy: Float, r: Float, kTo: Float) {
+        val k = shownRing(kTo)
         ink.style = Paint.Style.STROKE
         ink.strokeWidth = 2f * d
         ink.strokeCap = Paint.Cap.ROUND
@@ -516,6 +532,9 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
                 if (sliding) {
                     translationX = dx
                     alpha = (1f - abs(dx) / width * 0.9f).coerceIn(0.1f, 1f)
+                    // Past the point where letting go archives it: a rising tick (and a soft one coming back).
+                    val past = abs(dx) > width * 0.36f
+                    if (past != pastArchive) { pastArchive = past; Buzz.buzz(this, if (past) Buzz.Kind.RISE else Buzz.Kind.SOFT) }
                 } else if (abs(dx) > slop || abs(dy) > slop) {
                     removeCallbacks(holdLater)
                     Press.follow(this, e.x, e.y)
@@ -547,7 +566,10 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         return true
     }
 
+    private var pastArchive = false
+
     private fun settle() {
+        pastArchive = false
         val s = Motion.settle(1f)
         val fromX = translationX
         val fromA = alpha
@@ -556,6 +578,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
     }
 
     private fun flyOff(dx: Float) {
+        pastArchive = false
         Buzz.buzz(this, Buzz.Kind.CONFIRM)
         val s = Motion.leave(0f)
         s.to(1f)

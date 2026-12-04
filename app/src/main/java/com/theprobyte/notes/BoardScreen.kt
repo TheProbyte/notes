@@ -132,9 +132,10 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private val d = resources.displayMetrics.density
     private val page = Page(context, bottomAlign = false)
     private val title = Ui.title(context, "Notes", 40f)
-    private val sub = Ui.text(context, "", 14f, Fonts.body, Retro.DIM)
+    private val sub = Ui.text(context, "", 14f, Fonts.body, Retro.DIM).apply { fontFeatureSettings = "tnum" }
     private val grid = Masonry(context)
     private val empty = Ui.text(context, "", 16f, Fonts.body, Retro.DIM).apply { gravity = Gravity.CENTER; setLineSpacing(0f, 1.3f) }
+    private val emptyMark = EmptyMark(context).apply { visibility = View.GONE }
     private val cards = HashMap<String, NoteCard>()
     /** What each card was last drawn from: its note's version, and the labels' colours'. */
     private val bound = HashMap<String, Long>()
@@ -197,7 +198,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         head.addView(sub, Ui.lp(top = (2 * d).toInt()))
         col.addView(head, Ui.lp())
         col.addView(grid, Ui.lp())
-        col.addView(empty, Ui.lp(top = (90 * d).toInt()).apply { leftMargin = (30 * d).toInt(); rightMargin = (30 * d).toInt() })
+        col.addView(emptyMark, Ui.lp(top = (70 * d).toInt()))
+        col.addView(empty, Ui.lp(top = (14 * d).toInt()).apply { leftMargin = (30 * d).toInt(); rightMargin = (30 * d).toInt() })
         grid.columns = columns()
         // A card being moved can be carried past the board's edges.
         grid.clipChildren = false
@@ -610,9 +612,27 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             else -> "$count ${plural(count)}"
         }
         empty.visibility = if (count == 0) View.VISIBLE else View.GONE
+        // Each empty place has its own mark, which breathes in as the place empties.
+        emptyMark.glyph = when {
+            filter.searching -> Glyphs.G.SEARCH
+            else -> when (filter.place) {
+                Filter.Place.TRASH -> Glyphs.G.TRASH
+                Filter.Place.ARCHIVE -> Glyphs.G.ARCHIVE
+                Filter.Place.REMINDERS -> Glyphs.G.BELL
+                Filter.Place.LABEL -> Glyphs.G.LABEL
+                Filter.Place.PHOTOS -> Glyphs.G.IMAGE
+                Filter.Place.DRAWINGS -> Glyphs.G.BRUSH
+                Filter.Place.VOICE -> Glyphs.G.MIC
+                Filter.Place.LISTS -> Glyphs.G.CHECKLIST
+                else -> Glyphs.G.NOTE
+            }
+        }
+        val markWas = emptyMark.visibility == View.VISIBLE
+        emptyMark.visibility = empty.visibility
+        if (count == 0 && !markWas) emptyMark.breathe()
         empty.text = when {
             filter.searching -> "Nothing matches that"
-            filter.place == Filter.Place.TRASH -> "Nothing in the trash"
+            filter.place == Filter.Place.TRASH -> "Nothing in the trash. What you delete rests here for 7 days"
             filter.place == Filter.Place.ARCHIVE -> "Nothing archived. Slide a card sideways to archive it"
             filter.place == Filter.Place.REMINDERS -> "No reminders. Open a note and tap the bell"
             filter.place == Filter.Place.LABEL -> "Nothing labelled ${filter.label} yet"
@@ -815,7 +835,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         mergeInto?.merging = false
         mergeInto = t
         val c = drag ?: return
-        if (t != null) { t.merging = true; Buzz.buzz(t, Buzz.Kind.TICK) }
+        if (t != null) { t.merging = true; Buzz.buzz(t, Buzz.Kind.RISE) }
         // Over a card it would go into, the carried one shrinks a little and lets the light through.
         Motion.squeeze(c, if (t != null) 0.9f else 1.035f)
         c.alpha = if (t != null) 0.82f else 1f

@@ -23,6 +23,35 @@ class UndoPill(ctx: Context) : TextView(ctx) {
     private val d = resources.displayMetrics.density
     private var onUndo: (() -> Unit)? = null
     private val hideLater = Runnable { dismiss() }
+    // A thin line along the bottom drains away as the time to undo runs out.
+    private var drainFrom = 0L
+    private var drainMs = 0L
+    private var drainHeld = false
+    private val drainPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { strokeCap = android.graphics.Paint.Cap.ROUND }
+
+    /** Goes in [ms], the line draining until then. */
+    private fun hideIn(ms: Long) {
+        removeCallbacks(hideLater)
+        postDelayed(hideLater, ms)
+        drainFrom = android.os.SystemClock.uptimeMillis()
+        drainMs = ms
+        drainHeld = false
+        invalidate()
+    }
+
+    override fun onDraw(c: android.graphics.Canvas) {
+        super.onDraw(c)
+        if (onUndo == null || drainMs <= 0L) return
+        val k = if (drainHeld) 1f else (1f - (android.os.SystemClock.uptimeMillis() - drainFrom).toFloat() / drainMs).coerceIn(0f, 1f)
+        if (k <= 0f) return
+        val inset = 22 * d
+        val y = height - 3.5f * d
+        val w = (width - 2 * inset) * k
+        drainPaint.strokeWidth = 2f * d
+        drainPaint.color = Retro.withAlpha(Retro.MUSTARD, 0.55f)
+        c.drawLine(width / 2f - w / 2f, y, width / 2f + w / 2f, y, drainPaint)
+        if (!drainHeld) postInvalidateOnAnimation()
+    }
 
     /** The keyboard or gesture bar at the bottom: sit above it. */
     var bottomInset = 0
@@ -78,7 +107,7 @@ class UndoPill(ctx: Context) : TextView(ctx) {
         // Up into place on a spring; a quick flash when it's already showing, so a second copy still feels like it happened.
         Motion.squeeze(this, 1f, from = 0.94f)
         slide(1f)
-        postDelayed(hideLater, forMs)
+        hideIn(forMs)
     }
 
     private fun reposition() {
@@ -121,6 +150,8 @@ class UndoPill(ctx: Context) : TextView(ctx) {
                 vt?.recycle(); vt = VelocityTracker.obtain()
                 // While your finger is on it, it stays.
                 removeCallbacks(hideLater)
+                drainHeld = true
+                invalidate()
                 slider?.cancel()
             }
             MotionEvent.ACTION_MOVE -> {
@@ -143,7 +174,7 @@ class UndoPill(ctx: Context) : TextView(ctx) {
                 vt?.recycle(); vt = null
                 if (!dragging) {
                     if (e.actionMasked == MotionEvent.ACTION_UP) performClick()
-                    postDelayed(hideLater, 2500L)
+                    hideIn(2500L)
                     return true
                 }
                 dragging = false
@@ -183,7 +214,7 @@ class UndoPill(ctx: Context) : TextView(ctx) {
             translationY = y0 * (1f - k)
             alpha = (a0 + (1f - a0) * k).coerceIn(0f, 1f)
         })
-        postDelayed(hideLater, 2500L)
+        hideIn(2500L)
     }
 
     fun dismiss() {

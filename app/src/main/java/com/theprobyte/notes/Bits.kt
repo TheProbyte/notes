@@ -348,3 +348,44 @@ class NoteGlow(private val d: Float) : android.graphics.drawable.Drawable() {
 
 /** A path for a rounded rectangle, made once and reused. */
 fun Path.round(r: RectF, rad: Float) { reset(); addRoundRect(r, rad, rad, Path.Direction.CW) }
+
+/** An empty place's mark: its glyph in a soft round well, breathing in once when it appears. */
+class EmptyMark(ctx: Context) : View(ctx) {
+    private val d = resources.displayMetrics.density
+    private val well = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val line = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val grow = Motion.bloom(1f)
+    private var run: Motion.Runner? = null
+    var glyph = Glyphs.G.NOTE
+        set(v) { if (field != v) { field = v; invalidate() } }
+
+    /** Swells into place (on the bloom spring). */
+    fun breathe() {
+        run?.cancel()
+        if (!Motion.on) { grow.snap(1f); invalidate(); return }
+        grow.snap(0.82f)
+        grow.to(1f)
+        run = Motion.run(this, grow, { invalidate() })
+    }
+
+    override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(MeasureSpec.getSize(w), (96 * d).toInt())
+
+    override fun onDraw(c: Canvas) {
+        val k = grow.value
+        val cx = width / 2f
+        val cy = height / 2f
+        c.save()
+        c.scale(k, k, cx, cy)
+        well.style = Paint.Style.FILL
+        well.color = Retro.withAlpha(Retro.INK, 0.045f)
+        c.drawCircle(cx, cy, 38 * d, well)
+        well.style = Paint.Style.STROKE
+        well.strokeWidth = 1f * d
+        well.color = Retro.withAlpha(Retro.INK, 0.08f)
+        c.drawCircle(cx, cy, 38 * d, well)
+        line.color = Retro.withAlpha(Retro.DIM, 0.9f)
+        line.strokeWidth = 1.8f * d
+        Glyphs.draw(c, glyph, cx, cy, 34 * d, line)
+        c.restore()
+    }
+}
