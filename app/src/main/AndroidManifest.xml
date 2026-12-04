@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Internet is used for one thing only: looking for and downloading Notes' own updates from its GitHub
-  releases. Notes never sends your notes anywhere.
+  Internet is used for two things only: looking for and downloading Notes' own updates from its GitHub
+  releases, and playing a YouTube video in a note once you press play (only the video's id goes to
+  YouTube). Notes never sends your notes anywhere.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
