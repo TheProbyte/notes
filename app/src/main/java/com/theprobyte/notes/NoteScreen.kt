@@ -1014,13 +1014,15 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         // Laid out on their own first, then put on the page under the line you're on, with room made for them.
         val set = Block.canvas(0f)
         for (a in list) Arrange.place(set, a, note)
+        val w = editor.width.coerceAtLeast(1)
+        // How tall they are together, measured before they're put out of sight.
+        val tall = Arrange.bottom(set, note) * w
+        val at = set.pics.map { it.y }
         // Out of sight till then (and not put anywhere else meanwhile).
         set.offset(BlockEditor.HIDDEN)
         note.page.pics.addAll(set.pics)
-        val w = editor.width.coerceAtLeast(1)
-        val tall = (Arrange.bottom(set, note) - BlockEditor.HIDDEN) * w
         editor.room(tall + 12 * d) { y ->
-            for (p in set.pics) p.y += y / w - BlockEditor.HIDDEN
+            for ((i, p) in set.pics.withIndex()) p.y = at[i] + y / w
             editor.page.canvas.requestLayout()
             editor.page.canvas.invalidate()
             editor.page.requestLayout()

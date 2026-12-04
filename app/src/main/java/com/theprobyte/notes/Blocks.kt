@@ -607,8 +607,10 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
      * it's empty), or after the list it's in, or at the end. What comes after (words, and what's on the page)
      * moves down, and the cursor goes under the room. Once laid out, [then] gets where the room starts.
      */
-    fun room(h: Float, then: (Float) -> Unit) {
+    fun room(want: Float, then: (Float) -> Unit) {
         flush()
+        // Never more than a few screens of lines, whatever was asked.
+        val h = want.coerceIn(0f, 3f * resources.displayMetrics.heightPixels)
         // Nowhere to make room (not laid out yet): under everything.
         val under = Runnable { then(contentEnd().toFloat() + 8 * d) }
         val f = current() ?: last
