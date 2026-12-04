@@ -69,7 +69,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
     private val rows = ArrayList<Row>()
     private var photoH = 0
     private var art: Block? = null
-    // A note with photos shows its first one across the top of the card, edge to edge; how many more there are.
+    // A note with photos shows its first one across the top of the card, edge to edge (never taller than about square); how many more there are.
     private var cover: Attachment? = null
     private var morePhotos = 0
     private val painter = CanvasArt(ctx) { invalidate() }
@@ -225,7 +225,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         val pics = n.blocks.filter { it.kind == Block.CANVAS }.flatMap { b -> b.pics.sortedWith(compareBy({ it.y }, { it.x })) }
         cover = pics.firstNotNullOfOrNull { n.attachment(it.id) }
         morePhotos = (pics.size - 1).coerceAtLeast(0)
-        photoH = cover?.let { a -> (w * Arrange.aspect(a)).coerceIn(w * 0.56f, w * 1.1f).toInt() }
+        photoH = cover?.let { a -> (w * Arrange.aspect(a)).coerceIn(w * 0.62f, w * 0.95f).toInt() }
             ?: art?.let { b -> (w * Arrange.bottom(b, n).coerceIn(0.3f, 1.3f)).toInt() } ?: 0
         title = n.title.takeIf { it.isNotBlank() }?.let { sl(titleText(it), titlePaint, inner, 3, 1.05f) }
         rows.clear()
