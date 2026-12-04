@@ -102,7 +102,7 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
         addView(scroll, LayoutParams(Ui.MATCH, Ui.MATCH))
         content.setPadding((16 * d).toInt(), (12 * d).toInt(), (16 * d).toInt(), (12 * d).toInt())
         dock.setPadding((14 * d).toInt(), (26 * d).toInt(), (14 * d).toInt(), (12 * d).toInt())
-        dock.background = DockFade(26 * d) { bg() }
+        dock.background = DockFade(64 * d) { bg() }
         dock.isClickable = true
         addView(dock, LayoutParams(Ui.MATCH, Ui.WRAP, Gravity.BOTTOM))
         dock.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
@@ -125,11 +125,7 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
     private val contentNode = android.graphics.RenderNode("page")
     private val frostNode = android.graphics.RenderNode("frost")
     private var frostFor = -1
-    /** The dock's shadow on what scrolls toward it: rows dim a little as they slide under. */
-    private val shade = Paint()
-    private var shadeTop = Int.MIN_VALUE
-    private var shadeBg = 0
-    private val fade = 26 * d
+    private val fade = 64 * d
 
     private fun frostEffect(): android.graphics.RenderEffect {
         val r = 22 * d
@@ -141,8 +137,7 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
             sh.setFloatUniform("bend", 16 * d)
             glass = android.graphics.RenderEffect.createChainEffect(android.graphics.RenderEffect.createRuntimeShaderEffect(sh, "content"), glass)
         }
-        val mask = android.graphics.RenderEffect.createShaderEffect(android.graphics.LinearGradient(0f, 0f, 0f, fade,
-            0x00000000, -0x1000000, android.graphics.Shader.TileMode.CLAMP))
+        val mask = android.graphics.RenderEffect.createShaderEffect(Ease.down(0f, fade, -0x1000000))
         return android.graphics.RenderEffect.createBlendModeEffect(glass, mask, android.graphics.BlendMode.DST_IN)
     }
 
@@ -213,8 +208,7 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
             if (plainTop != top || plainBg != bg()) {
                 plainTop = top
                 plainBg = bg()
-                plain.shader = android.graphics.LinearGradient(0f, top.toFloat(), 0f, top + fade,
-                    Retro.withAlpha(bg(), 0f), bg(), android.graphics.Shader.TileMode.CLAMP)
+                plain.shader = Ease.down(top.toFloat(), top + fade, bg())
             }
             plain.alpha = (255 * frostNode.alpha).toInt()
             c.drawRect(0f, top.toFloat(), width.toFloat(), height.toFloat(), plain)
@@ -227,21 +221,7 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
         drawChild(rc, scroll, drawingTime)
         contentNode.endRecording()
         c.drawRenderNode(contentNode)
-        // Only while there's more below to scroll to; it eases in over the last 40dp.
-        val more = (scroll.getChildAt(0)?.height ?: 0) - scroll.height - scroll.scrollY
-        val k = (more / (40 * d)).coerceIn(0f, 1f)
-        if (k > 0.01f) {
-            val st = top - (44 * d).toInt()
-            if (shadeTop != st || shadeBg != Retro.BG) {
-                shadeTop = st
-                shadeBg = Retro.BG
-                shade.shader = android.graphics.LinearGradient(0f, st.toFloat(), 0f, top.toFloat(),
-                    Retro.withAlpha(Retro.BG, 0f), Retro.withAlpha(Retro.BG, 0.34f), android.graphics.Shader.TileMode.CLAMP)
-            }
-            shade.alpha = (255 * k).toInt()
-            c.drawRect(0f, st.toFloat(), width.toFloat(), top.toFloat(), shade)
-        }
-
+        // (No separate shadow above the dock: one eased fade, starting at its top edge, so there's no line.)
         val y = top.coerceAtLeast(0)
         frostNode.setPosition(0, y, width, height)
         val moved = findShapes(top - y)
@@ -421,6 +401,17 @@ open class SpringScroll(ctx: Context) : ScrollView(ctx) {
     }
 }
 
+/** A colour coming in from clear, eased (slow at both ends), so an edge it fades over never shows as a line. */
+object Ease {
+    private val at = floatArrayOf(0f, 0.15f, 0.3f, 0.45f, 0.6f, 0.75f, 0.9f, 1f)
+
+    /** Clear at [from], [color] at [to] and below, going down the screen. */
+    fun down(from: Float, to: Float, color: Int): android.graphics.LinearGradient {
+        val colors = IntArray(at.size) { i -> val t = at[i]; Retro.withAlpha(color, t * t * (3 - 2 * t)) }
+        return android.graphics.LinearGradient(0f, from, 0f, to, colors, at, android.graphics.Shader.TileMode.CLAMP)
+    }
+}
+
 /**
  * The dock's background: the screen's own backdrop (near-black with its film grain, see [Backdrop]),
  * clear at the dock's very top and solid [fade] pixels down, so the list melts into it with no edge.
@@ -438,14 +429,11 @@ private class DockFade(private val fade: Float, private val ground: () -> Int = 
             shaderFor = b.top
             bgFor = bg
             frostFor = Page.frosted
-            val clear = Retro.withAlpha(bg, 0f)
             // Frosted, it's tinted glass the blurred list shows through; otherwise solid.
             val solid = if (Page.frosted) Retro.withAlpha(bg, 0.62f) else bg
-            p.shader = android.graphics.LinearGradient(0f, b.top.toFloat(), 0f, b.top + fade,
-                clear, solid, android.graphics.Shader.TileMode.CLAMP)
+            p.shader = Ease.down(b.top.toFloat(), b.top + fade, solid)
             // The grain comes in with the colour, so the solid part looks exactly like the screen.
-            val mask = android.graphics.LinearGradient(0f, b.top.toFloat(), 0f, b.top + fade,
-                0x00FFFFFF, -0x1, android.graphics.Shader.TileMode.CLAMP)
+            val mask = Ease.down(b.top.toFloat(), b.top + fade, -0x1)
             grain.shader = android.graphics.ComposeShader(Glass.noise(), mask, android.graphics.PorterDuff.Mode.DST_IN)
         }
         c.drawRect(b, p)
