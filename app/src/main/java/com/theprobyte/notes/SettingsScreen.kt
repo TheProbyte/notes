@@ -23,7 +23,7 @@ enum class SettingsPage(val title: String) {
     FEEL("Lists and feel"),
     LABELS("Labels"),
     BACKUP("Backups"),
-    IMPORT("From Google Keep"),
+    IMPORT("Import"),
     APP("Default notes app"),
     UPDATES("Updates"),
     HELP("Help"),
@@ -49,6 +49,7 @@ object SettingsIndex {
         Entry(SettingsPage.BACKUP, "save", "Save a backup", "backup save export zip file"),
         Entry(SettingsPage.BACKUP, "restore", "Restore from a backup", "restore import backup zip"),
         Entry(SettingsPage.IMPORT, "keep", "Import from Google Keep", "keep google takeout import zip bring over"),
+        Entry(SettingsPage.IMPORT, "markdown", "Markdown or text files", "import markdown md text txt files folder obsidian bring in"),
         Entry(SettingsPage.APP, "role", "Default notes app", "default notes app role lock screen stylus new note"),
         Entry(SettingsPage.UPDATES, "update", "Updates", "update check new version release download install latest"),
         Entry(SettingsPage.HELP, "crash", "Crash log", "crash log error bug claude"),
@@ -270,7 +271,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             SettingsUi.tile(context, Glyphs.G.CHECKLIST, Retro.AVOCADO, "Lists and feel", (if (prefs.tickedToBottom) "Ticked items go down" else "Ticked items stay") + " · vibration") { open(SettingsPage.FEEL) },
             SettingsUi.tile(context, Glyphs.G.LABEL, Retro.MUSTARD, "Labels", when (Store.labels.size) { 0 -> "None yet"; 1 -> "1 label"; else -> "${Store.labels.size} labels" }) { open(SettingsPage.LABELS) },
             SettingsUi.tile(context, Glyphs.G.RESTORE, Retro.TEAL, "Backups", if (prefs.backupFolder == null) "Off · pick a folder" else "Every day · " + (Backup.folderName(context) ?: "your folder")) { open(SettingsPage.BACKUP) },
-            SettingsUi.tile(context, Glyphs.G.DOWNLOAD, Retro.AVOCADO, "From Google Keep", "Bring your notes over") { open(SettingsPage.IMPORT) },
+            SettingsUi.tile(context, Glyphs.G.DOWNLOAD, Retro.AVOCADO, "Import", "Google Keep, Markdown or text") { open(SettingsPage.IMPORT) },
             SettingsUi.tile(context, Glyphs.G.NOTE, Retro.MUSTARD, "Default notes app", when (role) { Roles.State.HELD -> "Notes is yours"; Roles.State.AVAILABLE -> "Tap to choose Notes"; Roles.State.NONE -> "Not offered here" }) { open(SettingsPage.APP) },
             SettingsUi.tile(context, Glyphs.G.TRASH, Retro.BRICK, "Trash", if (trash == 0) "Empty" else "$trash · kept 7 days") {
                 host.popTo { it is BoardScreen }
@@ -728,6 +729,52 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
     private fun import() {
         group(keep("keep", SettingsUi.link(context, "Import from Google Takeout…", "Pick the Takeout zip with Keep in it") { importKeep() }))
         list.addView(note("At takeout.google.com, untick everything but Keep, choose “Export once”, and download the zip it emails you. Labels, colours, pins, lists, photos and voice notes come over. Importing again skips what's already here."), Ui.lp())
+        group(
+            keep("markdown", SettingsUi.link(context, "Markdown or text files…", "Pick one or several; each becomes a note") { importMarkdown() }),
+            SettingsUi.link(context, "A folder of them…", "Every .md and .txt in it, with the photos they show") { importMarkdownFolder() },
+        )
+        list.addView(note("Headings, lists with ticks, quotes, dividers, bold and italic come over as they were. Photos come from a folder only, where they sit beside the files. Notes saved as Markdown from Settings › Backups come back whole."), Ui.lp())
+    }
+
+    private fun importMarkdown() {
+        host.openFiles(arrayOf("text/markdown", "text/x-markdown", "text/plain", "text/*", "application/octet-stream")) { uris ->
+            if (uris.isEmpty()) return@openFiles
+            host.note("Reading…")
+            Thread {
+                val r = try { MarkdownFiles.read(context, uris) } catch (e: Exception) { null }
+                main.post { broughtIn(r) }
+            }.start()
+        }
+    }
+
+    private fun importMarkdownFolder() {
+        host.openFolder { tree ->
+            if (tree == null || tree == Uri.EMPTY) return@openFolder
+            host.note("Reading the folder…")
+            Thread {
+                val r = try { MarkdownFiles.readFolder(context, tree) } catch (e: Exception) { null }
+                main.post { broughtIn(r) }
+            }.start()
+        }
+    }
+
+    /** Notes read from Markdown or text go on the board; the pill can take them all back. */
+    private fun broughtIn(r: MarkdownFiles.Result?) {
+        if (r == null) { host.note("Couldn't read that"); return }
+        if (r.notes.isEmpty()) {
+            host.note(when {
+                r.skipped > 0 -> if (r.skipped == 1) "That one is here already" else "All ${r.skipped} are here already"
+                r.unreadable > 0 -> "Couldn't read those files"
+                else -> "Nothing in them to make a note of"
+            })
+            return
+        }
+        Store.putAll(context, r.notes)
+        val n = r.notes.size
+        host.undo.show("Brought in $n ${if (n == 1) "note" else "notes"}" + if (r.skipped > 0) " (${r.skipped} were here already)" else "", forMs = 7000L) {
+            for (x in r.notes) Store.deleteForever(context, x)
+        }
+        build()
     }
 
     private fun importKeep() {

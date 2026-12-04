@@ -128,6 +128,8 @@ object DebugHooks {
             "backup_stopped" -> { val b = board(a); b.postDelayed({ p.backupNagged = 0L; Backup.nag(a) }, 700) }
             // Settings › Backups: how the last one went (and, below, the backup password).
             "backup_page" -> { board(a); a.push(SettingsScreen(a)); a.push(SettingsPageScreen(a, SettingsPage.BACKUP)) }
+            // Settings › Import: Google Keep, and Markdown or text files.
+            "import_page" -> { board(a); a.push(SettingsScreen(a)); a.push(SettingsPageScreen(a, SettingsPage.IMPORT, "markdown")) }
             "pill" -> { val b = board(a); b.postDelayed({ a.undo.show("Archived") {} }, 700) }
             "quick" -> a.push(NoteScreen.fresh(a, "text"))
             "export_pdf" -> {
