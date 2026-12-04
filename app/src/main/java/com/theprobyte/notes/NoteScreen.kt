@@ -1605,6 +1605,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         }
         page.alpha = ((kk - 0.06f) / 0.5f).coerceIn(0f, 1f)
         ghostA = if (ghostW > 0f) (1f - kk / 0.45f).coerceIn(0f, 1f) else 0f
+        // From the + (no card to become): the glass itself melts into the button near it, never a dark disc over it.
+        alpha = if (ghostW > 0f) 1f else ((kk - 0.04f) / 0.36f).coerceIn(0f, 1f)
         // The glass's light comes in as it lifts off, so the first frame is the card exactly as it was.
         rimA = (q / 0.12f).coerceAtMost(1f) * (1f - q)
         // A pane of glass lifting off the board: a shadow while it travels, gone once it fills the screen.
@@ -1627,6 +1629,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         page.alpha = 1f
         ghostA = 0f; rimA = 0f
         translationZ = 0f
+        alpha = 1f
         ghost.discardDisplayList()
         invalidate()
     }
