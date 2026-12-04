@@ -1103,6 +1103,13 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
     }
 
     /** Where [t] shows on screen (window coordinates), for a photo to open out of. */
+    /** Whether a finger at [rawX], [rawY] would land on something on this canvas (a tap there picks it). */
+    fun thingUnder(rawX: Float, rawY: Float): Boolean {
+        val at = IntArray(2)
+        getLocationInWindow(at)
+        return !drawing && claims(rawX - at[0], rawY - at[1])
+    }
+
     fun rectOnScreen(t: Any): RectF {
         val at = IntArray(2)
         getLocationInWindow(at)

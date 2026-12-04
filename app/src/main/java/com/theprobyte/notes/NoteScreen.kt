@@ -1093,6 +1093,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     // A tap anywhere off a picked photo, drawing or words lets it go (the dock's tools for it don't).
     private var offFrom: CanvasView? = null
     private var frameOff = false
+    private var onlyLetGo = false
     private var offX = 0f
     private var offY = 0f
     private val spot = IntArray(2)
@@ -1105,18 +1106,31 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             offFrom = if (c != null && sel != null && drawingOn == null && !c.rectOnScreen(sel).apply { inset(-44 * d, -64 * d) }.contains(e.rawX, e.rawY) && !over(page.dock, e)) c else null
             // A framed video or voice note: a tap anywhere else lets it go.
             frameOff = editor.framedView?.let { f -> !over(f, e) && !over(page.dock, e) } ?: false
+            // A tap off it only lets it go (no cursor, no keyboard): the next tap types. One on another thing picks that.
+            onlyLetGo = (offFrom != null || frameOff) && !over(head, e) && !editor.page.claims(e.rawX, e.rawY) && !editor.page.canvas.thingUnder(e.rawX, e.rawY)
             offX = e.rawX; offY = e.rawY
+        }
+        val tap = kotlin.math.hypot(e.rawX - offX, e.rawY - offY) < android.view.ViewConfiguration.get(context).scaledTouchSlop
+        if (e.actionMasked == MotionEvent.ACTION_UP && tap && onlyLetGo) {
+            val cancel = MotionEvent.obtain(e).apply { action = MotionEvent.ACTION_CANCEL }
+            super.dispatchTouchEvent(cancel)
+            cancel.recycle()
+            if (offFrom != null && picked === offFrom) editor.unpick()
+            if (frameOff) editor.unframe()
+            offFrom = null
+            frameOff = false
+            onlyLetGo = false
+            return true
         }
         val r = super.dispatchTouchEvent(e)
         if (e.actionMasked == MotionEvent.ACTION_UP) {
-            val tap = kotlin.math.hypot(e.rawX - offX, e.rawY - offY) < android.view.ViewConfiguration.get(context).scaledTouchSlop
             // Only if nothing else was picked by the same tap.
             if (tap && offFrom != null && picked === offFrom) editor.unpick()
             if (tap && frameOff) editor.unframe()
             offFrom = null
             frameOff = false
         }
-        if (e.actionMasked == MotionEvent.ACTION_CANCEL) offFrom = null
+        if (e.actionMasked == MotionEvent.ACTION_CANCEL) { offFrom = null; onlyLetGo = false }
         return r
     }
 
@@ -2203,6 +2217,26 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
                 host.note(if (title) "The cursor went to the title" else "The cursor stayed in the list")
             }, 700)
         }, 500)
+    }
+    /** For screenshots: a photo picked, then a tap on the words beside it: it's let go, and no cursor or keyboard comes. */
+    fun demoTapOff() {
+        val p = note.page.pics.firstOrNull() ?: return
+        host.hideKeyboard()
+        editor.page.canvas.select(p)
+        postDelayed({
+            val r = editor.page.canvas.rectOnScreen(p)
+            val x = width / 2f
+            val y = (r.bottom + 140 * d).coerceAtMost(height - 220 * d)
+            val t = android.os.SystemClock.uptimeMillis()
+            fun send(a: Int, at: Long) = MotionEvent.obtain(t, at, a, x, y, 0).also { dispatchTouchEvent(it); it.recycle() }
+            val before = host.currentFocus
+            send(MotionEvent.ACTION_DOWN, t)
+            send(MotionEvent.ACTION_UP, t + 60)
+            postDelayed({
+                val typing = host.currentFocus is android.widget.EditText && host.currentFocus !== before
+                host.note(if (picked == null && !typing) "Let go, nothing typed" else if (picked != null) "Still picked" else "The cursor came too")
+            }, 600)
+        }, 700)
     }
     /** For screenshots: a tap far under the words, the cursor on a line down there. */
     fun demoTapBelow() = editor.tapBelow(editor.contentEnd() + 240 * d)
