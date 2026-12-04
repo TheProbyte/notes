@@ -618,7 +618,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
             MotionEvent.ACTION_DOWN -> {
                 downX = e.x; downY = e.y; sliding = false; held = false; canLift = false; dragging = false
                 downRawX = e.rawX; downRawY = e.rawY
-                vt?.recycle(); vt = android.view.VelocityTracker.obtain(); vt?.addMovement(e)
+                vt?.recycle(); vt = android.view.VelocityTracker.obtain(); track(e)
                 Motion.squeeze(this, 0.965f)
                 Press.light(this, e.x, e.y, true)
                 postDelayed(holdLater, ViewConfiguration.getLongPressTimeout().toLong())
@@ -630,9 +630,11 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
                     events.lift(this, e.rawX, e.rawY)
                     return true
                 }
-                vt?.addMovement(e)
-                val dx = e.x - downX
-                val dy = e.y - downY
+                track(e)
+                // From where the finger went down on the screen: the card's own coordinates move with it as it slides
+                // (measured from those, every other move pulled it back, and it showed in two places at once).
+                val dx = e.rawX - downRawX
+                val dy = e.rawY - downRawY
                 if (!sliding && !held && !events.selecting && abs(dx) > slop * 1.5f && abs(dx) > abs(dy) * 1.6f) {
                     sliding = true
                     removeCallbacks(holdLater)
@@ -678,6 +680,14 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
     }
 
     private var pastArchive = false
+
+    /** How fast the finger goes, on the screen (not in the card, which moves under it). */
+    private fun track(e: MotionEvent) {
+        val m = MotionEvent.obtain(e)
+        m.setLocation(e.rawX, e.rawY)
+        vt?.addMovement(m)
+        m.recycle()
+    }
 
     private fun settle() {
         pastArchive = false
