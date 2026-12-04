@@ -65,7 +65,7 @@ object YouTube {
     }
 
     /** Whether a note has a video (or words that link to one, not yet made into one). */
-    fun any(n: Note): Boolean = n.sealed == null && n.blocks.any { it.kind == Block.VIDEO || (it.kind == Block.TEXT && find(it.text).isNotEmpty()) }
+    fun any(n: Note): Boolean = n.sealed == null && (n.page.floats.any { it.kind == Block.VIDEO } || n.blocks.any { it.kind == Block.VIDEO || (it.kind == Block.TEXT && find(it.text).isNotEmpty()) })
 
     /** Where [text] is cut for its videos: the words between links, and each link ([Link]) on its own. */
     sealed class Piece {

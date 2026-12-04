@@ -1510,6 +1510,8 @@ object Merge {
         if (nothing) into.blocks.clear() else into.blocks.add(Block.rule())
         heading?.let { into.blocks.add(it) }
         for (b in add.blocks) if (!(b.kind == Block.TEXT && b.text.isBlank())) into.blocks.add(Block.fromJson(b.toJson().put("id", newId())))
+        // Its page comes along under its words (onto the page where they are, once the note is opened).
+        into.blocks.addAll(add.pageBlocks())
         if (into.blocks.isEmpty() || into.blocks.last().kind == Block.RULE) into.blocks.add(Block.text())
         for (a in add.attachments) if (into.attachment(a.id) == null) into.attachments.add(a)
         for (l in add.labels) if (into.labels.none { it.equals(l, true) }) into.labels.add(l)

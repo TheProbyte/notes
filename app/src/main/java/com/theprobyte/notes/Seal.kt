@@ -51,7 +51,7 @@ object Seal {
     private val random = SecureRandom()
 
     /** What's sealed of a note: the rest stays in the open. */
-    private val CONTENT = listOf("blocks", "files", "body", "list", "items", "spans")
+    private val CONTENT = listOf("blocks", "page", "files", "body", "list", "items", "spans")
 
     // ---- Blobs ----
 

@@ -22,7 +22,7 @@ object Titles {
     private val link = Regex("""(?i)\b(?:https?://)?(?:www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)+)(?:/\S*)?""")
 
     fun guess(n: Note): String {
-        for (b in n.blocks) when (b.kind) {
+        for (b in n.blocks + n.page.floats) when (b.kind) {
             Block.TEXT -> fromWords(b.text)?.let { return it }
             Block.LIST -> fromItems(b.items.filter { !it.checked }.map { it.text }.ifEmpty { b.items.map { it.text } })?.let { return it }
             Block.VIDEO -> return "Video"

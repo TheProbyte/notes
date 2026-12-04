@@ -35,7 +35,11 @@ import kotlin.math.hypot
  * canvas grows as you draw near its bottom, and the bar at the bottom pulls it taller or shorter.
  */
 @SuppressLint("ViewConstructor")
-class CanvasView(ctx: Context, private val note: Note, val block: Block, private val readOnly: Boolean, private val events: Events) : View(ctx) {
+class CanvasView(ctx: Context, private val note: Note, val block: Block, private val readOnly: Boolean, private val events: Events,
+                 /** The note's page (see [PageLayer]): over the words, as tall as what's on it; a touch where nothing is goes through. */
+                 private val onPage: Boolean = false,
+                 /** On the page, while drawing: how tall it is at least (pixels). */
+                 private val floor: () -> Int = { 0 }) : View(ctx) {
     interface Events {
         /** Something moved, was sized or drawn: keep it (and a step for undo). */
         fun changed()
@@ -70,11 +74,17 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
         set(v) {
             if (field == v) return
             field = v
-            if (v) { select(null); block.tall = maxOf(block.tall, Arrange.bottom(block, note) + 0.08f, 0.62f) }
+            if (v) { select(null); block.tall = if (onPage) Arrange.bottom(block, note) + 0.3f else maxOf(block.tall, Arrange.bottom(block, note) + 0.08f, 0.62f) }
             else { block.tall = Arrange.bottom(block, note); target = null; block.drawings.removeAll { it.strokes.isEmpty() } }
             requestLayout(); invalidate()
+            // The drawing area's glass fades in (and out).
+            washRun?.cancel()
+            washK.to(if (v) 1f else 0f)
+            washRun = Motion.run(this, washK, { invalidate() })
             if (!v) systemGestureExclusionRects = emptyList()
         }
+    private val washK = Motion.text(0f)
+    private var washRun: Motion.Runner? = null
     var pen: Ink.Pen = Ink.PENS[1]
     var color: Int = Retro.INK
     var tool = Tool.PEN
@@ -158,12 +168,14 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
     /** How tall it shows, as a part of its width: what's on it (drawing: room to draw). */
     private fun shownTall(): Float {
         val b = Arrange.bottom(block, note)
+        if (onPage) return if (drawing) maxOf(block.tall, b + 0.02f, floor() / w) else if (b > 0f) b + 0.01f else 0f
         return if (drawing) maxOf(block.tall, b + 0.02f, 0.3f) else maxOf(b + 0.01f, if (block.isBlank) 0.18f else 0.05f)
     }
 
     override fun onMeasure(wSpec: Int, hSpec: Int) {
         val ww = MeasureSpec.getSize(wSpec)
-        setMeasuredDimension(ww, (ww * shownTall()).toInt())
+        val t = if (onPage && drawing) maxOf(block.tall, Arrange.bottom(block, note) + 0.02f, floor() / ww.coerceAtLeast(1).toFloat()) else shownTall()
+        setMeasuredDimension(ww, (ww * t).toInt())
     }
 
     // While drawing, a stroke starting near the screen's edge draws instead of going back.
@@ -224,7 +236,7 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
         }
     }
 
-    private fun minWidth(t: Any) = if (t is Pic) 0.12f else 0.04f
+    private fun minWidth(t: Any) = if (t is Pic) 0.05f else 0.03f
 
     /** How far [t] is turned, in degrees clockwise. */
     private fun turnOf(t: Any): Float = when (t) { is Pic -> t.r; is Drawing -> t.r; is Caption -> t.r; else -> 0f }
@@ -265,10 +277,10 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
     // ---- Drawing it ----
 
     override fun onDraw(c: Canvas) {
-        if (only == null && (drawing || block.isBlank)) {
+        if (only == null && (drawing || (block.isBlank && !onPage))) {
             // The area you draw in: a well of glass, a little sunk in.
             r.set(0f, 0f, w, height.toFloat())
-            wash.color = Retro.withAlpha(Retro.INK, if (drawing) 0.045f else 0.03f)
+            wash.color = Retro.withAlpha(Retro.INK, if (drawing) 0.045f * (if (onPage) washK.value.coerceIn(0f, 1f) else 1f) else 0.03f)
             c.drawRoundRect(r, 18 * d, 18 * d, wash)
             if (drawing) {
                 // The bar to pull it taller.
@@ -279,11 +291,14 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
         }
         val s = selected
         val o = only
-        for (p in block.pics) if (p !== hidden && (o == null || p === o)) drawPic(c, p)
-        for (k in block.drawings) if (k !== hidden && (o == null || k === o)) { if (k === s) lifted(c, k) else Ink.draw(c, k, w) }
-        when {
-            o is Caption -> Ink.drawCaptions(c, Block.canvas().also { it.captions.add(o) }, w)
-            o == null -> Ink.drawCaptions(c, block, w, hidden as? Caption)
+        val off = gl.value
+        if (o != null || off == 0f) things(c, null) else {
+            // Moving with the words under a change: what's below it glides the last of the way.
+            things(c, false)
+            c.save()
+            c.translate(0f, off)
+            things(c, true)
+            c.restore()
         }
         if (o != null) return
         if (n >= 2 && tool == Tool.PEN) Ink.drawLive(c, pts, if (pen.kind == Stroke.PEN && shaped == Shapes.NONE) ws else null, n, color, pen.width * w, pen.kind, live)
@@ -301,6 +316,43 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
         }
         if (s != null && !drawing) drawFrame(c, s)
         drawGuides(c)
+    }
+
+    /** The photos, drawings and words; with [below] only those under where the words changed (or only those above). */
+    private fun things(c: Canvas, below: Boolean?) {
+        val s = selected
+        val o = only
+        fun keep(t: Any) = t !== hidden && (o == null || t === o) && (below == null || (unitFrame(t, rg).top >= glideAt) == below)
+        for (p in block.pics) if (keep(p)) drawPic(c, p)
+        for (k in block.drawings) if (keep(k)) { if (k === s) lifted(c, k) else Ink.draw(c, k, w) }
+        if (o == null && below == null) Ink.drawCaptions(c, block, w, hidden as? Caption)
+        else for (k in block.captions) if (keep(k)) { one.captions.clear(); one.captions.add(k); Ink.drawCaptions(c, one, w) }
+    }
+
+    // ---- Moving with the words ----
+
+    private val one = Block.canvas()
+    private val rg = RectF()
+    private val gl = Motion.settle(0f)
+    private var glRun: Motion.Runner? = null
+    private var glideAt = Float.MAX_VALUE
+
+    /**
+     * Lines were added at [from] (a part of the width): what starts there or lower moves [by]; what's at
+     * [glideFrom] or lower glides there, as the parts of the note under a change do.
+     */
+    fun shift(from: Float, by: Float, glideFrom: Float) {
+        if (by == 0f) return
+        block.shiftBelow(from, by)
+        if (glideFrom < 1e6f) {
+            glideAt = maxOf(from, glideFrom) + by
+            glRun?.cancel()
+            gl.snap(gl.value - by * w)
+            gl.to(0f)
+            glRun = Motion.run(this, gl, { invalidate() })
+        }
+        requestLayout()
+        invalidate()
     }
 
     /** A picked drawing floats a little: a soft dark copy under its strokes. */
@@ -377,19 +429,19 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
         val ky = r.top - knobOut
         c.drawLine(kx, r.top, kx, ky + 6 * d * k, frame)
         knob.color = Retro.withAlpha(Retro.BG, 0.9f)
-        c.drawCircle(kx, ky, 9 * d * k, knob)
+        c.drawCircle(kx, ky, 11 * d * k, knob)
         knob.color = Retro.MUSTARD
-        c.drawCircle(kx, ky, 6 * d * k, knob)
+        c.drawCircle(kx, ky, 7.5f * d * k, knob)
         knob.color = Retro.withAlpha(Retro.BG, 0.9f)
-        c.drawCircle(kx, ky, 2.2f * d * k, knob)
+        c.drawCircle(kx, ky, 2.6f * d * k, knob)
         // The four corners you drag.
         for (i in 0..3) {
             val x = if (i % 2 == 0) r.left else r.right
             val y = if (i < 2) r.top else r.bottom
             knob.color = Retro.withAlpha(Retro.BG, 0.9f)
-            c.drawCircle(x, y, 9 * d * k, knob)
+            c.drawCircle(x, y, 11 * d * k, knob)
             knob.color = Retro.MUSTARD
-            c.drawCircle(x, y, 6 * d * k, knob)
+            c.drawCircle(x, y, 7.5f * d * k, knob)
         }
         c.restore()
     }
@@ -444,7 +496,7 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
     /** Is the finger (already unturned) on [t]'s turning knob? */
     private fun onKnob(t: Any, x: Float, y: Float): Boolean {
         grabFrame(t, r)
-        return hypot(x - r.centerX(), y - (r.top - knobOut)) < 22 * d
+        return hypot(x - r.centerX(), y - (r.top - knobOut)) < 26 * d
     }
 
     /** The frame [t] is moved by and drawn with, in pixels: a photo's hugs it; a drawing's and words' leave a little room. */
@@ -458,7 +510,8 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
     /** Which corner of [t] is under the finger (0 top left, 1 top right, 2 bottom left, 3 bottom right), or -1. */
     private fun cornerAt(t: Any, x: Float, y: Float): Int {
         grabFrame(t, r)
-        val reach = 26 * d
+        // Generous: a corner is caught from well outside it, and inside as far as leaves room to move a small thing by.
+        val reach = if (r.contains(x, y)) minOf(40 * d, maxOf(16 * d, minOf(r.width(), r.height()) * 0.4f)) else 40 * d
         for (i in 0..3) {
             val cx = if (i % 2 == 0) r.left else r.right
             val cy = if (i < 2) r.top else r.bottom
@@ -534,11 +587,23 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (onPage && readOnly && e.actionMasked == MotionEvent.ACTION_DOWN && !claims(e.x, e.y)) return false
         if (readOnly) {
             if (e.actionMasked == MotionEvent.ACTION_UP && hypot(e.x - downX, e.y - downY) < slop) (thingAt(e.x, e.y) as? Pic)?.let { p -> note.attachment(p.id)?.let { events.open(it) } }
             if (e.actionMasked == MotionEvent.ACTION_DOWN) { downX = e.x; downY = e.y }
             return true
         }
+        if (onPage && e.actionMasked == MotionEvent.ACTION_DOWN && !drawing && !claims(e.x, e.y)) return false
+        // Drawing on the page: a second finger scrolls the note instead (the stroke so far goes).
+        if (onPage && drawing && e.actionMasked == MotionEvent.ACTION_POINTER_DOWN && act != Act.TALL) {
+            removeCallbacks(tidy)
+            n = 0; live.reset(); shaped = Shapes.NONE
+            act = Act.NONE
+            parent?.requestDisallowInterceptTouchEvent(false)
+            invalidate()
+            return true
+        }
+        if (onPage && drawing && act == Act.NONE && e.actionMasked != MotionEvent.ACTION_DOWN) return true
         if (!drawing && selected != null) scaler.onTouchEvent(e)
         when (e.actionMasked) {
             // A finger more or fewer: the twist starts again from here.
@@ -549,6 +614,17 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
             MotionEvent.ACTION_CANCEL -> up(e, cancelled = true)
         }
         return true
+    }
+
+    /** On the page: a finger here is for the canvas (on a thing, or the picked one's frame, corners or knob), not the words under it. */
+    private fun claims(x: Float, y: Float): Boolean {
+        val s = selected
+        if (s != null && !readOnly) {
+            val q = unturn(s, x, y)
+            if (onKnob(s, q[0], q[1]) || cornerAt(s, q[0], q[1]) >= 0 || grabFrame(s, r).contains(q[0], q[1])) return true
+        }
+        val t = thingAt(x, y) ?: return false
+        return !readOnly || t is Pic
     }
 
     private fun down(e: MotionEvent) {
@@ -713,8 +789,10 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
         val (sy, ly) = snap(y, floatArrayOf(0f, h / 2f, h), listOf(tops, ymids, bottoms))
         y = sy
         // Dragged well past the top or the bottom: it's lifted out, to be put anywhere in the note.
-        if (!drawing && (e.y < -36 * d || e.y > height + 36 * d)) { carryOut(t, e); return }
-        put(t, x.coerceIn(0f, (1f - w0).coerceAtLeast(0f)), y.coerceIn(0f, (height / w - h).coerceAtLeast(0f)), w0)
+        if (!drawing && !onPage && (e.y < -36 * d || e.y > height + 36 * d)) { carryOut(t, e); return }
+        // On the page it goes anywhere, the page growing under it.
+        put(t, x.coerceIn(0f, (1f - w0).coerceAtLeast(0f)), if (onPage) y.coerceAtLeast(0f) else y.coerceIn(0f, (height / w - h).coerceAtLeast(0f)), w0)
+        if (onPage) grow()
         lines(lx, ly)
         invalidate()
     }

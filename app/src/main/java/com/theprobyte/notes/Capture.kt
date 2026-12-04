@@ -129,7 +129,7 @@ object PutIn {
             else -> into.blocks.add(Block.fromJson(b.toJson().put("id", newId())))
         }
         for (a in add.attachments) if (into.attachment(a.id) == null) into.attachments.add(a)
-        val photos = add.images.filter { a -> into.blocks.none { b -> b.pics.any { it.id == a.id } } }
+        val photos = add.images.filter { a -> into.canvases.none { b -> b.pics.any { it.id == a.id } } }
         if (photos.isNotEmpty()) {
             val canvas = into.blocks.lastOrNull { it.kind == Block.CANVAS } ?: Block.canvas(0f).also { into.blocks.add(it) }
             for (a in photos) Arrange.place(canvas, a, into)

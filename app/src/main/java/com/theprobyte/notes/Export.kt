@@ -62,7 +62,7 @@ object Export {
         val dir = if (media == null) "" else "$media/"
         val parts = ArrayList<String>()
         if (n.title.isNotBlank()) parts.add("# " + n.title.trim().replace('\n', ' '))
-        for (b in n.blocks) when (b.kind) {
+        for (b in n.blocks + n.pageBlocks()) when (b.kind) {
             Block.TEXT -> {
                 if (b.text.isBlank()) continue
                 val lines = inline(b).trimEnd().split('\n')
@@ -290,7 +290,7 @@ object Export {
             if (n.labels.isNotEmpty()) meta.add(n.labels.joinToString(", "))
             text(meta.joinToString("  ·  "), small, MARGIN, width)
             y += 16f
-            for (b in n.blocks) block(n, b)
+            for (b in n.blocks + n.pageBlocks()) block(n, b)
             for (v in n.voices) {
                 val s = v.ms / 1000
                 y += 4f

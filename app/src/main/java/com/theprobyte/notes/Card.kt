@@ -226,8 +226,8 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         val inner = (w - 2 * pad).toInt()
         val n = note
         if (n.locked) { layLocked(inner); return }
-        art = n.blocks.firstOrNull { it.kind == Block.CANVAS && !it.isBlank }
-        val pics = n.blocks.filter { it.kind == Block.CANVAS }.flatMap { b -> b.pics.sortedWith(compareBy({ it.y }, { it.x })) }
+        art = n.pageBlocks().firstOrNull { it.kind == Block.CANVAS } ?: n.blocks.firstOrNull { it.kind == Block.CANVAS && !it.isBlank }
+        val pics = n.canvases.flatMap { b -> b.pics.sortedWith(compareBy({ it.y }, { it.x })) }
         cover = pics.firstNotNullOfOrNull { n.attachment(it.id) }
         morePhotos = (pics.size - 1).coerceAtLeast(0)
         if (!photos) { art = null; cover = null; morePhotos = 0 }

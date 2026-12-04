@@ -136,7 +136,7 @@ object Search {
         val out = ArrayList<Field>()
         out.add(Field(TITLE, null, null, n.title))
         if (n.locked) return out
-        for (b in n.blocks) when (b.kind) {
+        for (b in n.blocks + n.page + n.page.floats) when (b.kind) {
             Block.TEXT -> if (b.text.isNotBlank()) out.add(Field(WORDS, b.id, null, b.text))
             // A video's link (its address can be searched for).
             Block.VIDEO -> out.add(Field(WORDS, b.id, null, b.text))

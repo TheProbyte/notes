@@ -54,6 +54,8 @@ object History {
         val k = JSONObject().put("t", o.optString("title"))
             .put("b", o.optJSONArray("blocks") ?: JSONArray())
             .put("f", o.optJSONArray("files") ?: JSONArray())
+        // What's on the page too (left out when there's nothing on it, so older versions read the same).
+        o.optJSONObject("page")?.let { k.put("p", it) }
         val md = MessageDigest.getInstance("SHA-256").digest(k.toString().toByteArray())
         return md.joinToString("") { "%02x".format(it) }
     }

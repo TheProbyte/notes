@@ -268,6 +268,10 @@ class Block(val id: String = newId(), val kind: Int) {
     /** A video's or voice note's width, as a part of the page's, and how far in from the left it starts. */
     var w = 1f
     var x = 0f
+    /** On the page: how far down a video or voice note sits (a part of the page's width, from the top of the words). */
+    var y = 0f
+    /** The page's videos and voice notes, floating where they were put (see [Note.page]). */
+    var floats: MutableList<Block> = ArrayList()
 
     /** What a numbered list shows before item [i]: "3." for the third, "b." for the second tucked under one. */
     fun numberOf(i: Int): String {
@@ -287,7 +291,32 @@ class Block(val id: String = newId(), val kind: Int) {
         RULE -> true
         VIDEO -> text.isBlank()
         VOICE -> text.isBlank()
-        else -> pics.isEmpty() && !inked && captions.all { it.text.isBlank() }
+        else -> pics.isEmpty() && !inked && captions.all { it.text.isBlank() } && floats.isEmpty()
+    }
+
+    /** Takes [o]'s things in place of its own (the page's view keeps this block). */
+    fun assign(o: Block) {
+        text = o.text; style = o.style; spans = o.spans; items = o.items; numbered = o.numbered
+        pics = o.pics; drawings = o.drawings; captions = o.captions; floats = o.floats
+        tall = o.tall; w = o.w; x = o.x; y = o.y
+    }
+
+    /** Where each thing on a page starts going down (parts of the width): what's at or below [from] moves [by]. */
+    fun shiftBelow(from: Float, by: Float) {
+        if (by == 0f) return
+        val r = FloatArray(4)
+        for (p in pics) if (p.y >= from) p.y += by
+        for (k in drawings) if (k.strokes.isNotEmpty() && k.bounds(r)[1] >= from) k.y += by
+        for (c in captions) if (c.y >= from) c.y += by
+        for (f in floats) if (f.y >= from) f.y += by
+    }
+
+    /** Everything on a canvas lower by [by] (parts of the width). */
+    fun offset(by: Float) {
+        for (p in pics) p.y += by
+        for (k in drawings) k.y += by
+        for (c in captions) c.y += by
+        for (f in floats) f.y += by
     }
 
     fun toJson(): JSONObject {
@@ -314,6 +343,7 @@ class Block(val id: String = newId(), val kind: Int) {
                 val drawn = drawings.filter { it.strokes.isNotEmpty() }
                 if (drawn.isNotEmpty()) o.put("drawings", JSONArray().apply { for (k in drawn) put(k.toJson()) })
                 if (captions.isNotEmpty()) o.put("captions", JSONArray().apply { for (c in captions) if (c.text.isNotBlank()) put(c.toJson()) })
+                if (floats.isNotEmpty()) o.put("floats", JSONArray().apply { for (f in floats) put(f.toJson()) })
             }
         }
         return o
@@ -324,6 +354,7 @@ class Block(val id: String = newId(), val kind: Int) {
     private fun frame(o: JSONObject) {
         if (w < 0.999f) o.put("w", q(w))
         if (x > 0.001f) o.put("x", q(x))
+        if (y != 0f) o.put("y", q(y))
     }
 
     companion object {
@@ -339,6 +370,9 @@ class Block(val id: String = newId(), val kind: Int) {
         const val H2 = 2
         const val QUOTE = 3
 
+        /** The narrowest a video or voice note can be made, as a part of the page. */
+        const val LEAST = 0.15f
+
         fun text(s: String = "", spans: List<Span> = emptyList()) = Block(kind = TEXT).also { it.text = s; it.spans = spans.map { x -> Span(x.start, x.end, x.kind) }.toMutableList() }
         fun list(items: List<Item> = listOf(Item())) = Block(kind = LIST).also { it.items = items.toMutableList() }
         fun canvas(tall: Float = 0.6f) = Block(kind = CANVAS).also { it.tall = tall }
@@ -346,8 +380,9 @@ class Block(val id: String = newId(), val kind: Int) {
         fun video(link: String) = Block(kind = VIDEO).also { it.text = link }
         fun voice(attachment: String) = Block(kind = VOICE).also { it.text = attachment }
         private fun framed(b: Block, o: JSONObject) = b.also {
-            it.w = o.optDouble("w", 1.0).toFloat().coerceIn(0.3f, 1f)
+            it.w = o.optDouble("w", 1.0).toFloat().coerceIn(LEAST, 1f)
             it.x = o.optDouble("x", 0.0).toFloat().coerceIn(0f, 1f - it.w)
+            it.y = o.optDouble("y", 0.0).toFloat()
         }
         fun styled(style: Int, s: String = "") = Block(kind = TEXT).also { it.style = style; it.text = s }
 
@@ -370,7 +405,7 @@ class Block(val id: String = newId(), val kind: Int) {
                     o.optJSONArray("pics")?.let { a ->
                         for (i in 0 until a.length()) {
                             val j = a.getJSONObject(i)
-                            b.pics.add(Pic(j.getString("id"), j.optDouble("x").toFloat(), j.optDouble("y").toFloat(), j.optDouble("w", 1.0).toFloat().coerceIn(0.05f, 1f),
+                            b.pics.add(Pic(j.getString("id"), j.optDouble("x").toFloat(), j.optDouble("y").toFloat(), j.optDouble("w", 1.0).toFloat().coerceIn(0.03f, 1f),
                                 Turn.norm(j.optDouble("r", 0.0).toFloat())))
                         }
                     }
@@ -378,6 +413,9 @@ class Block(val id: String = newId(), val kind: Int) {
                     // Drawn before drawings could be picked up: all of it is one drawing, where it was.
                     Drawing.strokesOf(o.optJSONArray("ink")).takeIf { it.isNotEmpty() }?.let { b.drawings.add(0, Drawing(strokes = it)) }
                     o.optJSONArray("captions")?.let { a -> for (i in 0 until a.length()) b.captions.add(Caption.fromJson(a.getJSONObject(i))) }
+                    o.optJSONArray("floats")?.let { a ->
+                        for (i in 0 until a.length()) fromJson(a.getJSONObject(i)).takeIf { it.kind == VIDEO || it.kind == VOICE }?.let { b.floats.add(it) }
+                    }
                 }
                 "rule" -> Block(id, RULE)
                 "video" -> framed(Block(id, VIDEO).also { it.text = o.optString("url") }, o)
@@ -461,6 +499,12 @@ class Note(
      */
     var sealed: String? = null
 
+    /**
+     * The page under and over the words: photos, drawings, words and (in [Block.floats]) videos and voice
+     * notes, each where it was put, free of the lines. Down from the top of the words, in parts of the width.
+     */
+    var page: Block = Block.canvas(0f)
+
     /** Goes up each time it's kept, so a card knows to redraw (not saved). */
     var rev = 0
     val inTrash get() = trashed > 0L
@@ -473,12 +517,40 @@ class Note(
     val hasList get() = blocks.any { it.kind == Block.LIST }
     /** Only a checklist (with perhaps a canvas): shown as a list on the board and in the widget. */
     val isList get() = hasList && blocks.none { it.kind == Block.TEXT && it.text.isNotBlank() }
-    val drawn get() = blocks.any { it.inked }
+    val drawn get() = page.inked || blocks.any { it.inked }
+    /** Its canvases: the page, then any still among the blocks (an older note not opened since). */
+    val canvases: List<Block> get() = listOf(page) + blocks.filter { it.kind == Block.CANVAS }
+    /** Its videos: on the page, and any still among the blocks. */
+    val videos: List<Block> get() = page.floats.filter { it.kind == Block.VIDEO } + blocks.filter { it.kind == Block.VIDEO }
 
     /** Nothing written, ticked, drawn or attached: a note opened and left alone is dropped, as in Keep. */
-    val isEmpty get() = sealed == null && title.isBlank() && blocks.all { it.isBlank } && attachments.isEmpty()
+    val isEmpty get() = sealed == null && title.isBlank() && blocks.all { it.isBlank } && page.isBlank && attachments.isEmpty()
 
     fun attachment(id: String) = attachments.firstOrNull { it.id == id }
+
+    /**
+     * The page as blocks of the older kind: a canvas of its photos, drawings and words (lifted to start at
+     * the top), then its videos and voice notes from the top down. Where there are no lines to sit them
+     * by: merging into another note, a card, a PDF, Markdown.
+     */
+    fun pageBlocks(): List<Block> {
+        if (page.isBlank) return emptyList()
+        val out = ArrayList<Block>()
+        val c = Block.fromJson(page.toJson().put("id", newId()))
+        c.floats.clear()
+        if (!c.isBlank) {
+            var top = Float.MAX_VALUE
+            val r = FloatArray(4)
+            for (p in c.pics) top = minOf(top, p.y)
+            for (k in c.drawings) if (k.strokes.isNotEmpty()) top = minOf(top, k.bounds(r)[1])
+            for (k in c.captions) if (k.text.isNotBlank()) top = minOf(top, k.y)
+            if (top < Float.MAX_VALUE) c.offset(-top)
+            c.tall = Arrange.bottom(c, this)
+            out.add(c)
+        }
+        for (f in page.floats.sortedBy { it.y }) out.add(Block.fromJson(f.toJson().put("id", newId())).also { it.y = 0f })
+        return out
+    }
 
     /** The note's words and lists as plain text, without the title. */
     fun plainBody(): String {
@@ -511,8 +583,8 @@ class Note(
      */
     fun tidyPics() {
         val have = images.map { it.id }.toHashSet()
-        for (b in blocks) if (b.kind == Block.CANVAS) b.pics.removeAll { it.id !in have }
-        val placed = blocks.flatMap { it.pics }.map { it.id }.toHashSet()
+        for (b in canvases) b.pics.removeAll { it.id !in have }
+        val placed = canvases.flatMap { it.pics }.map { it.id }.toHashSet()
         val loose = images.filter { it.id !in placed }
         if (loose.isEmpty()) return
         val c = blocks.firstOrNull { it.kind == Block.CANVAS } ?: Block.canvas().also { blocks.add(0, it) }
@@ -526,7 +598,8 @@ class Note(
     fun tidyVoices() {
         val have = voices.map { it.id }.toHashSet()
         blocks.removeAll { it.kind == Block.VOICE && it.text !in have }
-        val placed = blocks.filter { it.kind == Block.VOICE }.map { it.text }.toHashSet()
+        page.floats.removeAll { it.kind == Block.VOICE && it.text !in have }
+        val placed = (blocks + page.floats).filter { it.kind == Block.VOICE }.map { it.text }.toHashSet()
         for (a in voices) if (a.id !in placed) {
             val end = blocks.lastOrNull()
             val at = if (end != null && end.kind == Block.TEXT && end.text.isBlank()) blocks.size - 1 else blocks.size
@@ -545,6 +618,7 @@ class Note(
         o.put("id", id)
         o.put("title", title)
         o.put("blocks", JSONArray().apply { for (b in blocks) put(b.toJson()) })
+        if (!page.isBlank) o.put("page", page.toJson())
         if (color != 0) o.put("color", color)
         if (labels.isNotEmpty()) o.put("labels", JSONArray(labels))
         if (pinned) o.put("pinned", true)
@@ -632,6 +706,10 @@ class Note(
                     n.blocks.add(Block.text(body, Block.readSpans(o.optJSONArray("spans"), body.length)))
                 }
             }
+            o.optJSONObject("page")?.let { p -> Block.fromJson(p).takeIf { it.kind == Block.CANVAS }?.let { n.page = it } }
+            // Kept while room was still being made for it (Notes closed just then): at the top, not out of sight.
+            for (p in n.page.pics) if (p.y < -1f) p.y = 0f
+            for (f in n.page.floats) if (f.y < -1f) f.y = 0f
             n.tidyPics()
             return n
         }

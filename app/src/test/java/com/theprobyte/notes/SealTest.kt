@@ -61,6 +61,23 @@ class SealTest {
         assertFalse(outside.isEmpty)
     }
 
+    @Test fun whatsOnTheLockedPageIsSealedToo() {
+        val n = locked()
+        n.page.captions.add(Caption(x = 0.1f, y = 0.2f, text = "safe is behind the clock"))
+        n.page.floats.add(Block.video("https://youtu.be/dQw4w9WgXcQ"))
+        val k = key()
+        val o = n.toJson()
+        assertTrue(o.has("page"))
+        val shut = Seal.close(o, k, Seal.DEVICE)
+        val open = shut.toString()
+        assertFalse(open.contains("behind the clock"))
+        assertFalse(open.contains("dQw4w9WgXcQ"))
+        assertFalse(shut.has("page"))
+        val back = Note.fromJson(Seal.open(shut, k)!!)
+        assertEquals("safe is behind the clock", back.page.captions.single().text)
+        assertEquals(1, back.page.floats.size)
+    }
+
     @Test fun aSealedNoteOpensBackAsItWas() {
         val n = locked()
         val k = key()

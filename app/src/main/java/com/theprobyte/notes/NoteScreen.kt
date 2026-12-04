@@ -175,6 +175,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private val chips = Flow(context, (8 * d).toInt(), (8 * d).toInt())
     private val titleField = EditText(context)
     private val editor = BlockEditor(context, host, note, trash, this)
+    private val body = android.widget.FrameLayout(context)
 
     // Dock rows: formatting (while words are selected), and one of: the usual row, recording, a picked photo's tools, the pens.
     private val formatRow = Ui.hbox(context)
@@ -296,7 +297,11 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         titleField.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_ACTION_NEXT
         titleField.setOnEditorActionListener { _, _, _ -> editor.focusStart(); true }
         col.addView(titleField, Ui.lp(bottom = (12 * d).toInt()))
-        col.addView(editor, Ui.lp())
+        // The words, and the page over them: photos, drawings, videos and voice notes, free of the lines.
+        body.clipChildren = false
+        body.addView(editor, android.widget.FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
+        body.addView(editor.page, android.widget.FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
+        col.addView(body, Ui.lp())
         col.clipChildren = false
         col.clipToPadding = false
 
@@ -308,7 +313,9 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         col.setOnClickListener {
             if (trash) return@setOnClickListener
             editor.unpick()
-            if (tapY >= editor.top && tapY <= editor.bottom) editor.tapAt(tapY - editor.top) else if (tapY > editor.bottom) editor.tapBelow(tapY - editor.bottom) else editor.focusStart()
+            // Anywhere under the words, however far down (past a photo too): lines down to there.
+            val y = tapY - body.top
+            if (y < 0) editor.focusStart() else if (y >= editor.contentEnd()) editor.tapBelow(y) else editor.tapAt(y)
         }
 
         buildDock()
@@ -394,6 +401,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         val o = org.json.JSONObject()
         o.put("title", old.title)
         o.put("blocks", org.json.JSONArray().apply { for (b in old.blocks) put(b.toJson()) })
+        o.put("page", old.page.toJson())
         o.put("files", org.json.JSONArray().apply { for (a in old.attachments) put(a.id) })
         base?.let { undos.add(it) }
         redos.clear()
@@ -424,6 +432,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         val o = org.json.JSONObject()
         o.put("title", titleField.text.toString())
         o.put("blocks", org.json.JSONArray().apply { for (b in note.blocks) put(b.toJson()) })
+        o.put("page", note.page.toJson())
         o.put("files", org.json.JSONArray().apply { for (a in note.attachments) put(a.id) })
         return Snap(o.toString(), editor.current(), titleField.hasFocus(), titleField.selectionStart)
     }
@@ -471,6 +480,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         titleField.setText(o.optString("title"))
         val blocks = o.getJSONArray("blocks")
         note.blocks = (0 until blocks.length()).map { Block.fromJson(blocks.getJSONObject(it)) }.toMutableList()
+        // The page keeps being the same one (its view holds it): what's on it is put back.
+        note.page.assign(o.optJSONObject("page")?.let { Block.fromJson(it) } ?: Block.canvas(0f))
         val files = o.getJSONArray("files")
         val ids = (0 until files.length()).map { files.getString(it) }
         val known = HashMap<String, Attachment>()
@@ -480,7 +491,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         for (a in note.attachments) if (a.id !in ids) gone.add(a)
         note.attachments = ids.mapNotNull { known[it] }.toMutableList()
         note.tidyPics()
-        val drawing = drawingOn?.block?.id
+        val drawing = drawingOn != null
         editor.reset(if (s.inTitle) null else s.focus)
         if (s.inTitle) { titleField.requestFocus(); titleField.setSelection(s.titleAt.coerceIn(0, titleField.text.length)) }
         refreshVoices()
@@ -489,12 +500,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         dirty = true
         saveNow()
         Buzz.buzz(this, Buzz.Kind.SOFT)
-        // Still drawing: on the same canvas, made again.
-        if (drawing != null) {
-            val b = note.blocks.firstOrNull { it.id == drawing }
-            val v = b?.let { editor.viewOf(it) } as? CanvasView
-            if (v != null) { drawingOn = v; v.drawing = true; pensTo(v) } else endDraw()
-        }
+        // Still drawing: the page's strokes are back as they were.
+        if (drawing) editor.page.canvas.let { c -> c.target = null; c.requestLayout(); c.invalidate() }
         syncUndo()
     }
 
@@ -1004,13 +1011,35 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         if (list.isEmpty()) { host.note("Couldn't read that photo"); return }
         commit()
         note.attachments.addAll(list)
-        val c = editor.canvasHere(reuse = true)
-        for (a in list) Arrange.place(c, a, note)
-        editor.viewOf(c)?.let { v -> v.requestLayout(); v.invalidate(); post { reveal(v) } }
-        dirty = true
-        saveNow()
-        commit()
+        // Laid out on their own first, then put on the page under the line you're on, with room made for them.
+        val set = Block.canvas(0f)
+        for (a in list) Arrange.place(set, a, note)
+        // Out of sight till then (and not put anywhere else meanwhile).
+        set.offset(BlockEditor.HIDDEN)
+        note.page.pics.addAll(set.pics)
+        val w = editor.width.coerceAtLeast(1)
+        val tall = (Arrange.bottom(set, note) - BlockEditor.HIDDEN) * w
+        editor.room(tall + 12 * d) { y ->
+            for (p in set.pics) p.y += y / w - BlockEditor.HIDDEN
+            editor.page.canvas.requestLayout()
+            editor.page.canvas.invalidate()
+            editor.page.requestLayout()
+            dirty = true
+            saveNow()
+            commit()
+            post { revealY(y, tall) }
+        }
         Buzz.buzz(this, Buzz.Kind.CONFIRM)
+    }
+
+    /** Scrolls so the page from [y] (pixels down the words), [tall] high, is in view. */
+    private fun revealY(y: Float, tall: Float) {
+        val r = android.graphics.Rect(0, y.toInt(), 1, (y + tall).toInt())
+        page.scroll.offsetDescendantRectToMyCoords(editor, r)
+        val sv = page.scroll
+        val top = r.top - (80 * d).toInt()
+        val bottom = r.bottom - sv.height + sv.paddingBottom + (40 * d).toInt()
+        if (r.top < sv.scrollY + 60 * d || r.bottom > sv.scrollY + sv.height - sv.paddingBottom) sv.smoothScrollTo(0, maxOf(0, minOf(top, maxOf(bottom, 0))))
     }
 
     /** Scrolls so [v] is in view. */
@@ -1038,7 +1067,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         fun add(v: View) = photoRow.addView(v, gap())
         when (thing) {
             is Pic -> {
-                add(RoundButton(context, Glyphs.G.CROP) { (picked?.selected as? Pic)?.let { p -> note.attachment(p.id)?.let { openPhoto(it) } } }.apply { size = 48 })
+                add(RoundButton(context, Glyphs.G.CROP) { (picked?.selected as? Pic)?.let { p -> note.attachment(p.id)?.let { openPhoto(it, crop = true) } } }.apply { size = 48 })
                 add(RoundButton(context, Glyphs.G.WIDTH) { picked?.fitWidth() }.apply { size = 48 })
                 if (picked?.overlapsAnother() == true) add(frontButton())
             }
@@ -1069,7 +1098,9 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     override fun dispatchTouchEvent(e: MotionEvent): Boolean {
         if (e.actionMasked == MotionEvent.ACTION_DOWN) {
             val c = picked
-            offFrom = if (c != null && drawingOn == null && !over(c, e) && !over(page.dock, e)) c else null
+            // Off the picked thing itself (and its corners and knob), not just off the page it's on.
+            val sel = c?.selected
+            offFrom = if (c != null && sel != null && drawingOn == null && !c.rectOnScreen(sel).apply { inset(-44 * d, -64 * d) }.contains(e.rawX, e.rawY) && !over(page.dock, e)) c else null
             // A framed video or voice note: a tap anywhere else lets it go.
             frameOff = editor.framedView?.let { f -> !over(f, e) && !over(page.dock, e) } ?: false
             offX = e.rawX; offY = e.rawY
@@ -1148,17 +1179,18 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         }
     }
 
-    private fun openPhoto(a: Attachment) {
+    private fun openPhoto(a: Attachment, crop: Boolean = false) {
         host.hideKeyboard()
         saveNow()
         photoOpen = true
-        host.push(ImageScreen(host, note, a, readOnly = trash, spot = { x -> photoSpot(x) }))
+        // A GIF isn't cropped: it opens as it is.
+        host.push(ImageScreen(host, note, a, readOnly = trash, spot = { x -> photoSpot(x) }, straight = crop && !trash && !Media.animated(a), changed = { if (isAttachedToWindow) reload() }))
     }
 
     /** Where [a] sits on its canvas on screen (window coordinates), if it's there and in view: the photo grows out of it. */
     private fun photoSpot(a: Attachment): RectF? {
-        val b = note.blocks.firstOrNull { k -> k.pics.any { it.id == a.id } } ?: return null
-        val v = editor.viewOf(b) as? CanvasView ?: return null
+        val b = note.page.takeIf { k -> k.pics.any { it.id == a.id } } ?: return null
+        val v = editor.page.canvas
         if (!v.isAttachedToWindow || v.width == 0) return null
         val r = v.picRect(b.pics.first { it.id == a.id })
         val sv = IntArray(2)
@@ -1174,7 +1206,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
      */
     private fun draw(canvas: CanvasView? = null, on: Drawing? = null) {
         host.hideKeyboard()
-        val c = canvas ?: picked ?: (editor.viewOf(editor.canvasHere(reuse = true)) as? CanvasView) ?: return
+        val c = canvas ?: picked ?: editor.page.canvas
         editor.unpick()
         drawingOn = c
         if (tool == CanvasView.Tool.LASSO || tool == CanvasView.Tool.WORDS) tool = CanvasView.Tool.PEN
@@ -1183,7 +1215,6 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         pensTo(c)
         showRow(drawRow)
         if (formatShown) { formatShown = false; Motion.show(formatRow, false) }
-        post { reveal(c) }
         Buzz.buzz(this, Buzz.Kind.SOFT)
     }
 
@@ -1191,7 +1222,6 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         val c = drawingOn ?: return
         drawingOn = null
         c.drawing = false
-        if (c.block.isBlank) editor.remove(c.block)
         showRow(toolsRow)
         commit()
     }
@@ -1307,6 +1337,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         val at = note.attachments.indexOf(a)
         // Where it sat, so the pill puts it back there.
         val before = note.blocks.map { it.copy() }
+        val floats = note.page.floats.map { it.copy() }
         note.attachments.remove(a)
         refreshVoices()
         dirty = true
@@ -1315,10 +1346,18 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             note.attachments.add(at.coerceIn(0, note.attachments.size), a)
             note.blocks.clear()
             note.blocks.addAll(before)
+            note.page.floats = floats.toMutableList()
             editor.reset()
             dirty = true
             saveNow()
         }
+    }
+
+    /** What was among the blocks went onto the page as the note opened: that's where undo starts from. */
+    override fun absorbed() {
+        dirty = true
+        saveNow()
+        if (undos.isEmpty() && !pending) { base = snap(); syncUndo() } else commit()
     }
 
     // ---- Reminder, colour, labels and the rest ----
@@ -2121,13 +2160,34 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     fun demoColour() = colour()
     /** For screenshots: the first photo picked, its frame and corners showing. */
     fun demoPick() {
-        val b = note.blocks.firstOrNull { it.kind == Block.CANVAS && it.pics.isNotEmpty() } ?: return
-        (editor.viewOf(b) as? CanvasView)?.select(b.pics.last())
+        val p = note.page.pics.lastOrNull() ?: return
+        editor.page.canvas.select(p)
     }
+    /** For screenshots: the photo moved to the right half of the page, the words beside it, picked. */
+    fun demoSide() {
+        val p = note.page.pics.firstOrNull() ?: return
+        p.x = 0.52f; p.w = 0.46f
+        editor.page.canvas.requestLayout()
+        editor.page.canvas.invalidate()
+        editor.page.canvas.select(p)
+    }
+    /** For screenshots: a video on the page beside the words, framed to move or size. */
+    fun demoVideo() {
+        note.page.floats.add(Block.video("https://youtu.be/dQw4w9WgXcQ").also { it.x = 0.44f; it.w = 0.54f; it.y = 0.02f })
+        editor.page.sync()
+        postDelayed({ editor.page.demoFrame() }, 300)
+    }
+    /** For screenshots: Crop on a picked photo, straight to cropping. */
+    fun demoCropStraight() {
+        val p = note.page.pics.lastOrNull() ?: return
+        note.attachment(p.id)?.let { openPhoto(it, crop = true) }
+    }
+    /** For screenshots: a tap far under the words, the cursor on a line down there. */
+    fun demoTapBelow() = editor.tapBelow(editor.contentEnd() + 240 * d)
     /** For screenshots: the first drawing picked, framed, its tools in the dock. */
     fun demoPickDrawing() {
-        val b = note.blocks.firstOrNull { it.kind == Block.CANVAS && it.inked } ?: return
-        (editor.viewOf(b) as? CanvasView)?.select(b.drawings.first { it.strokes.isNotEmpty() })
+        val k = note.page.drawings.firstOrNull { it.strokes.isNotEmpty() } ?: return
+        editor.page.canvas.select(k)
     }
     /** For screenshots: drawing, with a few strokes already down. */
     fun demoDraw() {

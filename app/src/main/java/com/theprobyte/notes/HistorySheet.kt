@@ -118,7 +118,7 @@ class HistorySheet(private val host: MainActivity, private val note: Note, priva
         preview.removeAllViews()
         val ctx = context
         if (n.title.isNotBlank()) preview.addView(Ui.text(ctx, n.title.trim(), 21f, Fonts.display), Ui.lp(bottom = (8 * d).toInt()))
-        for (b in n.blocks) when (b.kind) {
+        for (b in n.blocks + n.pageBlocks()) when (b.kind) {
             Block.TEXT -> {
                 if (b.text.isBlank()) continue
                 val t = Ui.text(ctx, Format.styled(b), when (b.style) { Block.H1 -> 21f; Block.H2 -> 17.5f; else -> 14.5f },
