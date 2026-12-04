@@ -692,6 +692,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         rows.add(MenuPop.Row("Make a copy", Glyphs.G.COPY) { copyNote() })
         rows.add(MenuPop.Row("Send", Glyphs.G.SHARE) { share() })
         rows.add(MenuPop.Row("Find in note", Glyphs.G.FIND) { openFind() })
+        // A long note with headings: a list of them to jump to.
+        if (headings().size >= 2) rows.add(MenuPop.Row("Jump to", Glyphs.G.HEADING) { post { jumpMenu() } })
         rows.add(MenuPop.Row(if (note.locked) "Take the lock off" else "Lock", if (note.locked) Glyphs.G.LOCK_OPEN else Glyphs.G.LOCK) { saveNow(); Locks.setLocked(host, note, !note.locked) })
         rows.add(MenuPop.Row("History", Glyphs.G.HISTORY) { history() })
         rows.add(MenuPop.Row("Save as PDF", Glyphs.G.DOWNLOAD) { saveOut(pdf = true) })
@@ -710,7 +712,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             ThumbRing.Action("Voice note", Glyphs.G.MIC, Retro.AVOCADO) { record() },
             ThumbRing.Action("Remind me", Glyphs.G.BELL, Retro.MUSTARD) { reminder() },
             ThumbRing.Action("Colour", Glyphs.G.PALETTE, Retro.BRICK) { colour() },
-        )) { if (ring === r) { ring = null; Motion.blurBehind(page, false) } }
+        ) + (if (headings().size >= 2) listOf(ThumbRing.Action("Jump to", Glyphs.G.HEADING, Retro.TEAL) { post { jumpMenu() } }) else emptyList())
+        ) { if (ring === r) { ring = null; Motion.blurBehind(page, false) } }
         ring?.close()
         editor.current()
         host.hideKeyboard()
@@ -720,6 +723,33 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         Motion.blurBehind(page, true)
         r.openAt(x, y)
         return r
+    }
+
+    // ---- Jumping to a heading ----
+
+    /** The note's headings (big and small), in order. */
+    private fun headings(): List<Block> = note.blocks.filter { it.kind == Block.TEXT && (it.style == Block.H1 || it.style == Block.H2) && it.text.isNotBlank() }
+
+    /** The headings in a list over the options button; tap one and the note scrolls it to near the top. */
+    private fun jumpMenu() {
+        if (menu != null) return
+        editor.flush()
+        val rows = headings().map { b ->
+            val line = b.text.trim().lineSequence().first().let { if (it.length > 26) it.take(25).trimEnd() + "…" else it }
+            MenuPop.Row(if (b.style == Block.H2) "   $line" else line, if (b.style == Block.H1) Glyphs.G.HEADING else Glyphs.G.TEXT, Retro.TEAL) { jumpTo(b) }
+        }
+        if (rows.isEmpty()) return
+        host.hideKeyboard()
+        menu = MenuPop(context, options, rows, { host.note(it) }, { menu = null })
+        menu?.open(this)
+    }
+
+    private fun jumpTo(b: Block) {
+        val v = editor.viewOf(b) ?: return
+        val r = android.graphics.Rect(0, 0, v.width, v.height)
+        page.scroll.offsetDescendantRectToMyCoords(v, r)
+        Buzz.buzz(this, Buzz.Kind.SOFT)
+        page.scroll.smoothScrollTo(0, (r.top - 24 * d).toInt().coerceAtLeast(0))
     }
 
     // ---- Photos and GIFs ----
@@ -1686,6 +1716,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     }
     fun demoReminder() = reminder()
     fun demoMore() = options(options)
+    /** For screenshots: a long note's headings, to jump to. */
+    fun demoJump() = jumpMenu()
     fun demoColour() = colour()
     fun demoRing() {
         val a = IntArray(2)

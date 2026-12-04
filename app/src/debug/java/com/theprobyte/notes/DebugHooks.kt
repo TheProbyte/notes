@@ -75,6 +75,17 @@ object DebugHooks {
             "note_link" -> open(a, "Sunday plan") { it.demoLinkTyping("\nShopping first: [[Groceries]]") }
             "list_smart" -> open(a, "Groceries") { it.demoItemLink() }
             "note_formats" -> open(a, "Sunday plan") { it.demoFormats() }
+            // A long note with headings (a copy, never kept), and the list of them to jump to.
+            "jump_to" -> {
+                val b = board(a)
+                val n = note("Weekend away").copy(newId = true).apply {
+                    blocks.add(0, Block.styled(Block.H1, "Getting there"))
+                    blocks.add(2, Block.styled(Block.H2, "What to pack"))
+                    blocks.add(Block.styled(Block.H1, "At the cabin"))
+                    blocks.add(Block.text("Dinner at 7, then a film by the fire."))
+                }
+                b.postDelayed({ val s = NoteScreen(a, n); a.push(s); s.postDelayed({ s.demoJump() }, 900) }, 700)
+            }
             "search_open_note" -> { val b = board(a); b.postDelayed({ b.demoSearch("river"); b.postDelayed({ b.firstCard()?.let { b.open(it.note) } }, 600) }, 700) }
             "plus" -> { val b = board(a); b.postDelayed({ b.demoPlus() }, 700) }
             "places" -> { val b = board(a); b.postDelayed({ b.demoPlaces() }, 700) }
