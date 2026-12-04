@@ -121,11 +121,14 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         for (b in note.blocks) want.add(views[b.id] ?: make(b).also { views[b.id] = it })
         val ids = note.blocks.map { it.id }.toHashSet()
         for (id in views.keys.toList()) if (id !in ids) views.remove(id)?.let { v -> forget(v) }
+        // The part the cursor is in stays until the cursor has its new place (gone first, the cursor would
+        // jump up to the title for a moment).
+        var holding: View? = null
         for (i in childCount - 1 downTo 0) {
             val v = getChildAt(i)
             if (v in want) continue
-            // A part that's gone fades where it was, as the rest glides up.
-            if (laidOnce && v !is Spot) Motion.fadeAway(this, v) else removeViewAt(i)
+            if (focus != null && holding == null && v.hasFocus()) { holding = v; continue }
+            gone(v)
         }
         for ((i, v) in want.withIndex()) {
             if (getChildAt(i) === v) continue
@@ -152,8 +155,17 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
                 v.minHeight = if (only && b === note.blocks.lastOrNull { it.kind == Block.TEXT }) (160 * d).toInt() else if (afterList) (48 * d).toInt() else 0
             }
         }
+        // Straight to its new place when it can, so it never passes anywhere else on the way.
+        val placed = focus != null && isAttachedToWindow && laidOnce && run { put(focus); views[focus.block]?.hasFocus() == true }
+        holding?.let { gone(it) }
         requestLayout()
-        if (focus != null) post { put(focus) }
+        if (focus != null && !placed) post { put(focus) }
+    }
+
+    /** A part that's gone fades where it was, as the rest glides up. */
+    private fun gone(v: View) {
+        if (v.parent !== this) return
+        if (laidOnce && v !is Spot) Motion.fadeAway(this, v) else removeView(v)
     }
 
     private fun make(b: Block): View = when (b.kind) {
