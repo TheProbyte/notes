@@ -92,6 +92,8 @@ object DebugHooks {
             "reminder" -> open(a, "Dentist") { it.demoReminder() }
             "colour" -> open(a, "Sunday plan") { it.demoColour() }
             "more" -> open(a, "Sunday plan") { it.demoMore() }
+            // A note's Send: as words, as a PDF, with its voice notes.
+            "send" -> open(a, "Song idea") { it.demoSend() }
             "new" -> { val b = board(a); b.postDelayed({ b.newNote("text") }, 700) }
             "image" -> open(a, "Coast walk") { n -> a.push(ImageScreen(a, n.note, n.note.images.first(), false)) }
             "settings" -> { board(a); a.push(SettingsScreen(a)) }

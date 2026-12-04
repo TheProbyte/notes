@@ -57,4 +57,9 @@ class ExportTest {
         assertEquals("Plan 2", Export.uniqueName("Plan", used))
         assertEquals("plan 3", Export.uniqueName("plan", used))
     }
+
+    @Test fun sendingPhotosAndVoiceNotesTogetherSaysAnyType() {
+        assertEquals("image/*", Send.mimeOf(listOf("image/jpeg", "image/gif")))
+        assertEquals("*/*", Send.mimeOf(listOf("image/jpeg", "audio/mp4")))
+    }
 }

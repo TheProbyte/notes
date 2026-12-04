@@ -443,3 +443,76 @@ object Export {
         } catch (e: Exception) { null }
     }
 }
+
+/**
+ * A note's Send: a small menu of how it goes to another app. As words (its text, and its photos), as a
+ * PDF (made on the phone, handed over once), or with its voice notes too. A locked note asks for your
+ * fingerprint first. Nothing is sent by Notes itself: Android's share sheet hands it to the app you pick.
+ */
+object Send {
+    /** Asks for the fingerprint if [n] is locked, then opens the menu over [screen] from [anchor]. */
+    fun choose(host: MainActivity, screen: Screen, anchor: android.view.View, n: Note) {
+        if (n.locked) Locks.unlock(host, Locks.name(n)) { menu(host, screen, anchor, n) } else menu(host, screen, anchor, n)
+    }
+
+    fun menu(host: MainActivity, screen: Screen, anchor: android.view.View, n: Note) {
+        val rows = ArrayList<MenuPop.Row>()
+        rows.add(MenuPop.Row("As words", Glyphs.G.TEXT, detail = if (n.images.isNotEmpty()) "with photos" else null) { words(host, n) })
+        rows.add(MenuPop.Row("As a PDF", Glyphs.G.NOTE) { pdf(host, n) })
+        if (n.voices.isNotEmpty()) rows.add(MenuPop.Row("With voice notes", Glyphs.G.MIC, detail = n.voices.size.toString()) { words(host, n, voices = true) })
+        MenuPop(host, anchor, rows, { host.note(it) }).open(screen)
+    }
+
+    /** The note's words (and its photos); with [voices], its voice notes go too, as files. */
+    fun words(host: MainActivity, n: Note, voices: Boolean = false) {
+        val text = n.plain()
+        val files = n.images + if (voices) n.voices else emptyList()
+        val uris = files.map { Media.shareUri(it) }
+        val i = when {
+            uris.isEmpty() -> android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
+            uris.size == 1 -> android.content.Intent(android.content.Intent.ACTION_SEND).setType(Media.mime(files[0].file)).putExtra(android.content.Intent.EXTRA_STREAM, uris[0])
+            else -> android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE).setType(mimeOf(files.map { Media.mime(it.file) }))
+                .putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, ArrayList(uris))
+        }
+        hand(host, i, uris, text, n.title)
+    }
+
+    /** The note as a PDF, made in the background into Notes' cache and handed over through its own provider. */
+    fun pdf(host: MainActivity, n: Note) {
+        val copy = n.copy()
+        val app = host.applicationContext
+        host.note("Making the PDF…")
+        Thread {
+            val f = try {
+                val dir = java.io.File(app.cacheDir, "send").also { it.mkdirs() }
+                // Only the newest is kept.
+                for (old in dir.listFiles() ?: emptyArray()) old.delete()
+                val out = java.io.File(dir, Export.fileName(copy).replace(Regex("[^\\p{L}\\p{N} _-]"), "").trim().ifEmpty { "Note" } + ".pdf")
+                out.outputStream().use { Export.pdf(app, copy, it) }
+                out
+            } catch (e: Exception) { null }
+            host.runOnUiThread {
+                if (f == null) { host.note("Couldn't make the PDF"); return@runOnUiThread }
+                val uri = Media.sendUri(f.name)
+                val i = android.content.Intent(android.content.Intent.ACTION_SEND).setType("application/pdf").putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                hand(host, i, listOf(uri), null, copy.title)
+            }
+        }.start()
+    }
+
+    private fun hand(host: MainActivity, i: android.content.Intent, uris: List<Uri>, text: String?, title: String) {
+        if (!text.isNullOrBlank()) i.putExtra(android.content.Intent.EXTRA_TEXT, text)
+        if (title.isNotBlank()) i.putExtra(android.content.Intent.EXTRA_SUBJECT, title)
+        if (uris.isNotEmpty()) {
+            i.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            i.clipData = android.content.ClipData.newRawUri("", uris[0]).also { c -> for (u in uris.drop(1)) c.addItem(android.content.ClipData.Item(u)) }
+        }
+        host.launchOutside(android.content.Intent.createChooser(i, null))
+    }
+
+    /** One type for several files: any image for photos only, anything at all otherwise. */
+    fun mimeOf(types: List<String>): String {
+        val tops = types.map { it.substringBefore('/') }.toSet()
+        return if (tops.size == 1) tops.first() + "/*" else "*/*"
+    }
+}
