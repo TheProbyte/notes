@@ -73,6 +73,7 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
     private var flowEnd = -1
     private var flowWidth = 0
     private var editAt = -1f
+    private var editTime = 0L
     private var editGlide = Float.MAX_VALUE
     private var caretMid = -1f
     private var caretGlide = Float.MAX_VALUE
@@ -580,6 +581,7 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         val top = e.top + e.compoundPaddingTop
         editAt = top + (l.getLineTop(line) + l.getLineBottom(line)) / 2f
         editGlide = contentBottom(e).toFloat()
+        editTime = android.os.SystemClock.uptimeMillis()
     }
 
     /** The middle of the cursor's line, and the bottom of the part it's in (pixels down), or -1. */
@@ -634,6 +636,7 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
                 cursor = if (end) t.length else pe + n + 1
             }
             editAt = y - 0.5f
+            editTime = android.os.SystemClock.uptimeMillis()
             editGlide = contentBottom(v).toFloat()
             afterRoom.add(Runnable { then(y) })
             put(Focus(b.id, null, cursor.coerceIn(0, t.length)))
@@ -645,6 +648,7 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         val sp = Block.text("\n".repeat(n))
         note.blocks.add(note.blocks.indexOf(b) + 1, sp)
         editAt = y - 0.5f
+        editTime = android.os.SystemClock.uptimeMillis()
         editGlide = y - 0.5f
         afterRoom.add(Runnable { then(y) })
         settle(Focus(sp.id, null, n))
@@ -1238,8 +1242,10 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         // Lines added or taken away: what's on the page by the words after them moves with them.
         val end = contentEnd()
         if (flowEnd >= 0 && end != flowEnd && !quiet && width == flowWidth) {
-            val at = if (editAt >= 0f) editAt else caretMid
-            if (at >= 0f) page.shift(at, (end - flowEnd).toFloat(), if (editAt >= 0f) editGlide else caretGlide)
+            // Where the words changed (typed just now), or else where the cursor was.
+            val typed = editAt >= 0f && android.os.SystemClock.uptimeMillis() - editTime < 1500
+            val at = if (typed) editAt else caretMid
+            if (at >= 0f) page.shift(at, (end - flowEnd).toFloat(), if (typed) editGlide else caretGlide)
         }
         flowEnd = end
         flowWidth = width
