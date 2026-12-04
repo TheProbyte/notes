@@ -920,21 +920,22 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         f.setSelection(a, b)
         val sp = Tidy.Speller(context)
         val before = e.toString()
-        val done = { spelled: Boolean ->
-            if (any || spelled) {
+        val done = { spelled: Int, heard: Boolean ->
+            val words = if (spelled == 1) "1 word" else "$spelled words"
+            if (any || spelled > 0) {
                 commit()
                 changed()
-                host.undo.show("Cleaned up") { undo() }
-            } else host.note("Already tidy")
+                host.undo.show(if (spelled > 0) "Cleaned up, $words spelled right" else "Cleaned up") { undo() }
+            } else host.note(if (heard) "Already tidy" else "Already tidy. For spelling, turn on Spell checker in the phone's Settings › System › Keyboard")
         }
-        if (!sp.there) { done(false); return }
+        if (!sp.there) { done(0, false); return }
         sp.check(listOf(e.substring(a, b) to kept()), {}) { all ->
             val fixes = all.firstOrNull().orEmpty()
             // Only if the words are still as they were when the checker read them.
-            if (fixes.isEmpty() || !isAttachedToWindow || f.text.toString() != before) { done(false); return@check }
+            if (fixes.isEmpty() || !isAttachedToWindow || f.text.toString() != before) { done(0, sp.answered); return@check }
             put(fixes)
             f.setSelection(a, b.coerceAtMost(e.length))
-            done(true)
+            done(fixes.size, true)
         }
     }
 

@@ -174,10 +174,10 @@ object Tidy {
     }
 
     /**
-     * Whether the spell checker's first guess [to] for [word] should replace it: only a word that looks like a
-     * typo, with no capitals inside it, no numbers, 3 letters or more, and either a guess the checker
-     * recommends or one a single slip away ("teh", "recieve"). A capitalised word (a name, perhaps) needs the
-     * checker's recommendation.
+     * Whether the spell checker's first guess [to] for [word] should replace it, as a keyboard's autocorrect
+     * would: only a word it says looks like a typo, with no capitals inside it and no numbers, 3 letters or
+     * more, and either a guess it recommends, or one a slip away ("teh", "recieve", "dont"), or two for a
+     * long word ("definately"). A capitalised word (a name, perhaps) needs the checker's recommendation.
      */
     fun takes(word: String, to: String, typo: Boolean, recommended: Boolean): Boolean {
         if (!typo || to.isBlank() || word.length < 3 || to == word) return false
@@ -185,7 +185,9 @@ object Tidy {
         if (word.drop(1).any { it.isUpperCase() }) return false
         if (word[0].isUpperCase() && !recommended) return false
         if (recommended) return true
-        return word.length >= 4 && !to.contains(' ') && slips(word.lowercase(), to.lowercase()) == 1
+        if (to.contains(' ')) return false
+        val n = slips(word.lowercase(), to.lowercase())
+        return n == 1 || (n == 2 && word.length >= 6)
     }
 
     /** [to] in [word]'s case (a capital first letter kept). */
@@ -205,17 +207,24 @@ object Tidy {
     }
 
     /**
-     * The phone's own spell checker (the one the keyboard uses, on the phone), asked about one piece of
-     * words at a time. [done] gets the fixes for each text, in order; texts it couldn't check get none.
+     * The phone's own spell checker (the one the keyboard uses), asked about one piece of words at a time:
+     * whole sentences first, then word by word if that finds nothing (some checkers only answer that way).
+     * [done] gets the fixes for each text, in order; texts it couldn't check get none.
      */
     class Speller(ctx: Context) : SpellCheckerSession.SpellCheckerSessionListener {
         private val main = Handler(Looper.getMainLooper())
         private val session: SpellCheckerSession? = try {
             (ctx.getSystemService(Context.TEXT_SERVICES_MANAGER_SERVICE) as? TextServicesManager)?.newSpellCheckerSession(null, null, this, true)
         } catch (_: Exception) { null }
-        private var waiting: ((Array<SentenceSuggestionsInfo>?) -> Unit)? = null
+        private var waitSentences: ((Array<SentenceSuggestionsInfo>?) -> Unit)? = null
+        private var waitWords: ((Array<SuggestionsInfo>?) -> Unit)? = null
         private var asked = 0
+        /** The first answer can take a while (the checker starting up); later ones are quick. */
+        private var first = true
         val there get() = session != null
+        /** Whether the checker answered at all (so "nothing to fix" can be told from "no checker"). */
+        var answered = false
+            private set
 
         /** Checks [texts] one after another; [step] after each (how many are done), [done] at the end. */
         fun check(texts: List<Pair<String, BooleanArray>>, step: (Int) -> Unit, done: (List<List<Fix>>) -> Unit) {
@@ -227,42 +236,92 @@ object Tidy {
                 }
                 val (t, kept) = texts[out.size]
                 if (t.none { it.isLetter() }) { out.add(emptyList()); step(out.size); next(); return }
-                ask(t.take(4000)) { r -> out.add(fixes(t, kept, r)); step(out.size); next() }
+                askSentences(t.take(4000)) { r ->
+                    val f = sentenceFixes(t, kept, r)
+                    if (f.isNotEmpty()) { out.add(f); step(out.size); next(); return@askSentences }
+                    val words = words(t, kept)
+                    if (words.isEmpty()) { out.add(f); step(out.size); next(); return@askSentences }
+                    askWords(words.map { it.second }) { wr -> out.add(wordFixes(words, wr)); step(out.size); next() }
+                }
             }
             next()
         }
 
-        private fun ask(t: String, then: (Array<SentenceSuggestionsInfo>?) -> Unit) {
-            val me = ++asked
-            val timeout = Runnable { if (asked == me && waiting != null) { waiting = null; then(null) } }
-            waiting = { r -> main.removeCallbacks(timeout); then(r) }
-            main.postDelayed(timeout, 3000L)
-            try { session?.getSentenceSuggestions(arrayOf(TextInfo(t, 0, me)), 1) } catch (_: Exception) { main.removeCallbacks(timeout); waiting = null; then(null) }
+        /** The words in [t] worth asking about (not kept, letters only), where each starts. */
+        private fun words(t: String, kept: BooleanArray): List<Pair<Int, String>> =
+            Regex("""[\p{L}][\p{L}'’]*""").findAll(t)
+                .filter { m -> m.value.length >= 3 && m.range.none { kept[it] } }
+                .map { it.range.first to it.value.trimEnd('\'', '’') }
+                .take(400).toList()
+
+        private fun timeout(me: Int, fire: () -> Unit): Runnable {
+            val r = Runnable { if (asked == me) fire() }
+            main.postDelayed(r, if (first) 8000L else 4000L)
+            return r
         }
 
-        private fun fixes(t: String, kept: BooleanArray, r: Array<SentenceSuggestionsInfo>?): List<Fix> {
+        private fun askSentences(t: String, then: (Array<SentenceSuggestionsInfo>?) -> Unit) {
+            val me = ++asked
+            val to = timeout(me) { if (waitSentences != null) { waitSentences = null; then(null) } }
+            waitSentences = { r -> main.removeCallbacks(to); first = false; then(r) }
+            try { session?.getSentenceSuggestions(arrayOf(TextInfo(t, 0, me)), 3) }
+            catch (_: Exception) { main.removeCallbacks(to); waitSentences = null; then(null) }
+        }
+
+        private fun askWords(words: List<String>, then: (Array<SuggestionsInfo>?) -> Unit) {
+            val me = ++asked
+            val to = timeout(me) { if (waitWords != null) { waitWords = null; then(null) } }
+            waitWords = { r -> main.removeCallbacks(to); first = false; then(r) }
+            try {
+                @Suppress("DEPRECATION")
+                session?.getSuggestions(Array(words.size) { TextInfo(words[it], it, me) }, 3, true)
+            } catch (_: Exception) { main.removeCallbacks(to); waitWords = null; then(null) }
+        }
+
+        private fun pick(word: String, info: SuggestionsInfo): String? {
+            if (info.suggestionsCount < 1) return null
+            val typo = info.suggestionsAttributes and SuggestionsInfo.RESULT_ATTR_LOOKS_LIKE_TYPO != 0
+            val sure = info.suggestionsAttributes and SuggestionsInfo.RESULT_ATTR_HAS_RECOMMENDED_SUGGESTIONS != 0
+            val to = info.getSuggestionAt(0) ?: return null
+            return if (takes(word, to, typo, sure)) cased(word, to) else null
+        }
+
+        private fun sentenceFixes(t: String, kept: BooleanArray, r: Array<SentenceSuggestionsInfo>?): List<Fix> {
             val out = ArrayList<Fix>()
             for (s in r ?: return out) for (i in 0 until s.suggestionsCount) {
                 val info = s.getSuggestionsInfoAt(i) ?: continue
                 val a = s.getOffsetAt(i)
                 val b = a + s.getLengthAt(i)
-                if (a < 0 || b > t.length || a >= b || info.suggestionsCount < 1) continue
+                if (a < 0 || b > t.length || a >= b) continue
                 if ((a until b).any { kept[it] }) continue
-                val word = t.substring(a, b)
-                val typo = info.suggestionsAttributes and SuggestionsInfo.RESULT_ATTR_LOOKS_LIKE_TYPO != 0
-                val sure = info.suggestionsAttributes and SuggestionsInfo.RESULT_ATTR_HAS_RECOMMENDED_SUGGESTIONS != 0
-                val to = info.getSuggestionAt(0) ?: continue
-                if (takes(word, to, typo, sure) && out.none { it.end > a }) out.add(Fix(a, b, cased(word, to)))
+                val to = pick(t.substring(a, b), info) ?: continue
+                if (out.none { it.end > a }) out.add(Fix(a, b, to))
             }
             return out
         }
 
-        override fun onGetSuggestions(results: Array<out SuggestionsInfo>?) {}
+        private fun wordFixes(words: List<Pair<Int, String>>, r: Array<SuggestionsInfo>?): List<Fix> {
+            val out = ArrayList<Fix>()
+            for (info in r ?: return out) {
+                val i = info.cookie
+                if (i !in words.indices) continue
+                val (at, word) = words[i]
+                val to = pick(word, info) ?: continue
+                out.add(Fix(at, at + word.length, to))
+            }
+            return out.sortedBy { it.start }.distinctBy { it.start }
+        }
+
+        override fun onGetSuggestions(results: Array<out SuggestionsInfo>?) {
+            @Suppress("UNCHECKED_CAST")
+            val r = results as Array<SuggestionsInfo>?
+            main.post { answered = true; val w = waitWords; waitWords = null; w?.invoke(r) }
+        }
 
         override fun onGetSentenceSuggestions(results: Array<out SentenceSuggestionsInfo>?) {
             @Suppress("UNCHECKED_CAST")
             val r = results as Array<SentenceSuggestionsInfo>?
-            main.post { val w = waiting; waiting = null; w?.invoke(r) }
+            main.post { answered = true; val w = waitSentences; waitSentences = null; w?.invoke(r) }
         }
 
         fun close() { try { session?.close() } catch (_: Exception) {} }
