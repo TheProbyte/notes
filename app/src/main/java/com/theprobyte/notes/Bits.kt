@@ -321,21 +321,24 @@ class HoldRound(ctx: Context, private val glyph: Glyphs.G, private val accent: I
     }
 }
 
-/** A soft round light behind the top of a note, in its colour (light through tinted glass, as in Vault). */
+/** The note's colour across its whole page, a little richer at the top (tinted glass, not a spot of light). */
 class NoteGlow(private val d: Float) : android.graphics.drawable.Drawable() {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private var madeFor = 0
     private var madeW = 0
+    private var madeH = 0
     var color = 0
         set(v) { if (v != field) { field = v; invalidateSelf() } }
 
     override fun draw(c: Canvas) {
         val w = bounds.width()
         if (color == 0 || w == 0) return
-        if (madeFor != color || madeW != w) {
-            madeFor = color; madeW = w
-            p.shader = android.graphics.RadialGradient(w * 0.22f, 0f, w * 1.05f,
-                intArrayOf(Retro.withAlpha(color, 0.26f), Retro.withAlpha(color, 0.08f), 0), floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP)
+        if (madeFor != color || madeW != w || madeH != bounds.height()) {
+            madeFor = color; madeW = w; madeH = bounds.height()
+            // The whole page in the note's colour, a little richer at the top.
+            val h = bounds.height().toFloat().coerceAtLeast(1f)
+            p.shader = android.graphics.LinearGradient(0f, 0f, 0f, h,
+                intArrayOf(Retro.withAlpha(color, 0.34f), Retro.withAlpha(color, 0.24f), Retro.withAlpha(color, 0.2f)), floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP)
         }
         c.drawRect(bounds, p)
     }
