@@ -36,18 +36,97 @@ class NoteEdit(ctx: Context) : EditText(ctx) {
         set(v) { field = v; invalidate() }
     private val barPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
     private val barRect = android.graphics.RectF()
-    override fun onDraw(canvas: android.graphics.Canvas) {
+    private fun drawBar(canvas: android.graphics.Canvas) {
         if (bar) {
             val d = resources.displayMetrics.density
             barPaint.color = Retro.withAlpha(Retro.MUSTARD, 0.75f)
             barRect.set(scrollX + 2 * d, scrollY + 3 * d, scrollX + 5 * d, scrollY + height - 3 * d)
             canvas.drawRoundRect(barRect, 2 * d, 2 * d, barPaint)
         }
-        super.onDraw(canvas)
     }
     override fun onSelectionChanged(selStart: Int, selEnd: Int) {
         super.onSelectionChanged(selStart, selEnd)
         onSelection?.invoke(selStart, selEnd)
+        lastMove = android.os.SystemClock.uptimeMillis()
+        invalidate()
+    }
+
+    // The cursor glides where it goes (down to the next line, along as you type, to where you tap)
+    // instead of jumping there, and blinks once it's still. Drawn here in place of Android's own.
+    private val caretPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    private val caretRect = android.graphics.RectF()
+    private val caretK = Motion.follow(1f)
+    private var caretRun: Motion.Runner? = null
+    private var fromX = Float.NaN
+    private var fromTop = 0f
+    private var fromBottom = 0f
+    private var toX = Float.NaN
+    private var toTop = 0f
+    private var toBottom = 0f
+    private var lastMove = 0L
+    private val blink = Runnable { invalidate() }
+
+    init { isCursorVisible = false }
+
+    override fun onFocusChanged(focused: Boolean, direction: Int, previouslyFocusedRect: android.graphics.Rect?) {
+        super.onFocusChanged(focused, direction, previouslyFocusedRect)
+        // Arriving in a field, the cursor starts where it lands (it glides only within the field).
+        toX = Float.NaN
+        lastMove = android.os.SystemClock.uptimeMillis()
+        invalidate()
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(blink)
+        caretRun?.cancel()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        drawBar(canvas)
+        super.onDraw(canvas)
+        caret(canvas)
+    }
+
+    private fun caret(c: android.graphics.Canvas) {
+        val at = selectionStart
+        val l = layout
+        if (!hasFocus() || at < 0 || at != selectionEnd || l == null) { removeCallbacks(blink); return }
+        val line = l.getLineForOffset(at)
+        val base = l.getLineBaseline(line) + totalPaddingTop.toFloat()
+        val x = l.getPrimaryHorizontal(at) + totalPaddingLeft
+        val top = base + paint.ascent()
+        val bottom = base + paint.descent()
+        if (toX.isNaN() || !Motion.on) {
+            fromX = x; fromTop = top; fromBottom = bottom
+            toX = x; toTop = top; toBottom = bottom
+            caretK.snap(1f)
+        } else if (x != toX || top != toTop) {
+            // From where it shows now to the new place.
+            val k = caretK.value
+            fromX += (toX - fromX) * k; fromTop += (toTop - fromTop) * k; fromBottom += (toBottom - fromBottom) * k
+            toX = x; toTop = top; toBottom = bottom
+            caretK.snap(0f)
+            caretK.to(1f)
+            caretRun?.cancel()
+            caretRun = Motion.run(this, caretK, { invalidate() }, { caretRun = null })
+        }
+        val k = caretK.value
+        val cx = fromX + (toX - fromX) * k
+        val ct = fromTop + (toTop - fromTop) * k
+        val cb = fromBottom + (toBottom - fromBottom) * k
+        // Still: on for half a second, off for half, starting from the last move.
+        val since = android.os.SystemClock.uptimeMillis() - lastMove
+        val moving = caretRun != null
+        val shown = moving || (since % 1000L) < 500L
+        if (shown) {
+            val d = resources.displayMetrics.density
+            caretPaint.color = Retro.MUSTARD
+            caretRect.set(cx - 1f * d, ct, cx + 1f * d, cb)
+            c.drawRoundRect(caretRect, 1f * d, 1f * d, caretPaint)
+        }
+        removeCallbacks(blink)
+        if (!moving) postDelayed(blink, 500L - since % 500L)
     }
 }
 

@@ -73,6 +73,11 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
     private var videoMenu: MenuPop? = null
     /** The words given empty lines by a tap below them (see tapBelow). */
     private var padded: String? = null
+    // Where each part sat at the last layout: when one grows (a new line), comes or goes, the ones under it
+    // glide to their new places, and a new one rises in (declared above init: build lays out there).
+    private val tops = HashMap<View, Int>()
+    private val glides = HashMap<View, Motion.Runner>()
+    private var laidOnce = false
     /** Where the cursor was last, kept while the keyboard is away (a menu open, say). */
     var last: Focus? = null
         private set
@@ -1198,6 +1203,37 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         }
         val endY = note.blocks.lastOrNull()?.let { views[it.id] }?.bottom?.toFloat() ?: 0f
         return Slot(null, true, -1, endY + 6 * d)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        super.onLayout(changed, l, t, r, b)
+        val animate = laidOnce && Motion.on && load == null && isAttachedToWindow
+        for (i in 0 until childCount) {
+            val v = getChildAt(i)
+            val was = tops[v]
+            tops[v] = v.top
+            if (!animate) continue
+            if (was == null) {
+                // New: it rises in.
+                glides.remove(v)?.cancel()
+                v.alpha = 0f
+                v.translationY = 10 * d
+                val s = Motion.sheet(0f)
+                s.to(1f)
+                glides[v] = Motion.run(v, s, { k -> v.alpha = k.coerceIn(0f, 1f); v.translationY = 10 * d * (1f - k) }, { glides.remove(v) })
+            } else if (was != v.top) {
+                // Moved: from where it showed to its new place.
+                val dy = was - v.top + v.translationY
+                if (kotlin.math.abs(dy) < 1f) continue
+                glides.remove(v)?.cancel()
+                v.translationY = dy
+                val s = Motion.settle(0f)
+                s.to(1f)
+                glides[v] = Motion.run(v, s, { k -> v.translationY = dy * (1f - k) }, { glides.remove(v) })
+            }
+        }
+        tops.keys.retainAll { it.parent === this }
+        laidOnce = true
     }
 
     override fun dispatchDraw(c: android.graphics.Canvas) {
