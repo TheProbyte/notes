@@ -191,8 +191,9 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
 
     init {
         addView(page, LayoutParams(Ui.MATCH, Ui.MATCH))
-        page.backdrop = glow
+        page.wash = glow
         glow.color = NoteColor.ALL.getOrElse(note.color) { 0 }
+        page.ground = NoteGlow.ground(glow.color)
         col.setPadding((22 * d).toInt(), (22 * d).toInt(), (22 * d).toInt(), (24 * d).toInt())
 
         // A faint way back at the top (swiping back works too), and the note's pins, reminder and labels.
@@ -1140,6 +1141,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private fun setColour(c: Int) {
         note.color = c
         glow.color = NoteColor.ALL.getOrElse(c) { 0 }
+        page.ground = NoteGlow.ground(glow.color)
         page.invalidate()
         invalidate()
         keepMeta()

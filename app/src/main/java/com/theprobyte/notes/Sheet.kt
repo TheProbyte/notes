@@ -51,6 +51,13 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
         set(v) { holder.background = v }
     val content = Ui.vbox(ctx)
     val dock = Ui.vbox(ctx)
+    /** Drawn behind everything, the dock too (a note's colour across its whole page). */
+    var wash: android.graphics.drawable.Drawable? = null
+        set(v) { field = v; invalidate(); dock.background?.invalidateSelf() }
+    /** The colour the dock's glass sits on: the screen's own, or the wash's at the bottom. 0: the screen's. */
+    var ground = 0
+        set(v) { if (v != field) { field = v; invalidate(); dock.background?.invalidateSelf() } }
+    private fun bg() = if (ground != 0) ground else Retro.BG
 
     /** Where the middle of [v] (somewhere in the content) sits in the backdrop's own coordinates. */
     fun centreOf(v: View): Pair<Float, Float> {
@@ -75,7 +82,7 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
         addView(scroll, LayoutParams(Ui.MATCH, Ui.MATCH))
         content.setPadding((16 * d).toInt(), (12 * d).toInt(), (16 * d).toInt(), (12 * d).toInt())
         dock.setPadding((14 * d).toInt(), (26 * d).toInt(), (14 * d).toInt(), (12 * d).toInt())
-        dock.background = DockFade(26 * d)
+        dock.background = DockFade(26 * d) { bg() }
         dock.isClickable = true
         addView(dock, LayoutParams(Ui.MATCH, Ui.WRAP, Gravity.BOTTOM))
         dock.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
@@ -174,6 +181,7 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
     }
 
     override fun dispatchDraw(c: Canvas) {
+        wash?.let { it.setBounds(0, 0, width, height); it.draw(c) }
         val top = (dock.top + dock.translationY).toInt()
         if (!frosted || !c.isHardwareAccelerated || dock.visibility != View.VISIBLE || top >= height || width == 0) {
             super.dispatchDraw(c)
@@ -182,11 +190,11 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
         if (!anythingUnder(top)) {
             // The same as the frost would look over nothing: the screen's colour, coming in over the dock's top edge.
             drawChild(c, scroll, drawingTime)
-            if (plainTop != top || plainBg != Retro.BG) {
+            if (plainTop != top || plainBg != bg()) {
                 plainTop = top
-                plainBg = Retro.BG
+                plainBg = bg()
                 plain.shader = android.graphics.LinearGradient(0f, top.toFloat(), 0f, top + fade,
-                    Retro.withAlpha(Retro.BG, 0f), Retro.BG, android.graphics.Shader.TileMode.CLAMP)
+                    Retro.withAlpha(bg(), 0f), bg(), android.graphics.Shader.TileMode.CLAMP)
             }
             plain.alpha = (255 * frostNode.alpha).toInt()
             c.drawRect(0f, top.toFloat(), width.toFloat(), height.toFloat(), plain)
@@ -219,7 +227,7 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
         val moved = findShapes(top - y)
         if (frostFor != height - y || moved) { frostFor = height - y; frostNode.setRenderEffect(frostEffect()) }
         val fc = frostNode.beginRecording()
-        fc.drawColor(Retro.BG)
+        fc.drawColor(bg())
         fc.translate(0f, -y.toFloat())
         fc.drawRenderNode(contentNode)
         frostNode.endRecording()
@@ -397,7 +405,7 @@ open class SpringScroll(ctx: Context) : ScrollView(ctx) {
  * The dock's background: the screen's own backdrop (near-black with its film grain, see [Backdrop]),
  * clear at the dock's very top and solid [fade] pixels down, so the list melts into it with no edge.
  */
-private class DockFade(private val fade: Float) : android.graphics.drawable.Drawable() {
+private class DockFade(private val fade: Float, private val ground: () -> Int = { Retro.BG }) : android.graphics.drawable.Drawable() {
     private val p = Paint()
     private val grain = Paint().apply { alpha = 10 }
     private var shaderFor = -1
@@ -405,13 +413,14 @@ private class DockFade(private val fade: Float) : android.graphics.drawable.Draw
     private var frostFor: Boolean? = null
     override fun draw(c: Canvas) {
         val b = bounds
-        if (shaderFor != b.top || bgFor != Retro.BG || frostFor != Page.frosted) {
+        val bg = ground()
+        if (shaderFor != b.top || bgFor != bg || frostFor != Page.frosted) {
             shaderFor = b.top
-            bgFor = Retro.BG
+            bgFor = bg
             frostFor = Page.frosted
-            val clear = Retro.withAlpha(Retro.BG, 0f)
+            val clear = Retro.withAlpha(bg, 0f)
             // Frosted, it's tinted glass the blurred list shows through; otherwise solid.
-            val solid = if (Page.frosted) Retro.withAlpha(Retro.BG, 0.62f) else Retro.BG
+            val solid = if (Page.frosted) Retro.withAlpha(bg, 0.62f) else bg
             p.shader = android.graphics.LinearGradient(0f, b.top.toFloat(), 0f, b.top + fade,
                 clear, solid, android.graphics.Shader.TileMode.CLAMP)
             // The grain comes in with the colour, so the solid part looks exactly like the screen.

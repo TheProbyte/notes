@@ -338,7 +338,8 @@ class NoteGlow(private val d: Float) : android.graphics.drawable.Drawable() {
             // The whole page in the note's colour, a little richer at the top.
             val h = bounds.height().toFloat().coerceAtLeast(1f)
             p.shader = android.graphics.LinearGradient(0f, 0f, 0f, h,
-                intArrayOf(Retro.withAlpha(color, 0.34f), Retro.withAlpha(color, 0.24f), Retro.withAlpha(color, 0.2f)), floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP)
+                intArrayOf(Retro.withAlpha(color, 0.34f), Retro.withAlpha(color, 0.24f), Retro.withAlpha(color, BOTTOM), Retro.withAlpha(color, BOTTOM)),
+                floatArrayOf(0f, 0.45f, 0.72f, 1f), Shader.TileMode.CLAMP)
         }
         c.drawRect(bounds, p)
     }
@@ -347,6 +348,12 @@ class NoteGlow(private val d: Float) : android.graphics.drawable.Drawable() {
     override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) {}
     @Deprecated("Deprecated in Java")
     override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
+
+    companion object {
+        private const val BOTTOM = 0.2f
+        /** What the bottom of the page looks like over the screen's colour: the dock sits on it. 0 with no colour. */
+        fun ground(color: Int) = if (color == 0) 0 else Retro.blend(Retro.BG, color, BOTTOM)
+    }
 }
 
 /** A path for a rounded rectangle, made once and reused. */
