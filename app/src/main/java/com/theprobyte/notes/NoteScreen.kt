@@ -397,7 +397,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         chips.removeAllViews()
         if (note.pinned) chips.addView(Chip(context, "Pinned", Glyphs.G.PIN_FILLED) { pin(false) })
         if (note.remindAt > 0) {
-            val c = Chip(context, Reminders.describe(note.remindAt, note.repeat), Glyphs.G.BELL) { reminder() }
+            val c = Chip(context, Reminders.describe(note), Glyphs.G.BELL) { reminder() }
             c.past = note.repeat == Repeat.NONE && note.remindAt < System.currentTimeMillis()
             chips.addView(c)
         }
@@ -1049,8 +1049,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         val c = note.copy(newId = true)
         c.created = System.currentTimeMillis()
         c.pinned = false
-        c.remindAt = 0
-        c.repeat = Repeat.NONE
+        c.clearReminder()
         Store.put(context, c)
         host.pop()
         host.undo.show("Copied") { Store.deleteForever(context, c) }
@@ -1405,19 +1404,17 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private fun remindAt(at: Long) {
         host.ask(android.Manifest.permission.POST_NOTIFICATIONS) { ok ->
             if (!ok) host.note("Reminders need notifications. Allow them in Android's settings")
-            val was = note.remindAt
-            val wasRepeat = note.repeat
+            val was = note.reminder()
+            note.clearReminder()
             note.remindAt = at
-            note.repeat = Repeat.NONE
             Reminders.cancel(context, note)
             Reminders.schedule(context, note)
             keepMeta()
             Buzz.buzz(this, Buzz.Kind.CONFIRM)
             host.undo.show("Reminder " + Reminders.describe(at, Repeat.NONE)) {
-                note.remindAt = was
-                note.repeat = wasRepeat
+                note.putReminder(was)
                 Reminders.cancel(context, note)
-                if (was > 0) Reminders.schedule(context, note)
+                if (note.remindAt > 0) Reminders.schedule(context, note)
                 keepMeta()
             }
         }

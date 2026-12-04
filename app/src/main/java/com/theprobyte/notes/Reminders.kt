@@ -33,6 +33,12 @@ object Reminders {
     /** At most this many items to tick in a notification; the rest are counted. */
     private const val ITEMS = 6
 
+    /** The one colour for a time that's gone by (an overdue reminder, a time that has passed): brick. */
+    val PAST: Int get() = Retro.BRICK
+
+    /** A one-off reminder that has gone off and not been dealt with (Done, or a new time). */
+    fun overdue(n: Note, now: Long = System.currentTimeMillis()): Boolean = n.remindAt in 1..now && n.repeat == Repeat.NONE && !n.inTrash
+
     /** Tomorrow at the same time of day as [due]. */
     fun tomorrow(due: Long, now: Long): Long {
         val d = Calendar.getInstance().apply { timeInMillis = due }
@@ -91,7 +97,7 @@ object Reminders {
                 if (n.remindAt <= now) {
                     // Missed while the phone was off: tell you now; a repeating one moves on to its next time.
                     notify(ctx, n)
-                    if (n.repeat != Repeat.NONE) { n.remindAt = Repeat.next(n.remindAt, n.repeat, now); Store.put(ctx, n, touch = false) }
+                    if (n.repeat != Repeat.NONE) { n.remindAt = n.nextReminder(now); Store.put(ctx, n, touch = false) }
                 }
                 schedule(ctx, n)
             }
@@ -161,22 +167,61 @@ object Reminders {
         try { ctx.getSystemService(NotificationManager::class.java)?.notify(n.id.hashCode(), b.build()) } catch (e: SecurityException) { }
     }
 
-    /** "Sat, 10:00 am", "Today, 6:00 pm", "Tomorrow, 8:00 am" or "12 Jan 2027, 9:00 am", plus how it repeats. */
-    fun describe(at: Long, repeat: Int, now: Long = System.currentTimeMillis()): String {
+    /**
+     * "Sat, 10:00 am", "Today, 6:00 pm", "Tomorrow, 8:00 am" or "12 Jan 2027, 9:00 am", plus how it repeats
+     * ("· weekly", "· every Mon, Wed and Fri", "· every 3 days").
+     */
+    fun describe(at: Long, repeat: Int, now: Long = System.currentTimeMillis(), every: Int = 1, days: Int = 0): String {
         val c = Calendar.getInstance().apply { timeInMillis = at }
         val today = Calendar.getInstance().apply { timeInMillis = now }
-        val days = dayIndex(c) - dayIndex(today)
-        val time = SimpleDateFormat("h:mm a", Locale.getDefault()).format(c.time).lowercase()
+        val days_ = dayIndex(c) - dayIndex(today)
         val day = when {
-            days == 0 -> "Today"
-            days == 1 -> "Tomorrow"
-            days == -1 -> "Yesterday"
-            days in 2..6 -> SimpleDateFormat("EEE", Locale.getDefault()).format(c.time)
+            days_ == 0 -> "Today"
+            days_ == 1 -> "Tomorrow"
+            days_ == -1 -> "Yesterday"
+            days_ in 2..6 -> SimpleDateFormat("EEE", Locale.getDefault()).format(c.time)
             c.get(Calendar.YEAR) == today.get(Calendar.YEAR) -> SimpleDateFormat("d MMM", Locale.getDefault()).format(c.time)
             else -> SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(c.time)
         }
-        return "$day, $time" + if (repeat != Repeat.NONE) " · ${Repeat.NAMES[repeat].lowercase()}" else ""
+        return "$day, ${time(c)}" + if (repeat != Repeat.NONE) " · " + how(repeat, every, days) else ""
     }
+
+    fun describe(n: Note, now: Long = System.currentTimeMillis()) = describe(n.remindAt, n.repeat, now, n.repeatEvery, n.repeatDays)
+
+    /** How a reminder comes round, in a few words: "daily", "every 2 weeks", "every Mon, Wed and Fri", "every weekday". */
+    fun how(repeat: Int, every: Int = 1, days: Int = 0): String {
+        val mask = Repeat.days(repeat, days)
+        val n = every.coerceAtLeast(1)
+        if (mask != 0) {
+            val on = when (mask) {
+                Repeat.ALL_DAYS -> "day"
+                Repeat.WORK_DAYS -> "weekday"
+                0x60 -> "Sat and Sun"
+                else -> and(Repeat.DAYS.filterIndexed { i, _ -> mask and (1 shl i) != 0 })
+            }
+            return if (n == 1) "every $on" else "every $n weeks on " + (if (mask == Repeat.ALL_DAYS) "every day" else if (mask == Repeat.WORK_DAYS) "weekdays" else on)
+        }
+        if (n == 1) return Repeat.NAMES.getOrElse(repeat) { "" }.lowercase()
+        val unit = when (repeat) { Repeat.DAILY -> "days"; Repeat.WEEKLY -> "weeks"; Repeat.MONTHLY -> "months"; else -> "years" }
+        return "every $n $unit"
+    }
+
+    /** A repeating reminder in one line: "Every Mon, Wed and Fri at 7:00 am", "Daily at 8:00 am", "Every 2 weeks on Thu at 9:00 am". */
+    fun repeating(at: Long, repeat: Int, every: Int = 1, days: Int = 0): String {
+        val c = Calendar.getInstance().apply { timeInMillis = at }
+        if (repeat == Repeat.NONE) return describe(at, repeat)
+        val weekday = Repeat.DAYS[(c.get(Calendar.DAY_OF_WEEK) + 5) % 7]
+        val how = when {
+            repeat == Repeat.WEEKLY && Repeat.days(repeat, days) == 0 -> if (every > 1) "every $every weeks on $weekday" else "every $weekday"
+            else -> how(repeat, every, days)
+        }
+        return how.replaceFirstChar { it.uppercase() } + " at " + time(c)
+    }
+
+    /** "Mon", "Mon and Fri", "Mon, Wed and Fri". */
+    private fun and(words: List<String>): String = if (words.size <= 1) words.joinToString("") else words.dropLast(1).joinToString(", ") + " and " + words.last()
+
+    private fun time(c: Calendar): String = SimpleDateFormat("h:mm a", Locale.getDefault()).format(c.time).lowercase()
 
     private fun dayIndex(c: Calendar): Int = c.get(Calendar.YEAR) * 400 + c.get(Calendar.DAY_OF_YEAR)
 }
@@ -193,7 +238,7 @@ class ReminderReceiver : BroadcastReceiver() {
                         if (n.remindAt > 0 && !n.inTrash) {
                             Reminders.notify(ctx, n)
                             if (n.repeat != Repeat.NONE) {
-                                n.remindAt = Repeat.next(n.remindAt, n.repeat, System.currentTimeMillis())
+                                n.remindAt = n.nextReminder(System.currentTimeMillis())
                                 Store.put(ctx, n, touch = false)
                                 Reminders.schedule(ctx, n)
                             }

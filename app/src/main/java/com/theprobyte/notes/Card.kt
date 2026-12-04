@@ -198,7 +198,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         meta.clear()
         countTicks()
         if (items > 0) meta.add(Meta(null, "$ticks of $items", ticks.toFloat() / items))
-        if (n.remindAt > 0) meta.add(Meta(Glyphs.G.BELL, Reminders.describe(n.remindAt, n.repeat).substringBefore(" ·")))
+        if (n.remindAt > 0) meta.add(Meta(Glyphs.G.BELL, Reminders.describe(n).substringBefore(" ·")))
         for (l in n.labels.take(2)) meta.add(Meta(null, l, tint = Store.labelTint(l)))
         if (n.labels.size > 2) meta.add(Meta(null, "+${n.labels.size - 2}"))
     }

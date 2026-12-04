@@ -1202,7 +1202,7 @@ object Merge {
         if (into.blocks.isEmpty() || into.blocks.last().kind == Block.RULE) into.blocks.add(Block.text())
         for (a in add.attachments) if (into.attachment(a.id) == null) into.attachments.add(a)
         for (l in add.labels) if (into.labels.none { it.equals(l, true) }) into.labels.add(l)
-        if (into.remindAt == 0L && add.remindAt > 0L) { into.remindAt = add.remindAt; into.repeat = add.repeat }
+        if (into.remindAt == 0L && add.remindAt > 0L) into.putReminder(add.reminder())
         if (into.color == 0) into.color = add.color
         into.tidyPics()
         from.trashed = now
