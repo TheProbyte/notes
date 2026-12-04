@@ -39,4 +39,27 @@ class ExportTest {
         assertEquals("Note", Export.fileName(Note()))
         assertEquals("Milk", Export.fileName(Note(body = "\nMilk\neggs")))
     }
+
+    @Test fun inAFolderPhotosAndVoiceNotesAreLinkedFromTheMediaFolder() {
+        val n = Note(title = "Song")
+        val photo = Attachment(kind = Attachment.IMAGE, file = "p.jpg", w = 100, h = 80)
+        n.attachments.add(photo)
+        n.attachments.add(Attachment(kind = Attachment.AUDIO, file = "v.m4a", ms = 74_000, transcript = "slow verse"))
+        n.tidyPics()
+        val md = Export.markdown(n, "media")
+        assertTrue(md, md.contains("![photo](media/p.jpg)"))
+        assertTrue(md, md.contains("[Voice note, 1:14](media/v.m4a)\n\n*Voice note:* slow verse"))
+    }
+
+    @Test fun twoNotesWithOneNameGetTwoFiles() {
+        val used = HashSet<String>()
+        assertEquals("Plan", Export.uniqueName("Plan", used))
+        assertEquals("Plan 2", Export.uniqueName("Plan", used))
+        assertEquals("plan 3", Export.uniqueName("plan", used))
+    }
+
+    @Test fun sendingPhotosAndVoiceNotesTogetherSaysAnyType() {
+        assertEquals("image/*", Send.mimeOf(listOf("image/jpeg", "image/gif")))
+        assertEquals("*/*", Send.mimeOf(listOf("image/jpeg", "audio/mp4")))
+    }
 }

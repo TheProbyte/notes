@@ -45,6 +45,15 @@ object Store {
     var labelRev = 0
         private set
 
+    /**
+     * The key locked notes are sealed with on the phone (the Keystore's; a plain one in tests). Sealing
+     * and opening happen on the writer, so the board never waits for it.
+     */
+    var lockKey: KeySource = DeviceKey
+
+    /** Whether each note was locked when last kept, so its history follows a lock put on or taken off. */
+    private val lockedAs = HashMap<String, Boolean>()
+
     fun all(): Collection<Note> = notes.values
     fun get(id: String?): Note? = if (id == null) null else notes[id]
 
@@ -60,11 +69,18 @@ object Store {
             val names = ArrayList<String>()
             val colors = HashMap<String, Int>()
             var rows = 0
+            // Locked notes kept readable (from before they were sealed, or while the key couldn't be had): sealed now.
+            val reseal = ArrayList<Note>()
             try {
                 d.readableDatabase.rawQuery("SELECT json FROM notes", null).use { c ->
                     while (c.moveToNext()) {
                         rows++
-                        try { read.add(Note.fromJson(org.json.JSONObject(c.getString(0)))) } catch (e: Exception) { }
+                        try {
+                            val stored = org.json.JSONObject(c.getString(0))
+                            val n = Note.fromJson(unseal(stored))
+                            read.add(n)
+                            if (n.locked && !Seal.isSealed(stored)) reseal.add(n)
+                        } catch (e: Exception) { }
                     }
                 }
                 d.readableDatabase.rawQuery("SELECT value FROM meta WHERE key = 'labels'", null).use { c ->
@@ -76,9 +92,12 @@ object Store {
             } catch (e: Exception) {
             }
             sweepHistory(d, System.currentTimeMillis())
+            migrateLocks(d, read, reseal)
             main.post {
                 notes.clear()
                 for (n in read) notes[n.id] = n
+                lockedAs.clear()
+                for (n in read) lockedAs[n.id] = n.locked
                 labelList.clear()
                 labelList.addAll(names)
                 labelColors = colors
@@ -116,15 +135,21 @@ object Store {
         val json = n.toJson().toString()
         val id = n.id
         val edited = n.edited
+        val locked = n.locked
+        val was = lockedAs.put(id, locked)
         writer.execute {
-            if (touch) db?.let { keepVersion(it, id, json, edited) }
+            // A locked note's words are sealed before they reach the disk; taking the lock off keeps them plainly again.
+            val stored = seal(json, locked)
+            if (touch) db?.let { keepVersion(it, id, json, stored, edited, locked) }
             try {
                 db?.writableDatabase?.insertWithOnConflict("notes", null, ContentValues().apply {
-                    put("id", id); put("json", json); put("edited", edited)
+                    put("id", id); put("json", stored); put("edited", edited)
                 }, SQLiteDatabase.CONFLICT_REPLACE)
             } catch (e: Exception) {
                 main.post { onWriteFailed?.invoke() }
             }
+            // Its earlier versions follow the lock.
+            if (was != null && was != locked) db?.let { resealHistory(it, id, locked) }
         }
         Widget.refresh(ctx)
         changed()
@@ -139,7 +164,8 @@ object Store {
         notes.remove(n.id)
         Reminders.cancel(ctx, n)
         val dir = media(ctx)
-        val files = n.attachments.map { it.file }.filter { f -> notes.values.none { o -> o.attachments.any { it.file == f } } }
+        val files = (n.attachments.map { it.file } + Seal.names(n.sealed)).filter { f -> notes.values.none { o -> o.attachments.any { it.file == f } || f in Seal.names(o.sealed) } }
+        lockedAs.remove(n.id)
         val id = n.id
         writer.execute {
             try { db?.writableDatabase?.delete("notes", "id = ?", arrayOf(id)) } catch (e: Exception) { }
@@ -158,7 +184,7 @@ object Store {
      */
     private fun sweepMedia(ctx: Context) {
         val used = HashSet<String>()
-        for (n in notes.values) for (a in n.attachments) used.add(a.file)
+        for (n in notes.values) { for (a in n.attachments) used.add(a.file); used.addAll(Seal.names(n.sealed)) }
         val dir = media(ctx)
         val cut = System.currentTimeMillis() - 24 * 3600 * 1000L
         writer.execute {
@@ -284,6 +310,7 @@ object Store {
         val id = n.id
         val json = n.toJson().toString()
         val edited = n.edited
+        val locked = n.locked
         writer.execute {
             val d = db ?: return@execute
             try {
@@ -291,7 +318,7 @@ object Store {
                 val key = History.key(o)
                 val newest = newestVersion(d, id)
                 when (History.onOpen(newest, key)) {
-                    History.Step.ADD -> addVersion(d, id, edited, System.currentTimeMillis(), true, key, json, o)
+                    History.Step.ADD -> addVersion(d, id, edited, System.currentTimeMillis(), true, key, seal(json, locked), o)
                     History.Step.SEAL -> d.writableDatabase.execSQL("UPDATE history SET sealed = 1 WHERE row = ?", arrayOf<Any>(newest!!.row))
                     else -> {}
                 }
@@ -306,10 +333,107 @@ object Store {
             val out = ArrayList<Version>()
             try {
                 db?.readableDatabase?.rawQuery("SELECT row, note, at, born, sealed, key, json FROM history WHERE note = ? ORDER BY row", arrayOf(id))?.use { c ->
-                    while (c.moveToNext()) out.add(Version(c.getLong(0), c.getString(1), c.getLong(2), c.getLong(3), c.getInt(4) != 0, c.getString(5), c.getString(6)))
+                    while (c.moveToNext()) {
+                        // A locked note's versions are opened here; one that can't be is left out.
+                        val o = try { unseal(org.json.JSONObject(c.getString(6))) } catch (e: Exception) { null } ?: continue
+                        if (Seal.isSealed(o)) continue
+                        out.add(Version(c.getLong(0), c.getString(1), c.getLong(2), c.getLong(3), c.getInt(4) != 0, c.getString(5), o.toString()))
+                    }
                 }
             } catch (e: Exception) { }
             main.post { done(out) }
+        }
+    }
+
+    /**
+     * Every note's earlier versions, for a backup: each as its note's id, when it was and began, and the
+     * note as it was. Called on a backup's own thread; waits for everything asked so far to be written.
+     */
+    fun versionsForBackup(): List<org.json.JSONObject> {
+        val out = ArrayList<org.json.JSONObject>()
+        val l = CountDownLatch(1)
+        writer.execute {
+            try {
+                db?.readableDatabase?.rawQuery("SELECT note, at, born, json FROM history ORDER BY row", null)?.use { c ->
+                    while (c.moveToNext()) try {
+                        val o = unseal(org.json.JSONObject(c.getString(3)))
+                        if (Seal.isSealed(o)) continue
+                        out.add(org.json.JSONObject().put("note", c.getString(0)).put("at", c.getLong(1)).put("born", c.getLong(2)).put("json", o))
+                    } catch (e: Exception) { }
+                }
+            } catch (e: Exception) { }
+            l.countDown()
+        }
+        l.await()
+        return out
+    }
+
+    /**
+     * Earlier versions from a backup (see [versionsForBackup]) join the history of notes that are here
+     * and have none yet, oldest first; ones past the 7 days are left out.
+     */
+    fun restoreVersions(versions: List<org.json.JSONObject>) {
+        if (versions.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val rows = versions.filter { notes.containsKey(it.optString("note")) && !History.expired(it.optLong("born"), now) }
+            .sortedBy { it.optLong("born") }
+        val locked = rows.map { it.optString("note") }.filter { notes[it]?.locked == true }.toHashSet()
+        if (rows.isEmpty()) return
+        writer.execute {
+            val d = db ?: return@execute
+            val has = HashMap<String, Boolean>()
+            for (v in rows) try {
+                val id = v.getString("note")
+                val fresh = has.getOrPut(id) {
+                    d.readableDatabase.rawQuery("SELECT 1 FROM history WHERE note = ? LIMIT 1", arrayOf(id)).use { !it.moveToFirst() }
+                }
+                if (!fresh) continue
+                val o = v.getJSONObject("json")
+                if (Seal.isSealed(o)) continue
+                addVersion(d, id, v.optLong("at"), v.optLong("born"), true, History.key(o), seal(o.toString(), id in locked), o)
+            } catch (e: Exception) { }
+        }
+    }
+
+    /** How much room the history takes in the database, and how many versions it holds; [done] on the main thread. */
+    fun historyRoom(done: (Long, Int) -> Unit) {
+        writer.execute {
+            var bytes = 0L
+            var count = 0
+            try {
+                db?.readableDatabase?.rawQuery("SELECT COUNT(*), COALESCE(SUM(LENGTH(json)), 0) FROM history", null)?.use { c ->
+                    if (c.moveToFirst()) { count = c.getInt(0); bytes = c.getLong(1) }
+                }
+            } catch (e: Exception) { }
+            main.post { done(bytes, count) }
+        }
+    }
+
+    /**
+     * Settings › Storage › Clear old history: every version started before [before] goes. [done] gets
+     * them (on the main thread), so the pill can put them back with [putBackHistory].
+     */
+    fun clearHistory(before: Long, done: (List<ContentValues>) -> Unit) {
+        writer.execute {
+            val gone = ArrayList<ContentValues>()
+            try {
+                val d = db?.writableDatabase
+                d?.rawQuery("SELECT row, note, at, born, sealed, key, json, files FROM history WHERE born < ?", arrayOf(before.toString()))?.use { c ->
+                    while (c.moveToNext()) gone.add(ContentValues().apply {
+                        put("row", c.getLong(0)); put("note", c.getString(1)); put("at", c.getLong(2)); put("born", c.getLong(3))
+                        put("sealed", c.getInt(4)); put("key", c.getString(5)); put("json", c.getString(6)); put("files", c.getString(7))
+                    })
+                }
+                d?.delete("history", "born < ?", arrayOf(before.toString()))
+            } catch (e: Exception) { }
+            main.post { done(gone) }
+        }
+    }
+
+    /** The versions [clearHistory] took, back where they were (the pill's undo). */
+    fun putBackHistory(rows: List<ContentValues>) {
+        writer.execute {
+            for (r in rows) try { db?.writableDatabase?.insertWithOnConflict("history", null, r, SQLiteDatabase.CONFLICT_IGNORE) } catch (e: Exception) { }
         }
     }
 
@@ -317,17 +441,18 @@ object Store {
     fun rememberVersion(n: Note, at: Long) {
         val id = n.id
         val json = n.toJson().toString()
+        val locked = n.locked
         writer.execute {
             val d = db ?: return@execute
             try {
                 val o = org.json.JSONObject(json)
-                addVersion(d, id, at, at, true, History.key(o), json, o)
+                addVersion(d, id, at, at, true, History.key(o), seal(json, locked), o)
             } catch (e: Exception) { }
         }
     }
 
     /** On the writer: [json] was just kept for note [id]; it joins the newest version, or starts the next one. */
-    private fun keepVersion(d: Db, id: String, json: String, edited: Long) {
+    private fun keepVersion(d: Db, id: String, json: String, stored: String, edited: Long, locked: Boolean) {
         try {
             val now = System.currentTimeMillis()
             var newest = newestVersion(d, id)
@@ -335,18 +460,20 @@ object Store {
                 // No history yet (a note last written more than a week ago, say): how it was before this edit comes first.
                 d.readableDatabase.rawQuery("SELECT json, edited FROM notes WHERE id = ?", arrayOf(id)).use { c ->
                     if (c.moveToFirst()) {
-                        val was = org.json.JSONObject(c.getString(0))
-                        addVersion(d, id, c.getLong(1), now, true, History.key(was), c.getString(0), was)
-                        newest = newestVersion(d, id)
+                        val was = unseal(org.json.JSONObject(c.getString(0)))
+                        if (!Seal.isSealed(was)) {
+                            addVersion(d, id, c.getLong(1), now, true, History.key(was), seal(was.toString(), locked), was)
+                            newest = newestVersion(d, id)
+                        }
                     }
                 }
             }
             val o = org.json.JSONObject(json)
             val key = History.key(o)
             when (History.onSave(newest, key, now)) {
-                History.Step.ADD -> addVersion(d, id, edited, now, false, key, json, o)
+                History.Step.ADD -> addVersion(d, id, edited, now, false, key, stored, o)
                 History.Step.REPLACE -> d.writableDatabase.update("history", ContentValues().apply {
-                    put("at", edited); put("key", key); put("json", json); put("files", History.files(o).joinToString("/"))
+                    put("at", edited); put("key", key); put("json", stored); put("files", History.files(o).joinToString("/"))
                 }, "row = ?", arrayOf(newest!!.row.toString()))
                 else -> {}
             }
@@ -385,6 +512,72 @@ object Store {
         out
     } catch (e: Exception) { null }
 
+    // ---- Locked notes, sealed on the disk (see Seal) ----
+
+    /** On the writer: a note's JSON as it's kept on the disk: sealed if it's locked (kept readable only if the key can't be had now). */
+    private fun seal(json: String, locked: Boolean): String {
+        if (!locked) return json
+        return try {
+            val o = org.json.JSONObject(json)
+            if (Seal.isSealed(o)) return json
+            val k = lockKey.key() ?: return json
+            Seal.close(o, k, Seal.DEVICE).toString()
+        } catch (e: Exception) { json }
+    }
+
+    /** On the writer: a note's JSON from the disk, opened if it was sealed on this phone (as it was if it can't be). */
+    private fun unseal(o: org.json.JSONObject): org.json.JSONObject {
+        if (Seal.kind(o) != Seal.DEVICE) return o
+        val k = lockKey.key() ?: return o
+        return Seal.open(o, k) ?: o
+    }
+
+    /** On the writer: [id]'s earlier versions sealed (or kept plainly again), as the note now is. */
+    private fun resealHistory(d: Db, id: String, locked: Boolean) {
+        try {
+            val rows = ArrayList<Pair<Long, String>>()
+            d.readableDatabase.rawQuery("SELECT row, json FROM history WHERE note = ?", arrayOf(id)).use { c ->
+                while (c.moveToNext()) rows.add(c.getLong(0) to c.getString(1))
+            }
+            for ((row, json) in rows) {
+                val stored = org.json.JSONObject(json)
+                // Already as it should be: left alone.
+                if (Seal.isSealed(stored) == locked) continue
+                val o = unseal(stored)
+                if (Seal.isSealed(o)) continue
+                val now = seal(o.toString(), locked)
+                if (now != json) d.writableDatabase.update("history", ContentValues().apply { put("json", now) }, "row = ?", arrayOf(row.toString()))
+            }
+        } catch (e: Exception) { }
+    }
+
+    /**
+     * On the writer, after reading: locked notes (and their history) still kept readable on the disk are
+     * sealed, and history kept sealed for a note no longer locked is kept plainly. What was overwritten is
+     * wiped from the database file (secure delete), and the journal emptied into it.
+     */
+    private fun migrateLocks(d: Db, read: List<Note>, reseal: List<Note>) {
+        // No key now (the Keystore busy, say): everything stays as it is, and this is tried again next time.
+        if (lockKey.key() == null) return
+        try {
+            for (n in reseal) {
+                val json = n.toJson().toString()
+                d.writableDatabase.update("notes", ContentValues().apply { put("json", seal(json, true)) }, "id = ?", arrayOf(n.id))
+            }
+            val locked = read.filter { it.locked }.map { it.id }.toHashSet()
+            val ids = HashSet<String>()
+            d.readableDatabase.rawQuery("SELECT DISTINCT note FROM history", null).use { c -> while (c.moveToNext()) ids.add(c.getString(0)) }
+            var changed = reseal.isNotEmpty()
+            for (id in ids) {
+                // Only notes whose history doesn't match: a locked one with a readable version, or an unlocked one with a sealed version.
+                val like = if (id in locked) "NOT LIKE" else "LIKE"
+                val off = d.readableDatabase.rawQuery("SELECT 1 FROM history WHERE note = ? AND json $like '%\"sealed\":{%' LIMIT 1", arrayOf(id)).use { it.moveToFirst() }
+                if (off) { resealHistory(d, id, id in locked); changed = true }
+            }
+            if (changed) d.readableDatabase.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+        } catch (e: Exception) { }
+    }
+
     /** Waits until everything asked for so far has been written (before a backup reads the files, say). */
     fun drain() {
         val l = CountDownLatch(1)
@@ -399,6 +592,8 @@ object Store {
         init { setWriteAheadLoggingEnabled(true) }
         override fun onOpen(db: SQLiteDatabase) {
             // Each note's earlier versions (see History): made here, so an older database gets it too.
+            // What's overwritten or deleted (a locked note's words before they were sealed) is wiped, not left in free pages.
+            try { db.rawQuery("PRAGMA secure_delete = ON", null).use { it.moveToFirst() } } catch (e: Exception) { }
             if (!db.isReadOnly) try {
                 db.execSQL("CREATE TABLE IF NOT EXISTS history (row INTEGER PRIMARY KEY AUTOINCREMENT, note TEXT NOT NULL, at INTEGER NOT NULL, " +
                     "born INTEGER NOT NULL, sealed INTEGER NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, files TEXT NOT NULL)")

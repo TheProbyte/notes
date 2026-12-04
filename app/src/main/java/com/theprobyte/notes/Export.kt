@@ -53,8 +53,13 @@ object Export {
 
     // ---- Markdown ----
 
-    /** [n] as Markdown: the title as `# `, headings below it, quotes, dividers, `- [ ]` lists, bold and italic, photos as `![photo](name)`. */
-    fun markdown(n: Note): String {
+    /**
+     * [n] as Markdown: the title as `# `, headings below it, quotes, dividers, `- [ ]` lists, bold and
+     * italic, photos as `![photo](name)`. With [media] (a folder beside it), photos point into it and
+     * each voice note is linked there too, its words under it.
+     */
+    fun markdown(n: Note, media: String? = null): String {
+        val dir = if (media == null) "" else "$media/"
         val parts = ArrayList<String>()
         if (n.title.isNotBlank()) parts.add("# " + n.title.trim().replace('\n', ' '))
         for (b in n.blocks) when (b.kind) {
@@ -76,13 +81,79 @@ object Export {
             Block.RULE -> parts.add("---")
             Block.CANVAS -> {
                 val lines = ArrayList<String>()
-                for (p in b.pics) n.attachment(p.id)?.let { lines.add("![photo](${it.file})") }
+                for (p in b.pics) n.attachment(p.id)?.let { lines.add("![photo]($dir${it.file})") }
                 for (c in b.captions) if (c.text.isNotBlank()) lines.add(escape(c.text.trim()).replace("\n", "  \n"))
                 if (lines.isNotEmpty()) parts.add(lines.joinToString("\n\n"))
             }
         }
-        for (v in n.voices) if (v.transcript.isNotBlank()) parts.add("*Voice note:* " + escape(v.transcript.trim()))
+        for (v in n.voices) {
+            if (media != null) parts.add("[Voice note, ${clock(v.ms)}]($dir${v.file})")
+            if (v.transcript.isNotBlank()) parts.add("*Voice note:* " + escape(v.transcript.trim()))
+        }
         return parts.joinToString("\n\n") + "\n"
+    }
+
+    private fun clock(ms: Long): String { val s = ms / 1000; return "${s / 60}:${(s % 60).toString().padStart(2, '0')}" }
+
+    // ---- Every note as Markdown, into a folder ----
+
+    /**
+     * Settings › Backups › Save everything as Markdown: a folder you pick gets one .md file per note
+     * (the trash left out) and a media folder beside them with their photos and voice notes, linked from
+     * each file. Locked notes go too only if you unlock with your fingerprint as it starts.
+     */
+    fun saveAll(host: MainActivity) {
+        host.openFolder { tree ->
+            if (tree == null || tree == Uri.EMPTY) return@openFolder
+            val anyLocked = Store.all().any { it.locked && !it.inTrash && it.sealed == null }
+            if (!anyLocked) { writeAll(host, tree, false); return@openFolder }
+            Locks.unlock(host, "Include locked notes?", cancelled = { writeAll(host, tree, false) }) { writeAll(host, tree, true) }
+        }
+    }
+
+    private fun writeAll(host: MainActivity, tree: Uri, withLocked: Boolean) {
+        val notes = Store.all().filter { !it.inTrash && it.sealed == null && (withLocked || !it.locked) }.map { it.copy() }
+        val left = Store.all().count { !it.inTrash && it.locked && !withLocked }
+        val app = host.applicationContext
+        host.note("Saving…")
+        Thread {
+            var saved = 0
+            val ok = try {
+                val root = Docs.root(tree)
+                val there = Docs.list(app, tree, root)
+                val media = Docs.dir(app, tree, root, Backup.MEDIA)
+                val mediaThere = Docs.list(app, tree, media)
+                val have = mediaThere.map { it.name }.toHashSet()
+                val names = HashSet<String>()
+                for (n in notes) {
+                    val name = uniqueName(fileName(n), names) + ".md"
+                    val md = markdown(n, Backup.MEDIA)
+                    Docs.write(app, root, name, "text/markdown", there) { it.write(md.toByteArray()) }
+                    for (a in n.attachments) {
+                        if (!BackupFormat.safeName(a.file) || !have.add(a.file)) continue
+                        val f = Media.file(app, a.file)
+                        if (f.exists()) Docs.write(app, media, a.file, Media.mime(a.file), mediaThere) { o -> f.inputStream().use { it.copyTo(o) } }
+                    }
+                    saved++
+                }
+                true
+            } catch (e: Exception) { false }
+            host.runOnUiThread {
+                host.undo.note(when {
+                    !ok && saved == 0 -> "Couldn't write to that folder"
+                    !ok -> "Saved $saved notes, then the folder stopped taking them"
+                    else -> "Saved $saved ${if (saved == 1) "note" else "notes"} as Markdown" + if (left > 0) " ($left locked left out)" else ""
+                }, 4000L)
+            }
+        }.start()
+    }
+
+    /** [base], or "[base] 2", "[base] 3"… if it's been used already. */
+    fun uniqueName(base: String, used: MutableSet<String>): String {
+        var name = base
+        var k = 2
+        while (!used.add(name.lowercase())) name = "$base ${k++}"
+        return name
     }
 
     /** Lines an older note made into headings with a heading span get Markdown's heading marks. */
@@ -377,5 +448,78 @@ object Export {
                 if (info.size.width > want) dec.setTargetSize(want, (info.size.height * want.toFloat() / info.size.width).toInt().coerceAtLeast(1))
             }.also { bitmaps.add(it) }
         } catch (e: Exception) { null }
+    }
+}
+
+/**
+ * A note's Send: a small menu of how it goes to another app. As words (its text, and its photos), as a
+ * PDF (made on the phone, handed over once), or with its voice notes too. A locked note asks for your
+ * fingerprint first. Nothing is sent by Notes itself: Android's share sheet hands it to the app you pick.
+ */
+object Send {
+    /** Asks for the fingerprint if [n] is locked, then opens the menu over [screen] from [anchor]. */
+    fun choose(host: MainActivity, screen: Screen, anchor: android.view.View, n: Note) {
+        if (n.locked) Locks.unlock(host, Locks.name(n)) { menu(host, screen, anchor, n) } else menu(host, screen, anchor, n)
+    }
+
+    fun menu(host: MainActivity, screen: Screen, anchor: android.view.View, n: Note) {
+        val rows = ArrayList<MenuPop.Row>()
+        rows.add(MenuPop.Row("As words", Glyphs.G.TEXT, detail = if (n.images.isNotEmpty()) "with photos" else null) { words(host, n) })
+        rows.add(MenuPop.Row("As a PDF", Glyphs.G.NOTE) { pdf(host, n) })
+        if (n.voices.isNotEmpty()) rows.add(MenuPop.Row("With voice notes", Glyphs.G.MIC, detail = n.voices.size.toString()) { words(host, n, voices = true) })
+        MenuPop(host, anchor, rows, { host.note(it) }).open(screen)
+    }
+
+    /** The note's words (and its photos); with [voices], its voice notes go too, as files. */
+    fun words(host: MainActivity, n: Note, voices: Boolean = false) {
+        val text = n.plain()
+        val files = n.images + if (voices) n.voices else emptyList()
+        val uris = files.map { Media.shareUri(it) }
+        val i = when {
+            uris.isEmpty() -> android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
+            uris.size == 1 -> android.content.Intent(android.content.Intent.ACTION_SEND).setType(Media.mime(files[0].file)).putExtra(android.content.Intent.EXTRA_STREAM, uris[0])
+            else -> android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE).setType(mimeOf(files.map { Media.mime(it.file) }))
+                .putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, ArrayList(uris))
+        }
+        hand(host, i, uris, text, n.title)
+    }
+
+    /** The note as a PDF, made in the background into Notes' cache and handed over through its own provider. */
+    fun pdf(host: MainActivity, n: Note) {
+        val copy = n.copy()
+        val app = host.applicationContext
+        host.note("Making the PDF…")
+        Thread {
+            val f = try {
+                val dir = java.io.File(app.cacheDir, "send").also { it.mkdirs() }
+                // Only the newest is kept.
+                for (old in dir.listFiles() ?: emptyArray()) old.delete()
+                val out = java.io.File(dir, Export.fileName(copy).replace(Regex("[^\\p{L}\\p{N} _-]"), "").trim().ifEmpty { "Note" } + ".pdf")
+                out.outputStream().use { Export.pdf(app, copy, it) }
+                out
+            } catch (e: Exception) { null }
+            host.runOnUiThread {
+                if (f == null) { host.note("Couldn't make the PDF"); return@runOnUiThread }
+                val uri = Media.sendUri(f.name)
+                val i = android.content.Intent(android.content.Intent.ACTION_SEND).setType("application/pdf").putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                hand(host, i, listOf(uri), null, copy.title)
+            }
+        }.start()
+    }
+
+    private fun hand(host: MainActivity, i: android.content.Intent, uris: List<Uri>, text: String?, title: String) {
+        if (!text.isNullOrBlank()) i.putExtra(android.content.Intent.EXTRA_TEXT, text)
+        if (title.isNotBlank()) i.putExtra(android.content.Intent.EXTRA_SUBJECT, title)
+        if (uris.isNotEmpty()) {
+            i.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            i.clipData = android.content.ClipData.newRawUri("", uris[0]).also { c -> for (u in uris.drop(1)) c.addItem(android.content.ClipData.Item(u)) }
+        }
+        host.launchOutside(android.content.Intent.createChooser(i, null))
+    }
+
+    /** One type for several files: any image for photos only, anything at all otherwise. */
+    fun mimeOf(types: List<String>): String {
+        val tops = types.map { it.substringBefore('/') }.toSet()
+        return if (tops.size == 1) tops.first() + "/*" else "*/*"
     }
 }

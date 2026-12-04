@@ -351,6 +351,9 @@ object Media {
         return File(dir, name) to Uri.parse("content://$AUTHORITY/capture/$name")
     }
 
+    /** The address another app is handed to read a file made to send (a note as a PDF, in the cache's "send"). */
+    fun sendUri(name: String): Uri = Uri.parse("content://$AUTHORITY/send/" + Uri.encode(name))
+
     /** The address another app is handed to read one of a note's files (sharing a note with its photos). */
     fun shareUri(a: Attachment): Uri = Uri.parse("content://$AUTHORITY/media/${a.file}")
 
@@ -389,6 +392,7 @@ class MediaProvider : ContentProvider() {
         if (name.contains('/') || name.startsWith(".")) return null
         return when (seg[0]) {
             "capture" -> File(File(ctx.cacheDir, "capture"), name)
+            "send" -> File(File(ctx.cacheDir, "send"), name)
             "media" -> File(Store.media(ctx), name)
             else -> null
         }
@@ -403,7 +407,7 @@ class MediaProvider : ContentProvider() {
             else ParcelFileDescriptor.MODE_READ_ONLY)
     }
 
-    override fun getType(uri: Uri): String = Media.mime(uri.lastPathSegment ?: "")
+    override fun getType(uri: Uri): String = (uri.lastPathSegment ?: "").let { if (it.endsWith(".pdf")) "application/pdf" else Media.mime(it) }
 
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? {
         val f = fileFor(uri) ?: return null

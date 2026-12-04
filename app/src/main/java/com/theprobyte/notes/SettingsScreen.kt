@@ -23,7 +23,8 @@ enum class SettingsPage(val title: String) {
     FEEL("Lists and feel"),
     LABELS("Labels"),
     BACKUP("Backups"),
-    IMPORT("From Google Keep"),
+    STORAGE("Storage"),
+    IMPORT("Import"),
     APP("Default notes app"),
     UPDATES("Updates"),
     HELP("Help"),
@@ -44,9 +45,16 @@ object SettingsIndex {
         Entry(SettingsPage.FEEL, "snooze", "Snooze", "snooze reminder later notification evening minutes hour"),
         Entry(SettingsPage.LABELS, "labels", "Labels", "labels tags rename delete new"),
         Entry(SettingsPage.BACKUP, "auto", "Daily backups", "backup automatic folder daily syncthing"),
+        Entry(SettingsPage.BACKUP, "last", "Last backup", "backup last result stopped failed worked error"),
+        Entry(SettingsPage.BACKUP, "markdown", "Save everything as Markdown", "markdown md export folder files text obsidian all"),
+        Entry(SettingsPage.BACKUP, "password", "Backup password", "backup password lock locked encrypt seal secret key"),
         Entry(SettingsPage.BACKUP, "save", "Save a backup", "backup save export zip file"),
         Entry(SettingsPage.BACKUP, "restore", "Restore from a backup", "restore import backup zip"),
+        Entry(SettingsPage.STORAGE, "room", "Storage", "storage space room size big photos gifs voice database disk full"),
+        Entry(SettingsPage.STORAGE, "biggest", "Biggest notes", "biggest largest notes size storage space"),
+        Entry(SettingsPage.STORAGE, "clear", "Clear old history", "clear history versions old storage space delete"),
         Entry(SettingsPage.IMPORT, "keep", "Import from Google Keep", "keep google takeout import zip bring over"),
+        Entry(SettingsPage.IMPORT, "markdown", "Markdown or text files", "import markdown md text txt files folder obsidian bring in"),
         Entry(SettingsPage.APP, "role", "Default notes app", "default notes app role lock screen stylus new note"),
         Entry(SettingsPage.UPDATES, "update", "Updates", "update check new version release download install latest"),
         Entry(SettingsPage.HELP, "crash", "Crash log", "crash log error bug claude"),
@@ -251,8 +259,8 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         val last = prefs.lastBackup
         val backedUp = prefs.backupFolder != null && System.currentTimeMillis() - last < 3 * 86_400_000L
         cards.addView(SettingsUi.card(context, count, if (notes.size == 1) "Note" else "Notes",
-            if (prefs.backupFolder == null) "Not backed up yet" else "Backed up " + SettingsUi.ago(last),
-            if (backedUp) Retro.TEAL else Retro.BRICK) { open(SettingsPage.BACKUP) },
+            if (prefs.backupFolder == null) "Not backed up yet" else if (prefs.backupProblem.isNotEmpty()) "Backups have stopped" else "Backed up " + SettingsUi.ago(last),
+            if (backedUp && prefs.backupProblem.isEmpty()) Retro.TEAL else Retro.BRICK) { open(SettingsPage.BACKUP) },
             LinearLayout.LayoutParams(0, Ui.MATCH, 1f).apply { rightMargin = (10 * d).toInt() })
         val ver = Ui.text(context, BuildInfo.version(context), 22f, Fonts.display, Retro.INK).apply { setPadding(0, (8 * d).toInt(), 0, (6 * d).toInt()) }
         val f = Updater.found
@@ -268,19 +276,20 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             SettingsUi.tile(context, Glyphs.G.CHECKLIST, Retro.AVOCADO, "Lists and feel", (if (prefs.tickedToBottom) "Ticked items go down" else "Ticked items stay") + " · vibration") { open(SettingsPage.FEEL) },
             SettingsUi.tile(context, Glyphs.G.LABEL, Retro.MUSTARD, "Labels", when (Store.labels.size) { 0 -> "None yet"; 1 -> "1 label"; else -> "${Store.labels.size} labels" }) { open(SettingsPage.LABELS) },
             SettingsUi.tile(context, Glyphs.G.RESTORE, Retro.TEAL, "Backups", if (prefs.backupFolder == null) "Off · pick a folder" else "Every day · " + (Backup.folderName(context) ?: "your folder")) { open(SettingsPage.BACKUP) },
-            SettingsUi.tile(context, Glyphs.G.DOWNLOAD, Retro.AVOCADO, "From Google Keep", "Bring your notes over") { open(SettingsPage.IMPORT) },
+            SettingsUi.tile(context, Glyphs.G.DOWNLOAD, Retro.AVOCADO, "Import", "Google Keep, Markdown or text") { open(SettingsPage.IMPORT) },
             SettingsUi.tile(context, Glyphs.G.NOTE, Retro.MUSTARD, "Default notes app", when (role) { Roles.State.HELD -> "Notes is yours"; Roles.State.AVAILABLE -> "Tap to choose Notes"; Roles.State.NONE -> "Not offered here" }) { open(SettingsPage.APP) },
             SettingsUi.tile(context, Glyphs.G.TRASH, Retro.BRICK, "Trash", if (trash == 0) "Empty" else "$trash · kept 7 days") {
                 host.popTo { it is BoardScreen }
                 (host.top() as? BoardScreen)?.demoPlace("trash")
             },
+            SettingsUi.tile(context, Glyphs.G.LAYERS, Retro.TEAL, "Storage", "Room photos, voice notes and history take") { open(SettingsPage.STORAGE) },
             SettingsUi.tile(context, Glyphs.G.CODE, Retro.ORANGE, "Help", "About, crash log") { open(SettingsPage.HELP) },
         )
         for (i in tiles.indices step 2) {
             val row = Ui.hbox(context)
             row.gravity = Gravity.TOP
             row.addView(tiles[i], LinearLayout.LayoutParams(0, Ui.MATCH, 1f).apply { rightMargin = (10 * d).toInt() })
-            row.addView(tiles[i + 1], LinearLayout.LayoutParams(0, Ui.MATCH, 1f))
+            row.addView(tiles.getOrNull(i + 1) ?: View(context), LinearLayout.LayoutParams(0, Ui.MATCH, 1f))
             list.addView(row, Ui.lp(bottom = (10 * d).toInt()))
             parts.add(row)
         }
@@ -369,6 +378,7 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
             SettingsPage.FEEL -> feel()
             SettingsPage.LABELS -> labels()
             SettingsPage.BACKUP -> backups()
+            SettingsPage.STORAGE -> storage()
             SettingsPage.IMPORT -> import()
             SettingsPage.APP -> role()
             SettingsPage.UPDATES -> updates()
@@ -515,24 +525,119 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
     private fun backups() {
         val folder = Backup.folderName(context)
         val last = prefs.lastBackup
-        if (folder == null) {
-            group(keep("auto", SettingsUi.link(context, "Daily backups: off", "Pick a folder once (Syncthing's, say); Notes saves every note and photo there each day and keeps 7") { pickFolder() }))
-        } else {
+        if (folder == null && prefs.backupFolder != null) {
+            // The folder is set but can't be reached any more (deleted, or the permission taken back).
             group(
-                keep("auto", Ui.row(context, "Daily backups: on", "To $folder · last " + SettingsUi.ago(last),
-                    Ui.link(context, "Stop", Retro.DIM) { prefs.backupFolder = null; host.note("Daily backups are off"); build() })),
+                keep("auto", SettingsUi.link(context, "Daily backups: the folder is gone", "Pick a folder again, and backups carry on") { pickFolder() }),
+                keep("last", Ui.row(context, "Last backup", Backup.lastResult(context) + if (last > 0) " · last worked " + SettingsUi.ago(last) else "")),
+            )
+        } else if (folder == null) {
+            group(keep("auto", SettingsUi.link(context, "Daily backups: off", "Pick a folder once (Syncthing's, say); Notes saves every note there each day and keeps 7, with each photo kept once beside them") { pickFolder() }))
+        } else {
+            val problem = prefs.backupProblem
+            group(
+                keep("auto", Ui.row(context, "Daily backups: on", "To $folder",
+                    Ui.link(context, "Stop", Retro.DIM) { prefs.backupFolder = null; prefs.backupProblem = ""; host.note("Daily backups are off"); build() })),
+                // How the last one went, in plain words (and the way to fix it, if it didn't work).
+                keep("last", if (problem.isEmpty()) Ui.row(context, "Last backup", Backup.lastResult(context))
+                else Ui.row(context, "Last backup didn't work", Backup.lastResult(context) + " · tried " + SettingsUi.ago(prefs.backupTried),
+                    Ui.link(context, "Pick", Retro.BRICK) { pickFolder() })),
                 SettingsUi.link(context, "Back up now", null) {
                     host.note("Backing up…")
-                    Backup.auto(context, force = true) { ok -> host.note(if (ok == true) "Backed up" else "Couldn't write to that folder. Pick it again"); build() }
+                    Backup.auto(context, force = true) { ok -> host.note(if (ok == true) "Backed up" else if (ok == null) "A backup is being written already" else BackupStatus.words(prefs.backupProblem)); build() }
                 },
                 SettingsUi.link(context, "Another folder", null) { pickFolder() },
             )
         }
         list.addView(note("Pick a folder a sync app keeps off the phone, so the backup survives losing it."), Ui.lp())
+        // The backup password: locked notes go into backups sealed with it.
+        val has = Backup.hasPassword(context)
+        val waiting = Backup.waiting().size
+        val rows = ArrayList<View>()
+        rows.add(keep("password", if (!has) SettingsUi.link(context, "Backup password", "Set one, and locked notes go into backups sealed with it") { setPassword() }
+            else Ui.row(context, "Backup password: set", "Locked notes go into backups sealed with it", Ui.link(context, "Change", Retro.DIM) { setPassword() })))
+        if (has) rows.add(SettingsUi.link(context, "Stop using it", "Locked notes go into backups readable again") {
+            val was = Backup.clearPassword(context)
+            build()
+            host.undo.show("Backup password taken off") { Backup.putPassword(context, was); build() }
+        })
+        if (waiting > 0) rows.add(keep("waiting", SettingsUi.link(context, if (waiting == 1) "1 locked note waits for its password" else "$waiting locked notes wait for their password",
+            "Restored from a backup: type that backup's password to open them") { openWaiting() }))
+        group(*rows.toTypedArray())
+        list.addView(note(if (!has) "Locked notes are readable in backups until you set a password."
+            else "Keep it somewhere safe: Notes can't get it back, and without it locked notes in backups stay sealed. Each backup keeps the password it was made with."), Ui.lp())
         group(
-            keep("save", SettingsUi.link(context, "Save a backup…", "One zip with every note and photo, wherever you pick") { saveCopy() }),
-            keep("restore", SettingsUi.link(context, "Restore from a backup…", "Adds what's missing; a note in both keeps the newer copy") { restore() }),
+            keep("save", SettingsUi.link(context, "Save a backup…", "One zip with every note, photo, setting and the last 7 days of history, wherever you pick") { saveCopy() }),
+            keep("restore", SettingsUi.link(context, "Restore from a backup…", "Adds what's missing; a note in both keeps the newer copy. Your settings come back too") { restore() }),
         )
+        gap()
+        group(keep("markdown", SettingsUi.link(context, "Save everything as Markdown…", "One .md file per note in a folder you pick, photos and voice notes beside them") { Export.saveAll(host) }))
+        list.addView(note("Readable by any notes app, for keeping or moving elsewhere. Locked notes go too only if you unlock with your fingerprint as it starts."), Ui.lp())
+    }
+
+    /** A sheet for a password: its words, the field (and a second to type it again), and the button. */
+    private fun passwordSheet(title: String, words: String, twice: Boolean, button: String, onClosed: () -> Unit = {},
+                              go: (Sheet, android.widget.EditText, android.widget.EditText?) -> Unit): Sheet {
+        val s = Sheet(context, onClosed)
+        addView(s, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
+        s.body.addView(Ui.title(context, title, 24f), Ui.lp(bottom = (8 * d).toInt()))
+        s.body.addView(Ui.text(context, words, 14f, Fonts.body, Retro.DIM), Ui.lp(bottom = (14 * d).toInt()))
+        val one = Ui.input(context, "Password", secret = true)
+        s.body.addView(Ui.pill(context, null, one).apply { setPadding((16 * d).toInt(), (10 * d).toInt(), (16 * d).toInt(), (10 * d).toInt()) }, Ui.lp(bottom = (10 * d).toInt()))
+        val two = if (twice) Ui.input(context, "Once more", secret = true).also {
+            s.body.addView(Ui.pill(context, null, it).apply { setPadding((16 * d).toInt(), (10 * d).toInt(), (16 * d).toInt(), (10 * d).toInt()) }, Ui.lp(bottom = (10 * d).toInt()))
+        } else null
+        s.body.addView(Ui.button(context, button, filled = true, glyph = Glyphs.G.LOCK) { go(s, one, two) }, Ui.lp(h = (52 * d).toInt(), top = (4 * d).toInt()))
+        s.open()
+        host.showKeyboard(one)
+        return s
+    }
+
+    /** The password's characters, taken out of the field and wiped from it. */
+    private fun take(e: android.widget.EditText): CharArray {
+        val t = e.text
+        val out = CharArray(t.length) { t[it] }
+        t.clear()
+        return out
+    }
+
+    private fun setPassword() {
+        passwordSheet("Backup password", "Locked notes go into backups sealed with it, so a backup opened on a new phone asks for it. " +
+            "Notes keeps only a key made from it, never the password, and can't get it back for you.", true, "Use it") { s, one, two ->
+            if (one.text.length < 8) { Ui.shake(one); host.note("At least 8 characters"); return@passwordSheet }
+            if (two != null && two.text.toString() != one.text.toString()) { Ui.shake(two); host.note("The two don't match"); return@passwordSheet }
+            val pw = take(one)
+            two?.text?.clear()
+            host.hideKeyboard()
+            s.close()
+            host.note("Making its key…")
+            Thread {
+                val ok = try { Backup.setPassword(context, pw) } catch (e: Exception) { false }
+                main.post {
+                    host.note(if (ok) "Set. Locked notes are sealed from the next backup on" else "Couldn't keep it on this phone")
+                    build()
+                    // The next backup seals them now, rather than tomorrow.
+                    if (ok && prefs.backupFolder != null) Backup.auto(context, force = true) { build() }
+                }
+            }.start()
+        }
+    }
+
+    private fun openWaiting() {
+        val n = Backup.waiting().size
+        passwordSheet("Locked notes", (if (n == 1) "1 locked note" else "$n locked notes") + " came from a backup sealed with its password. Type it to open them here.",
+            false, "Open them") { s, one, _ ->
+            if (one.text.isEmpty()) { Ui.shake(one); return@passwordSheet }
+            val pw = take(one)
+            host.note("Opening…")
+            Backup.openWaiting(context, pw) { opened, left ->
+                if (opened == 0) { Ui.shake(one); host.note("That isn't the password"); return@openWaiting }
+                host.hideKeyboard()
+                s.close()
+                host.note("Opened $opened" + if (left > 0) ", $left still wait for another password" else "")
+                build()
+            }
+        }
     }
 
     private fun pickFolder() {
@@ -542,25 +647,19 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
                 context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             } catch (e: Exception) { }
             prefs.backupFolder = uri.toString()
+            prefs.backupSince = System.currentTimeMillis()
+            prefs.backupProblem = ""
             build()
             host.note("Backing up…")
-            Backup.auto(context, force = true) { ok -> host.note(if (ok == true) "Backed up. It happens every day from now on" else "Couldn't write to that folder"); build() }
+            Backup.auto(context, force = true) { ok -> host.note(if (ok == true) "Backed up. It happens every day from now on" else BackupStatus.words(prefs.backupProblem)); build() }
         }
     }
 
     private fun saveCopy() {
         host.createFile(Backup.fileName(), "application/zip") { uri ->
             if (uri == null) return@createFile
-            Store.drain()
-            val notes = Store.all().map { it.copy() }
-            val labels = ArrayList(Store.labels)
             host.note("Saving…")
-            Thread {
-                val ok = try {
-                    context.contentResolver.openOutputStream(uri, "wt")?.use { Backup.write(context, notes, labels, it) } != null
-                } catch (e: Exception) { false }
-                main.post { host.note(if (ok) "Saved ${notes.size} notes" else "Couldn't save there") }
-            }.start()
+            Backup.saveCopy(context, uri) { n -> host.note(if (n != null) "Saved $n notes" else "Couldn't save there") }
         }
     }
 
@@ -568,17 +667,131 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
         host.openFile("application/zip") { uri ->
             if (uri == null) return@openFile
             host.note("Reading the backup…")
+            val folder = prefs.backupFolder?.let { Uri.parse(it) }
             Thread {
                 val got = try { Backup.read(context, uri) } catch (e: Exception) { null }
+                // A daily backup's photos are in the folder beside it: the backup folder here, if it's that one.
+                if (got != null && folder != null) Backup.fetchMedia(context, folder, got)
                 main.post {
-                    if (got == null || got.first.isEmpty()) { host.note("That isn't a Notes backup"); return@post }
-                    val r = Backup.merge(context, got.first, got.second)
-                    Reminders.scheduleAll(context)
-                    host.note(if (r.added == 0 && r.updated == 0) "Everything in it is here already" else "Added ${r.added}, brought ${r.updated} up to date")
-                    build()
+                    if (got == null || got.notes.isEmpty()) { host.note("That isn't a Notes backup"); return@post }
+                    if (got.missing.isEmpty()) { unseal(got); return@post }
+                    // Its photos and voice notes are elsewhere: the folder it came from is asked for once.
+                    host.undo.note("Now pick the folder the backup is in, so its photos come too", 4000L)
+                    host.openFolder { tree ->
+                        if (tree == null || tree == Uri.EMPTY) { unseal(got); return@openFolder }
+                        Thread {
+                            Backup.fetchMedia(context, tree, got)
+                            main.post { unseal(got) }
+                        }.start()
+                    }
                 }
             }.start()
         }
+    }
+
+    /**
+     * Locked notes sealed with the backup's password: asked for in a sheet. Without it (or with the wrong
+     * one) they come in still sealed, kept until it's typed in Settings › Backups, never dropped.
+     */
+    private fun unseal(got: Backup.Read) {
+        val n = got.sealed
+        if (n == 0) { restored(got); return }
+        var done = false
+        passwordSheet("Locked notes in it", (if (n == 1) "1 locked note is" else "$n locked notes are") + " sealed with the backup's password. " +
+            "Type it to open them here, or pull this down to keep them sealed and open them later in Settings › Backups.", false, "Open them",
+            onClosed = { if (!done) { done = true; restored(got) } }) { s, one, _ ->
+            if (one.text.isEmpty()) { Ui.shake(one); return@passwordSheet }
+            val pw = take(one)
+            host.note("Opening…")
+            Thread {
+                val ok = try { Backup.openRead(context, got, pw) } catch (e: Exception) { false }
+                main.post {
+                    if (!ok) { Ui.shake(one); host.note("That isn't the password"); return@post }
+                    host.hideKeyboard()
+                    done = true
+                    s.close()
+                    restored(got)
+                }
+            }.start()
+        }
+    }
+
+    /** A backup that's been read goes in; the pill says what came. */
+    private fun restored(got: Backup.Read) {
+        val r = Backup.merge(context, got)
+        Reminders.scheduleAll(context)
+        val lost = if (got.missing.isEmpty()) "" else " (${got.missing.size} photos or voice notes weren't found)"
+        val sealed = got.sealed
+        if (sealed > 0) {
+            host.undo.show("Added ${r.added}, brought ${r.updated} up to date; $sealed locked notes wait for their password", "OPEN", forMs = 7000L) { openWaiting() }
+            build()
+            if (Backup.restoreSettings(context, got)) postDelayed({ host.recreateToSettings(SettingsPage.BACKUP) }, 7400)
+            return
+        }
+        host.undo.note((if (r.added == 0 && r.updated == 0) "Everything in it is here already" else "Added ${r.added}, brought ${r.updated} up to date") + lost, 4000L)
+        build()
+        // Its settings come back too; a new look needs Notes to redraw itself, once the pill's been read.
+        if (Backup.restoreSettings(context, got)) postDelayed({ host.recreateToSettings(SettingsPage.BACKUP) }, 2400)
+    }
+
+    // ---- Storage ----
+
+    /** What the Storage page last counted (counted again each time it's opened). */
+    private var room: Storage.Room? = null
+    private var counting = false
+
+    private fun storage() {
+        val r = room
+        if (r == null) {
+            list.addView(keep("room", note("Counting…")), Ui.lp())
+            if (!counting) {
+                counting = true
+                Storage.count(context) { got -> counting = false; room = got; if (isAttachedToWindow) build() }
+            }
+            return
+        }
+        fun count(n: Int, one: String, many: String) = if (n == 1) "1 $one" else "$n $many"
+        val total = r.photos + r.gifs + r.voice + r.leftovers + r.db
+        list.addView(Ui.text(context, Storage.words(total), 34f, Fonts.display, Retro.INK).apply { setPadding((6 * d).toInt(), 0, 0, 0) }, Ui.lp())
+        list.addView(note("Notes takes this much of the phone, all told."), Ui.lp())
+        val rows = arrayListOf<View>(
+            Ui.row(context, "Photos", count(r.photoCount, "photo", "photos") + " · " + Storage.words(r.photos)),
+            Ui.row(context, "GIFs", count(r.gifCount, "GIF", "GIFs") + " · " + Storage.words(r.gifs)),
+            Ui.row(context, "Voice notes", count(r.voiceCount, "voice note", "voice notes") + " · " + Storage.words(r.voice)),
+            Ui.row(context, "The notes themselves", "Words, lists and drawings, with their history · " + Storage.words(r.db)),
+            Ui.row(context, "History", count(r.versions, "earlier version", "earlier versions") + " · " + Storage.words(r.history) + " of the above"),
+        )
+        if (r.leftovers > 0) rows.add(Ui.row(context, "Kept for history", "Photos only earlier versions show, and ones about to go · " + Storage.words(r.leftovers)))
+        list.addView(keep("room", SettingsUi.group(context, rows)), Ui.lp())
+        gap()
+        val big = r.biggest.mapNotNull { (id, size) -> Store.get(id)?.let { it to size } }.filter { it.second > 0 }
+        if (big.isNotEmpty()) {
+            list.addView(Ui.label(context, "Biggest notes").apply { setPadding((6 * d).toInt(), 0, 0, (8 * d).toInt()) }, Ui.lp())
+            val notes = big.map { (n, size) ->
+                val name = if (n.locked) Locks.name(n) else Sort.name(n).ifBlank { "Note" }
+                val what = listOfNotNull(
+                    n.images.size.takeIf { it > 0 }?.let { count(it, "photo", "photos") },
+                    n.voices.size.takeIf { it > 0 }?.let { count(it, "voice note", "voice notes") },
+                    if (n.inTrash) "in the trash" else if (n.archived) "archived" else null,
+                ).joinToString(" · ")
+                SettingsUi.link(context, name, Storage.words(size) + if (what.isNotEmpty()) " · $what" else "") {
+                    // Opened on the board (a locked one asks for your fingerprint first).
+                    host.openNote(n.id)
+                }
+            }
+            list.addView(keep("biggest", SettingsUi.group(context, notes)), Ui.lp())
+            gap()
+        }
+        val clear = HoldPill(context, "Hold to clear history older than a day", Retro.BRICK, 900L, { host.note(it) }) {
+            Store.clearHistory(System.currentTimeMillis() - 24 * 3600_000L) { gone ->
+                room = null
+                build()
+                if (gone.isEmpty()) { host.note("There was none older than a day"); return@clearHistory }
+                host.undo.show("Cleared ${count(gone.size, "earlier version", "earlier versions")}") { Store.putBackHistory(gone); room = null; build() }
+            }
+        }.apply { glyph = Glyphs.G.HISTORY }
+        list.addView(keep("clear", clear), Ui.lp(h = (52 * d).toInt()))
+        list.addView(note("Each note keeps its earlier versions for 7 days, then they go by themselves. Clearing keeps today's."), Ui.lp())
     }
 
     // ---- Google Keep ----
@@ -586,6 +799,52 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
     private fun import() {
         group(keep("keep", SettingsUi.link(context, "Import from Google Takeout…", "Pick the Takeout zip with Keep in it") { importKeep() }))
         list.addView(note("At takeout.google.com, untick everything but Keep, choose “Export once”, and download the zip it emails you. Labels, colours, pins, lists, photos and voice notes come over. Importing again skips what's already here."), Ui.lp())
+        group(
+            keep("markdown", SettingsUi.link(context, "Markdown or text files…", "Pick one or several; each becomes a note") { importMarkdown() }),
+            SettingsUi.link(context, "A folder of them…", "Every .md and .txt in it, with the photos they show") { importMarkdownFolder() },
+        )
+        list.addView(note("Headings, lists with ticks, quotes, dividers, bold and italic come over as they were. Photos come from a folder only, where they sit beside the files. Notes saved as Markdown from Settings › Backups come back whole."), Ui.lp())
+    }
+
+    private fun importMarkdown() {
+        host.openFiles(arrayOf("text/markdown", "text/x-markdown", "text/plain", "text/*", "application/octet-stream")) { uris ->
+            if (uris.isEmpty()) return@openFiles
+            host.note("Reading…")
+            Thread {
+                val r = try { MarkdownFiles.read(context, uris) } catch (e: Exception) { null }
+                main.post { broughtIn(r) }
+            }.start()
+        }
+    }
+
+    private fun importMarkdownFolder() {
+        host.openFolder { tree ->
+            if (tree == null || tree == Uri.EMPTY) return@openFolder
+            host.note("Reading the folder…")
+            Thread {
+                val r = try { MarkdownFiles.readFolder(context, tree) } catch (e: Exception) { null }
+                main.post { broughtIn(r) }
+            }.start()
+        }
+    }
+
+    /** Notes read from Markdown or text go on the board; the pill can take them all back. */
+    private fun broughtIn(r: MarkdownFiles.Result?) {
+        if (r == null) { host.note("Couldn't read that"); return }
+        if (r.notes.isEmpty()) {
+            host.note(when {
+                r.skipped > 0 -> if (r.skipped == 1) "That one is here already" else "All ${r.skipped} are here already"
+                r.unreadable > 0 -> "Couldn't read those files"
+                else -> "Nothing in them to make a note of"
+            })
+            return
+        }
+        Store.putAll(context, r.notes)
+        val n = r.notes.size
+        host.undo.show("Brought in $n ${if (n == 1) "note" else "notes"}" + if (r.skipped > 0) " (${r.skipped} were here already)" else "", forMs = 7000L) {
+            for (x in r.notes) Store.deleteForever(context, x)
+        }
+        build()
     }
 
     private fun importKeep() {

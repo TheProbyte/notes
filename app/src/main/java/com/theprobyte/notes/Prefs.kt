@@ -106,4 +106,65 @@ class Prefs(ctx: Context) {
     var snooze: Int
         get() = int("snooze", 1).coerceIn(0, Reminders.SNOOZES.size - 1)
         set(v) = put("snooze", v)
+
+    // ---- How the automatic backups are going (Backup.auto), for the pill and Settings › Backups ----
+
+    /** When an automatic backup was last tried. */
+    var backupTried: Long
+        get() = long("backupTried", 0L)
+        set(v) = put("backupTried", v)
+
+    /** What went wrong with the last one (one of [BackupStatus]'s), or "" if it worked. */
+    var backupProblem: String
+        get() = sp.getString("backupProblem", "") ?: ""
+        set(v) = sp.edit().putString("backupProblem", v).apply()
+
+    /** When the folder was picked, so a folder that never worked is noticed too. */
+    var backupSince: Long
+        get() = long("backupSince", 0L)
+        set(v) = put("backupSince", v)
+
+    /** When "Backups have stopped" was last said (at most once a day). */
+    var backupNagged: Long
+        get() = long("backupNagged", 0L)
+        set(v) = put("backupNagged", v)
+
+    /**
+     * The backup password's key (never the password): sealed with the phone's own Keystore key, with the
+     * salt and rounds it was made with. Null when no password is set.
+     */
+    var backupKey: String?
+        get() = sp.getString("backupKey", null)
+        set(v) = sp.edit().putString("backupKey", v).apply()
+
+    var backupSalt: String?
+        get() = sp.getString("backupSalt", null)
+        set(v) = sp.edit().putString("backupSalt", v).apply()
+
+    var backupIter: Int
+        get() = int("backupIter", Seal.ITERATIONS)
+        set(v) = put("backupIter", v)
+
+    /** Every setting as it is now (for a backup to carry: [SettingsCarry] picks which). */
+    fun all(): Map<String, *> = sp.all
+
+    /** Puts settings from a backup in place; true if any changed. */
+    fun restore(values: Map<String, Any>): Boolean {
+        val now = sp.all
+        val e = sp.edit()
+        var changed = false
+        for ((k, v) in values) {
+            if (now[k] == v) continue
+            changed = true
+            when (v) {
+                is Boolean -> e.putBoolean(k, v)
+                is Int -> e.putInt(k, v)
+                is Long -> e.putLong(k, v)
+                is Float -> e.putFloat(k, v)
+                is String -> e.putString(k, v)
+            }
+        }
+        e.apply()
+        return changed
+    }
 }

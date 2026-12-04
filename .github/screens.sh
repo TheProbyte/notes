@@ -37,6 +37,7 @@ for s in board board_one select search plus places ring_places label reminders a
 done
 for s in history export_pdf smoothness; do shot "$s"; done
 for s in search_lit search_open_note search_pills ring_recent links_place note_link_typing note_link list_smart note_formats jump_to; do shot "$s"; done
+for s in backup_stopped backup_page import_page storage send; do shot "$s"; done
 for s in ${EXTRA_SHOTS:-}; do shot "$s"; done
 # Sharing into a note, reminders (Overdue, Today and Later; the month; weekdays), the + ring's Today and templates.
 for s in put_in reminders_due overdue_note month_grid repeat_days plus_today plus_templates templates; do shot "$s"; done

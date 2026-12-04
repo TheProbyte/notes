@@ -1168,21 +1168,14 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         host.undo.show("Copied") { Store.deleteForever(context, c) }
     }
 
+    /** Send: as words, as a PDF, or with its voice notes (a small menu from the options button; see [Send]). */
     private fun share() {
         saveNow()
-        val text = note.plain()
-        val imgs = note.images.map { Media.shareUri(it) }
-        val i = if (imgs.isEmpty()) Intent(Intent.ACTION_SEND).setType("text/plain")
-        else if (imgs.size == 1) Intent(Intent.ACTION_SEND).setType(Media.mime(note.images[0].file)).putExtra(Intent.EXTRA_STREAM, imgs[0])
-        else Intent(Intent.ACTION_SEND_MULTIPLE).setType("image/*").putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(imgs))
-        if (text.isNotBlank()) i.putExtra(Intent.EXTRA_TEXT, text)
-        if (note.title.isNotBlank()) i.putExtra(Intent.EXTRA_SUBJECT, note.title)
-        if (imgs.isNotEmpty()) {
-            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            i.clipData = android.content.ClipData.newRawUri("", imgs[0]).also { c -> for (u in imgs.drop(1)) c.addItem(android.content.ClipData.Item(u)) }
-        }
-        host.launchOutside(Intent.createChooser(i, null))
+        Send.choose(host, this, options, note)
     }
+
+    /** The Send menu, open (for screenshots). */
+    fun demoSend() = Send.menu(host, this, options, note)
 
     private fun toTrash() {
         saveNow()

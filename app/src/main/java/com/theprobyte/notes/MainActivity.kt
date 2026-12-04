@@ -255,6 +255,8 @@ open class MainActivity : Activity() {
         Updater.check(this, force = false, onFound = { f ->
             undo.show("Version 0.1.${f.build} is ready", "UPDATE", forMs = 9000L) { push(SettingsPageScreen(this, SettingsPage.UPDATES)) }
         })
+        // Backups that stopped (a folder gone, a full drive) say so, at most once a day.
+        Backup.nag(this)
     }
 
     override fun onStop() {
@@ -561,6 +563,21 @@ open class MainActivity : Activity() {
     fun openFile(type: String = "*/*", onPicked: (Uri?) -> Unit) {
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type)
         launch(i, onPicked)
+    }
+
+    /** Several files at once (Markdown or text to bring in), through the system's file picker. */
+    fun openFiles(types: Array<String>, onPicked: (List<Uri>) -> Unit) {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+            .putExtra(Intent.EXTRA_MIME_TYPES, types).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        val code = nextRequest++
+        multi[code] = onPicked
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, code)
+        } catch (e: Exception) {
+            multi.remove(code)
+            note("Couldn't open the file picker")
+        }
     }
 
     /** Photos (and with [videos], videos too), through Android's photo picker (it only hands over the ones you pick). */
