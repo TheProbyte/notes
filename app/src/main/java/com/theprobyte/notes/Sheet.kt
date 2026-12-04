@@ -1053,7 +1053,11 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
             text.color = if (row.holdMs > 0) Retro.blend(Retro.INK, row.color, 0.35f) else Retro.INK
             val words = if (row.holdMs > 0 && k > 0.02f && !done) "Keep holding" else row.label
             c.drawText(words, 50 * d, cy + 5.5f * d, text)
-            row.detail?.let { t ->
+            row.detail?.let { full ->
+                // Never over the words: what doesn't fit ends in "…".
+                val room = width - 18 * d - (50 * d + text.measureText(words) + 14 * d)
+                if (room < 20 * d) return@let
+                val t = android.text.TextUtils.ellipsize(full, text, room, android.text.TextUtils.TruncateAt.END).toString()
                 val was = text.color
                 text.color = Retro.DIM
                 c.drawText(t, width - 18 * d - text.measureText(t), cy + 5.5f * d, text)
