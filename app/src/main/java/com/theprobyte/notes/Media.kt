@@ -356,6 +356,14 @@ object Media {
 
     fun mime(name: String) = when {
         name.endsWith(".m4a") -> "audio/mp4"
+        // Sound shared in from other apps keeps its own kind.
+        name.endsWith(".mp3") -> "audio/mpeg"
+        name.endsWith(".ogg") || name.endsWith(".opus") -> "audio/ogg"
+        name.endsWith(".wav") -> "audio/wav"
+        name.endsWith(".aac") -> "audio/aac"
+        name.endsWith(".amr") -> "audio/amr"
+        name.endsWith(".3gp") -> "audio/3gpp"
+        name.endsWith(".flac") -> "audio/flac"
         name.endsWith(".gif") -> "image/gif"
         name.endsWith(".webp") -> "image/webp"
         name.endsWith(".png") -> "image/png"

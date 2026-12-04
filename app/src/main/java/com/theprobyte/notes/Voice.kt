@@ -174,6 +174,77 @@ object Voice {
         told()
     }
 
+    // ---- Sound shared from another app ----
+
+    private val work by lazy { java.util.concurrent.Executors.newSingleThreadExecutor() }
+
+    /** The file ending for a kind of sound (or the name it came with). */
+    fun ending(mime: String, name: String): String = when (mime.lowercase()) {
+        "audio/mpeg", "audio/mp3" -> ".mp3"
+        "audio/mp4", "audio/x-m4a", "audio/m4a", "audio/aac-adts" -> ".m4a"
+        "audio/aac" -> ".aac"
+        "audio/ogg", "audio/opus", "application/ogg" -> ".ogg"
+        "audio/wav", "audio/x-wav", "audio/wave" -> ".wav"
+        "audio/amr" -> ".amr"
+        "audio/3gpp" -> ".3gp"
+        "audio/flac", "audio/x-flac" -> ".flac"
+        else -> name.substringAfterLast('.', "").lowercase().takeIf { it in setOf("mp3", "m4a", "aac", "ogg", "opus", "wav", "amr", "3gp", "flac") }?.let { ".$it" } ?: ".m4a"
+    }
+
+    /**
+     * Sound shared in (a voice message, a recording from another app), copied into Notes' storage as a
+     * voice note, with its length and its loudness for the waveform; [done] gets it (on the main thread),
+     * or null if it couldn't be copied. If it can't be read back for its waveform it's kept anyway, flat.
+     */
+    fun importAudio(ctx: Context, uri: android.net.Uri, mime: String, name: String, done: (Attachment?) -> Unit) {
+        val app = ctx.applicationContext
+        work.execute {
+            val a = try {
+                val file = newId() + ending(mime, name)
+                val out = Media.file(app, file)
+                val tmp = File(out.parentFile, "$file.part")
+                var total = 0L
+                app.contentResolver.openInputStream(uri)!!.use { inp ->
+                    tmp.outputStream().use { o ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val k = inp.read(buf)
+                            if (k < 0) break
+                            total += k
+                            // At most 300 MB: more than a few hours of speech.
+                            if (total > 300L * 1024 * 1024) throw java.io.IOException("too big")
+                            o.write(buf, 0, k)
+                        }
+                    }
+                }
+                if (total == 0L || !tmp.renameTo(out)) { tmp.delete(); throw java.io.IOException("empty") }
+                val ms = try {
+                    android.media.MediaMetadataRetriever().use { r -> r.setDataSource(out.absolutePath); r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L }
+                } catch (e: Exception) { 0L }
+                val wave = try { waveOf(Transcribe.decode(out.absolutePath)) } catch (e: Exception) { squash(emptyList(), 48) } catch (e: OutOfMemoryError) { squash(emptyList(), 48) }
+                Attachment(kind = Attachment.AUDIO, file = file, ms = ms, wave = wave)
+            } catch (e: Exception) { null }
+            main.post { done(a) }
+        }
+    }
+
+    /** 48 bars of loudness from decoded sound (the loudest in each stretch, on the same soft curve as recording). */
+    fun waveOf(pcm: Speech.Pcm): FloatArray {
+        val n = pcm.size
+        if (n == 0) return squash(emptyList(), 48)
+        val step = maxOf(1, n / 480)
+        val v = ArrayList<Float>(n / step + 1)
+        var i = 0
+        while (i < n) {
+            var m = 0
+            val end = minOf(n, i + step)
+            for (j in i until end) { val x = kotlin.math.abs(pcm.a[j].toInt()); if (x > m) m = x }
+            v.add(Math.sqrt(m / 32767.0).toFloat())
+            i = end
+        }
+        return squash(v, 48)
+    }
+
     /** [v] boiled down to [n] bars (the loudest in each stretch). */
     fun squash(v: List<Float>, n: Int): FloatArray {
         if (v.isEmpty()) return FloatArray(n) { 0.05f }

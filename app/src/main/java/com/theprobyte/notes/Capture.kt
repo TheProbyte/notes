@@ -52,6 +52,56 @@ object Templates {
     }
 }
 
+/** A plain text or Markdown file as a note's blocks: headings, quotes, lists and checkboxes, dividers, and words. */
+object Markdown {
+    private val check = Regex("""^\s*(?:[-*+]\s+)?\[( |x|X)]\s+(.*)$""")
+    private val bullet = Regex("""^\s*(?:[-*+]|\d{1,3}[.)])\s+(.*)$""")
+    private val rule = Regex("""^\s*(?:-{3,}|\*{3,}|_{3,})\s*$""")
+
+    /** [text]'s title (its first line, if that's a top heading) and its blocks. */
+    fun read(text: String): Pair<String, MutableList<Block>> {
+        val out = ArrayList<Block>()
+        var title = ""
+        val words = StringBuilder()
+        var quote: StringBuilder? = null
+        var list: Block? = null
+        fun flushWords() {
+            val t = words.toString().trim('\n').trimEnd()
+            if (t.isNotBlank()) out.add(Block.text(t))
+            words.setLength(0)
+        }
+        fun flushQuote() { quote?.let { q -> if (q.isNotBlank()) out.add(Block.styled(Block.QUOTE, q.toString().trim())) }; quote = null }
+        fun flushList() { list?.let { if (it.items.isNotEmpty()) out.add(it) }; list = null }
+        fun flush() { flushWords(); flushQuote(); flushList() }
+        val lines = text.replace("\r\n", "\n").replace('\r', '\n').split('\n')
+        for (raw in lines) {
+            val line = raw.trimEnd()
+            val indent = if (raw.startsWith("  ") || raw.startsWith("\t")) 1 else 0
+            val c = check.find(line)
+            val b = if (c == null) bullet.find(line) else null
+            when {
+                line.startsWith("# ") && title.isEmpty() && out.isEmpty() && words.isBlank() && list == null && quote == null -> title = line.removePrefix("# ").trim()
+                line.startsWith("# ") -> { flush(); out.add(Block.styled(Block.H1, line.removePrefix("# ").trim())) }
+                Regex("""^#{2,6}\s+.*""").matches(line) -> { flush(); out.add(Block.styled(Block.H2, line.trimStart('#').trim())) }
+                rule.matches(line) -> { flush(); out.add(Block.rule()) }
+                line.startsWith(">") -> { flushWords(); flushList(); (quote ?: StringBuilder().also { quote = it }).append(line.removePrefix(">").trim()).append('\n') }
+                c != null || b != null -> {
+                    flushWords(); flushQuote()
+                    val l = list ?: Block(kind = Block.LIST).also { list = it }
+                    if (c != null) l.items.add(Item(text = c.groupValues[2].trim(), checked = c.groupValues[1] != " ", indent = indent))
+                    else l.items.add(Item(text = b!!.groupValues[1].trim(), indent = indent))
+                }
+                line.isBlank() && list != null -> flushList()
+                line.isBlank() && quote != null -> flushQuote()
+                else -> { flushQuote(); flushList(); words.append(line).append('\n') }
+            }
+        }
+        flush()
+        if (out.isEmpty()) out.add(Block.text())
+        return title to out
+    }
+}
+
 /**
  * Something shared moved into a note you already have ("Put in…"): words at its end on a new line, its
  * lists, headings and dividers after them, its photos onto the note's canvas, its voice notes with the rest.
@@ -196,10 +246,21 @@ class GlyphMark(ctx: android.content.Context, private val glyph: Glyphs.G, priva
 }
 
 /**
- * What other apps share with Notes: words and links, and photos. It lands as a new note, opened, and
- * the pill offers to put it into a note you already have instead.
+ * What other apps share with Notes: words and links, photos, sound (a voice note, written out on the
+ * phone), and plain text or Markdown files. It lands as a new note, opened, and the pill offers to put
+ * it into a note you already have instead. Anything else is said, not silently dropped.
  */
 object Shared {
+    private fun isText(type: String, name: String) =
+        type == "text/plain" || type == "text/markdown" || type == "text/x-markdown" ||
+            name.endsWith(".txt", true) || name.endsWith(".md", true) || name.endsWith(".markdown", true)
+
+    private fun nameOf(host: MainActivity, u: Uri): String = try {
+        host.contentResolver.query(u, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0).orEmpty() else ""
+        } ?: ""
+    } catch (e: Exception) { u.lastPathSegment.orEmpty() }
+
     fun take(host: MainActivity, i: Intent) {
         val n = Note()
         val subject = i.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty()
@@ -209,28 +270,70 @@ object Shared {
         val uris = ArrayList<Uri>()
         if (i.action == Intent.ACTION_SEND_MULTIPLE) i.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)?.let { uris.addAll(it) }
         else i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)?.let { uris.add(it) }
-        val images = uris.filter { u -> (host.contentResolver.getType(u) ?: i.type ?: "").startsWith("image/") }
-        if (images.isEmpty()) {
-            if (n.isEmpty) return
-            keep(host, n)
+        val types = uris.associateWith { u -> (host.contentResolver.getType(u) ?: i.type ?: "").lowercase() }
+        val names = uris.associateWith { u -> nameOf(host, u) }
+        val images = uris.filter { types[it]!!.startsWith("image/") }
+        val sounds = uris.filter { types[it]!!.startsWith("audio/") }
+        val texts = uris.filter { it !in images && it !in sounds && isText(types[it]!!, names[it]!!) }
+        val others = uris.size - images.size - sounds.size - texts.size
+        var left = images.size + sounds.size + texts.size
+        if (left == 0) {
+            if (n.isEmpty) { if (others > 0) host.note("Notes can't keep that kind of file"); return }
+            keep(host, n, emptyList(), false)
             return
         }
-        host.note("Adding ${images.size} photo${if (images.size == 1) "" else "s"}…")
-        var left = images.size
-        for (u in images) Media.importImage(host, u) { a ->
-            if (a != null) n.attachments.add(a)
-            if (--left == 0) {
-                n.tidyPics()
-                if (n.isEmpty) { host.note("Couldn't read what was shared"); return@importImage }
-                keep(host, n)
+        host.note(when {
+            sounds.isNotEmpty() && images.isEmpty() && texts.isEmpty() -> "Adding the recording…"
+            texts.isNotEmpty() && images.isEmpty() && sounds.isEmpty() -> "Reading the file…"
+            images.isNotEmpty() && sounds.isEmpty() && texts.isEmpty() -> "Adding ${images.size} photo${if (images.size == 1) "" else "s"}…"
+            else -> "Adding what you shared…"
+        })
+        val heard = ArrayList<Attachment>()
+        val read = ArrayList<Pair<String, MutableList<Block>>>()
+        var lost = others
+        fun one() {
+            if (--left > 0) return
+            for ((title, blocks) in read) {
+                if (n.title.isBlank()) n.title = title
+                if (n.blocks.all { it.kind == Block.TEXT && it.text.isBlank() }) n.blocks.clear()
+                n.blocks.addAll(blocks)
             }
+            if (n.blocks.isEmpty()) n.blocks.add(Block.text())
+            n.tidyPics()
+            if (n.isEmpty) { host.note("Couldn't read what was shared"); return }
+            keep(host, n, heard, lost > 0)
+        }
+        for (u in images) Media.importImage(host, u) { a -> if (a != null) n.attachments.add(a) else lost++; one() }
+        for (u in sounds) Voice.importAudio(host, u, types[u]!!, names[u]!!) { a ->
+            if (a != null) { n.attachments.add(a); heard.add(a); if (n.title.isBlank() && uris.size == 1) n.title = names[u]!!.substringBeforeLast('.').take(80) } else lost++
+            one()
+        }
+        for (u in texts) {
+            val name = names[u]!!
+            val md = types[u] != "text/plain" || name.endsWith(".md", true) || name.endsWith(".markdown", true)
+            Thread {
+                val got = try {
+                    val bytes = host.contentResolver.openInputStream(u)!!.use { inp -> inp.readNBytes(2 * 1024 * 1024) }
+                    val s = String(bytes, Charsets.UTF_8).removePrefix("﻿")
+                    if (md) Markdown.read(s) else (name.substringBeforeLast('.').take(80) to mutableListOf(Block.text(s.trimEnd())))
+                } catch (e: Exception) { null }
+                host.runOnUiThread { if (got != null) read.add(got) else lost++; one() }
+            }.start()
         }
     }
 
-    /** Keeps [n], opens it, and offers "Put in…" in the pill. */
-    private fun keep(host: MainActivity, n: Note) {
+    /** Keeps [n], opens it, writes its sound out, and offers "Put in…" in the pill. */
+    private fun keep(host: MainActivity, n: Note, heard: List<Attachment>, lost: Boolean) {
         Store.put(host, n)
         host.openNote(n.id)
-        host.undo.show("Kept as a new note", "PUT IN…", forMs = 8000L) { PutIn.open(host, n.id) }
+        host.undo.show(if (lost) "Some of it couldn't be kept" else "Kept as a new note", "PUT IN…", forMs = 8000L) { PutIn.open(host, n.id) }
+        if (heard.isEmpty()) return
+        val app = host.applicationContext
+        host.ask(android.Manifest.permission.RECORD_AUDIO) { ok ->
+            if (!ok) return@ask
+            for (a in heard) Transcribe.start(app, a, false, { msg -> host.note(msg) }) {
+                if (n.attachments.any { it === a }) Store.put(app, n, touch = false)
+            }
+        }
     }
 }

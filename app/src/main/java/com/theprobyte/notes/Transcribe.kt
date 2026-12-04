@@ -90,7 +90,8 @@ object Transcribe {
 
     // ---- Reading the recording back as 16 kHz mono sound ----
 
-    private fun decode(path: String): Speech.Pcm {
+    /** [path] read back as 16 kHz mono sound (at most 20 minutes of it); throws if it can't be. */
+    fun decode(path: String): Speech.Pcm {
         val ex = MediaExtractor()
         var codec: MediaCodec? = null
         try {
