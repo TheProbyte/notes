@@ -414,7 +414,7 @@ object Ease {
     private val at = floatArrayOf(0f, 0.15f, 0.3f, 0.45f, 0.6f, 0.75f, 0.9f, 1f)
 
     /** Clear at [from], [color] at [to] and below, going down the screen. */
-    /** For the CI emulator only (debug builds): a plain 2-colour fade. */
+    /** For the CI emulator only (set by debug builds' screenshot hooks, whose software graphics die on the eased one): a plain 2-colour fade. */
     var simple = false
 
     fun down(from: Float, to: Float, color: Int): android.graphics.LinearGradient {

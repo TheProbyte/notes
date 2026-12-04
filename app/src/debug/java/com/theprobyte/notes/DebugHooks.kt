@@ -18,6 +18,8 @@ object DebugHooks {
     fun handle(a: MainActivity, i: Intent?) {
         val shot = i?.getStringExtra("shot") ?: return
         i.removeExtra("shot")
+        // The CI emulator's software graphics stop dead on the eased many-step fade: a plain one for screenshots.
+        Ease.simple = true
         Store.whenLoaded { seed(a); go(a, shot) }
     }
 
@@ -152,7 +154,6 @@ object DebugHooks {
             "label" -> { val b = board(a); b.postDelayed({ b.demoPlace("label:Home") }, 500) }
             "note" -> open(a, "Sunday plan")
             "note_format" -> open(a, "Sunday plan") { it.demoSelect() }
-            "simple_ease" -> Ease.simple = true
             "list_rows" -> open(a, "Groceries") { it.demoRows() }
             "clean_words" -> open(a, "Sunday plan") { it.demoCleanWords(false) }
             "clean_words_done" -> open(a, "Sunday plan") { it.demoCleanWords(true) }
