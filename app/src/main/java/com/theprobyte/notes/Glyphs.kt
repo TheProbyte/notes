@@ -28,6 +28,21 @@ object Glyphs {
     private val path = Path()
     private val r = RectF()
 
+    /** What a button showing [g] alone is called aloud (TalkBack), when it isn't given a name of its own. */
+    fun said(g: G): String = when (g) {
+        G.BACK -> "Back"; G.PLUS -> "New note"; G.MINUS -> "Less"; G.GEAR -> "Settings"; G.SEARCH -> "Search"
+        G.CLOSE -> "Close"; G.UNDO -> "Undo"; G.REDO -> "Redo"; G.TRASH -> "Trash"; G.CHECK -> "Done"
+        G.MORE -> "More"; G.MENU -> "Menu"; G.PLAY -> "Play"; G.PAUSE -> "Pause"; G.STOP -> "Stop"
+        G.MIC -> "Voice note"; G.CAMERA -> "Camera"; G.IMAGE -> "Photos"; G.BRUSH -> "Draw"; G.CHECKLIST -> "List"
+        G.TEXT -> "Words"; G.BELL -> "Reminder"; G.PALETTE -> "Colour"; G.LABEL -> "Labels"; G.PIN -> "Pin"
+        G.PIN_FILLED -> "Unpin"; G.ARCHIVE -> "Archive"; G.UNARCHIVE -> "Unarchive"; G.SHARE -> "Send"; G.COPY -> "Copy"
+        G.ROTATE -> "Turn"; G.CROP -> "Crop"; G.ERASER -> "Eraser"; G.PEN -> "Pen"; G.LASSO -> "Lasso"; G.WIDTH -> "Pen size"
+        G.FIND -> "Find"; G.HISTORY -> "Versions"; G.LOCK -> "Lock"; G.LOCK_OPEN -> "Unlock"; G.RESTORE -> "Bring back"
+        G.DOWNLOAD -> "Save"; G.CALENDAR -> "Calendar"; G.TRIM -> "Trim"; G.SORT -> "Sort"; G.PANEL -> "More about this note"
+        G.OPEN -> "Open"; G.SPARKLE -> "Clean up"; G.GRID -> "Cards"; G.ROWS -> "Lines"; G.CLOCK -> "Time"
+        else -> g.name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }
+    }
+
     /** The check mark drawn [k] of the way along (0 to 1): the short stroke, then the long one. */
     fun drawCheck(c: Canvas, cx: Float, cy: Float, size: Float, p: Paint, k: Float) {
         val s = size / 24f
@@ -323,6 +338,8 @@ class RoundButton(ctx: Context, var glyph: Glyphs.G, private val filled: Boolean
     init {
         Ui.pressable(this, 0.9f)
         setOnClickListener { Buzz.buzz(it, Buzz.Kind.TICK); onTap(it) }
+        // Named for TalkBack after whoever made it has had a chance to name it.
+        post { if (contentDescription == null) contentDescription = Glyphs.said(glyph) }
     }
 
     override fun onMeasure(w: Int, h: Int) = setMeasuredDimension((size * d).toInt(), (size * d).toInt())
@@ -354,6 +371,7 @@ class GlyphTap(ctx: Context, var glyph: Glyphs.G, private val color: Int = Retro
     init {
         Ui.pressable(this, 0.86f)
         setOnClickListener { Buzz.buzz(it, Buzz.Kind.TICK); onTap(it) }
+        post { if (contentDescription == null) contentDescription = Glyphs.said(glyph) }
     }
 
     override fun onMeasure(w: Int, h: Int) = setMeasuredDimension((40 * d).toInt(), (40 * d).toInt())

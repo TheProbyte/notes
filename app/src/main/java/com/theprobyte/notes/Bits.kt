@@ -272,6 +272,8 @@ class HoldRound(ctx: Context, private val glyph: Glyphs.G, private val accent: I
         }
     }
 
+    init { post { if (contentDescription == null) contentDescription = Glyphs.said(glyph) } }
+
     override fun onMeasure(w: Int, h: Int) = setMeasuredDimension((size * d).toInt(), (size * d).toInt())
 
     @SuppressLint("ClickableViewAccessibility")
