@@ -88,6 +88,22 @@
             </intent-filter>
         </activity>
 
+        <!-- "Add to Notes" in the menu over words selected in other apps: a new note, quietly. -->
+        <activity
+            android:name=".AddTextActivity"
+            android:exported="true"
+            android:label="Add to Notes"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:noHistory="true">
+            <intent-filter android:label="Add to Notes">
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
         <!--
           Android's "new note" (the notes-app role: lock screen, stylus button, the quick settings tile):
           just a new note, over the lock screen if the phone is locked; it closes when you're done.

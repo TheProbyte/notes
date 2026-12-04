@@ -337,3 +337,22 @@ object Shared {
         }
     }
 }
+
+/**
+ * "Add to Notes" in other apps' menu for selected words: they become a new note, quietly, and Notes
+ * says so in a short note at the bottom of the screen. Nothing is handed back to the other app.
+ */
+class AddTextActivity : android.app.Activity() {
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        setResult(RESULT_CANCELED)
+        val text = intent?.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString().orEmpty().trim()
+        if (text.isEmpty()) { finish(); return }
+        val app = applicationContext
+        Store.whenLoaded {
+            Store.put(app, Note(body = text))
+            android.widget.Toast.makeText(app, "Added to Notes", android.widget.Toast.LENGTH_SHORT).show()
+            finish()
+        }
+    }
+}
