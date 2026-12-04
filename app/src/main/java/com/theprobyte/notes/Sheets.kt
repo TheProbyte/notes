@@ -209,19 +209,22 @@ object Sheets {
     // ---- Reminder ----
 
     /**
-     * When to be reminded: a few quick choices, or a day from the row of the next 2 months, an hour on the
-     * slider and a quarter past, half past or quarter to; and how often. [done] once it's set (or removed); the note's own [Note.remindAt] holds it.
+     * When to be reminded: a few quick choices, or a day on the month grid, an hour on the slider and
+     * the minutes in 5s; and how often (on which weekdays, every how many days or weeks). [done] once it's set (or removed); the note's own [Note.remindAt] holds it.
      */
     fun reminder(host: MainActivity, screen: Screen, note: Note, done: () -> Unit): Sheet {
         val ctx = host
         val d = ctx.resources.displayMetrics.density
         val s = Sheet(ctx)
         val now = Calendar.getInstance()
+        // Everything but Save and Remove scrolls, if the screen is too short for it all.
+        val col = Ui.vbox(ctx)
+        val scroll = Ui.scroller(ctx, col).apply { isFillViewport = false }
         val start = Calendar.getInstance().apply {
             if (note.remindAt > 0) timeInMillis = note.remindAt
             else { add(Calendar.HOUR_OF_DAY, 1); set(Calendar.MINUTE, 0) }
         }
-        var day = Math.round((midnight(start) - midnight(now)) / 86_400_000.0).toInt().coerceIn(0, 365)
+        var day = Math.round((midnight(start) - midnight(now)) / 86_400_000.0).toInt().coerceIn(0, 3650)
         var minute = start.get(Calendar.HOUR_OF_DAY) * 60 + start.get(Calendar.MINUTE)
         var repeat = note.repeat
         // Every how many days or weeks, and a weekly one's weekdays (until you touch them, the chosen day's).
@@ -229,14 +232,14 @@ object Sheets {
         var days = if (note.remindAt > 0) Repeat.days(note.repeat, note.repeatDays) else 0
         var daysTouched = days != 0
 
-        s.body.addView(Ui.title(ctx, "Remind me", 24f), Ui.lp(bottom = (4 * d).toInt()))
+        col.addView(Ui.title(ctx, "Remind me", 24f), Ui.lp(bottom = (4 * d).toInt()))
         val when_ = Ui.text(ctx, "", 15f, Fonts.bodyMedium, Retro.MUSTARD)
-        s.body.addView(when_)
+        col.addView(when_)
         // A repeating one also says when it comes next.
         val next = Ui.text(ctx, "", 13f, Fonts.body, Retro.DIM)
-        s.body.addView(next)
+        col.addView(next)
         val gapUnder = View(ctx)
-        s.body.addView(gapUnder, Ui.lp(h = (12 * d).toInt()))
+        col.addView(gapUnder, Ui.lp(h = (12 * d).toInt()))
 
         fun at(): Long = Calendar.getInstance().apply {
             add(Calendar.DAY_OF_YEAR, day)
@@ -266,17 +269,18 @@ object Sheets {
         // A weekly reminder's weekday follows the day until you choose weekdays yourself.
         var dayMoved: () -> Unit = {}
 
-        // Days: the next 2 months (further, if the reminder is already set further out), one pill each.
-        val shown = maxOf(60, day + 1)
-        val dayRow = Ui.pills(ctx, (0 until shown).map { dayName(it) }, day) { v -> day = v; dayMoved(); say() }
-        // Minutes: on the quarter hours, plus the minute it's set to now if that's in between.
-        val quarters = (listOf(0, 15, 30, 45) + listOf(minute % 60)).distinct().sorted()
+        // Days: a month at a time, as far ahead as you like.
+        val grid = MonthGrid(ctx, day) { v -> day = v; dayMoved(); say() }
+        // Minutes: every 5, plus the minute it's set to now if that's in between (a time typed in a note).
+        val fives = ((0 until 60 step 5).toList() + listOf(minute % 60)).distinct().sorted()
         lateinit var minuteRow: android.widget.HorizontalScrollView
         lateinit var hourSlider: View
         fun pillsOf(v: android.widget.HorizontalScrollView) = v.getChildAt(0) as PillRow
-        fun showDay() {
-            pillsOf(dayRow).choose(day)
-            dayRow.post { pillsOf(dayRow).getChildAt(day)?.let { c -> dayRow.smoothScrollTo((c.left - 40 * d).toInt().coerceAtLeast(0), 0) } }
+        fun showDay() = grid.choose(day)
+        fun showMinute() {
+            val i = fives.indexOf(minute % 60).coerceAtLeast(0)
+            pillsOf(minuteRow).choose(i)
+            minuteRow.post { pillsOf(minuteRow).getChildAt(i)?.let { c -> minuteRow.smoothScrollTo((c.left - 60 * d).toInt().coerceAtLeast(0), 0) } }
         }
         fun showTime() {
             val sl = hourSlider.tag as GlassSlider
@@ -291,7 +295,7 @@ object Sheets {
                 dayMoved()
                 showDay()
                 showTime()
-                pillsOf(minuteRow).choose(quarters.indexOf(minute % 60).coerceAtLeast(0))
+                showMinute()
                 say()
             }
             quick.addView(c)
@@ -301,22 +305,21 @@ object Sheets {
         pick("Tomorrow morning", 1, 8 * 60)
         val toMonday = ((Calendar.MONDAY - now.get(Calendar.DAY_OF_WEEK) + 7) % 7).let { if (it == 0) 7 else it }
         pick("Next week", toMonday, 8 * 60)
-        s.body.addView(quick, Ui.lp(bottom = (6 * d).toInt()))
+        col.addView(quick, Ui.lp(bottom = (6 * d).toInt()))
 
-        s.body.addView(Ui.label(ctx, "Day"), Ui.lp(top = (10 * d).toInt(), bottom = (8 * d).toInt()))
-        s.body.addView(dayRow, Ui.lp())
-        dayRow.post { showDay() }
+        col.addView(grid, Ui.lp(top = (8 * d).toInt()))
         hourSlider = slider(ctx, "Time", 0, 23, minute / 60, { h -> timeName(h * 60 + minute % 60) }) { h -> minute = h * 60 + minute % 60; say() }
-        s.body.addView(hourSlider, Ui.lp())
-        minuteRow = Ui.pills(ctx, quarters.map { ":" + it.toString().padStart(2, '0') }, quarters.indexOf(minute % 60)) { i ->
-            minute = minute / 60 * 60 + quarters[i]
+        col.addView(hourSlider, Ui.lp())
+        minuteRow = Ui.pills(ctx, fives.map { ":" + it.toString().padStart(2, '0') }, fives.indexOf(minute % 60)) { i ->
+            minute = minute / 60 * 60 + fives[i]
             // The time over the slider follows.
             showTime()
             say()
         }
-        s.body.addView(minuteRow, Ui.lp(top = (4 * d).toInt()))
+        col.addView(minuteRow, Ui.lp(top = (4 * d).toInt()))
+        minuteRow.post { showMinute() }
 
-        s.body.addView(Ui.label(ctx, "Repeat"), Ui.lp(top = (16 * d).toInt(), bottom = (8 * d).toInt()))
+        col.addView(Ui.label(ctx, "Repeat"), Ui.lp(top = (16 * d).toInt(), bottom = (8 * d).toInt()))
         // Weekly: which weekdays. Daily or weekly: every how many.
         val weekdays = DayPicks(ctx, days) { m -> days = m; daysTouched = true; say() }
         val everyText = Ui.text(ctx, "", 15f, Fonts.body, Retro.INK)
@@ -340,18 +343,23 @@ object Sheets {
             if (animate) { Motion.show(weekdays, wk, 8f); Motion.show(everyRow, ev, 8f) }
             else { weekdays.visibility = if (wk) View.VISIBLE else View.GONE; everyRow.visibility = if (ev) View.VISIBLE else View.GONE }
         }
-        s.body.addView(Ui.pills(ctx, Repeat.NAMES, repeat) { i ->
+        col.addView(Ui.pills(ctx, Repeat.NAMES, repeat) { i ->
             if (i != repeat) every = 1
             repeat = i
             showRepeatRows(true)
             say()
         }, Ui.lp())
-        s.body.addView(weekdays, Ui.lp(top = (12 * d).toInt(), h = (44 * d).toInt()))
-        s.body.addView(everyRow, Ui.lp(top = (10 * d).toInt()))
+        col.addView(weekdays, Ui.lp(top = (12 * d).toInt(), h = (44 * d).toInt()))
+        col.addView(everyRow, Ui.lp(top = (10 * d).toInt()))
         showRepeatRows(false)
         dayMoved = { if (repeat == Repeat.WEEKLY && !daysTouched) { days = dayBit(); weekdays.set(days) } }
-        s.body.addView(View(ctx), Ui.lp(h = (18 * d).toInt()))
+        col.addView(View(ctx), Ui.lp(h = (18 * d).toInt()))
 
+        s.body.addView(scroll, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
+        scroll.post {
+            val most = (ctx.resources.displayMetrics.heightPixels * 0.72f).toInt()
+            if (scroll.height > most) scroll.layoutParams = scroll.layoutParams.apply { height = most }
+        }
         val row = Ui.hbox(ctx)
         if (note.remindAt > 0) {
             row.addView(Ui.button(ctx, "Remove", glyph = Glyphs.G.CLOSE) {
@@ -442,6 +450,224 @@ object Sheets {
         }
     }
 
+    /**
+     * A month of days on glass, Monday first: the month's name with arrows to the next and the one before
+     * (or swipe sideways), today ringed, days gone by faint, and the chosen day lit in mustard, the light
+     * gliding to a new day on the house spring. [day] and what [onPick] hears are days from today.
+     */
+    class MonthGrid(ctx: Context, day: Int, private val onPick: (Int) -> Unit) : View(ctx) {
+        private val d = resources.displayMetrics.density
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val num = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Fonts.body; textSize = 15f * d; textAlign = Paint.Align.CENTER }
+        private val head = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Fonts.display; textSize = 19f * d; color = Retro.INK }
+        private val small = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Fonts.bodyMedium; textSize = 11f * d; textAlign = Paint.Align.CENTER; color = Retro.DIM; letterSpacing = 0.1f }
+        private val arrow = android.graphics.Path()
+        private val clock = Motion.Clock()
+        private var moving = false
+        private val today = Calendar.getInstance()
+        private val todayNum = Repeat.dayNumber(today)
+        /** Months from this one that's showing. */
+        private var month = 0
+        private var chosen = day
+        // The light: where it is (cell column and row, in this month's grid), how lit, and the month sliding in.
+        private val lx = Motion.follow(0f)
+        private val ly = Motion.follow(0f)
+        private val lit = Motion.pop(1f)
+        private val slide = Motion.settle(0f)
+        private val headH = 44 * d
+        private val namesH = 24 * d
+        private val rowH = 40 * d
+        private val work = Calendar.getInstance()
+        private var downX = 0f
+        private var downY = 0f
+        private val slop = android.view.ViewConfiguration.get(ctx).scaledTouchSlop
+        private var name = ""
+
+        init {
+            isClickable = true
+            month = monthOf(day)
+            name = monthName()
+            place(snap = true)
+        }
+
+        override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(MeasureSpec.getSize(w), (headH + namesH + rowH * 6).toInt())
+
+        /** The first day shown in month [m]'s grid (the Monday on or before its 1st), as days from today, and how many days it has. */
+        private fun firstCell(m: Int): Int {
+            work.timeInMillis = today.timeInMillis
+            work.set(Calendar.DAY_OF_MONTH, 1)
+            work.add(Calendar.MONTH, m)
+            val lead = (work.get(Calendar.DAY_OF_WEEK) + 5) % 7
+            return (Repeat.dayNumber(work) - todayNum).toInt() - lead
+        }
+
+        private fun lengthOf(m: Int): Int {
+            work.timeInMillis = today.timeInMillis
+            work.set(Calendar.DAY_OF_MONTH, 1)
+            work.add(Calendar.MONTH, m)
+            return work.getActualMaximum(Calendar.DAY_OF_MONTH)
+        }
+
+        private fun monthOf(offset: Int): Int {
+            work.timeInMillis = today.timeInMillis
+            work.add(Calendar.DAY_OF_YEAR, offset)
+            return (work.get(Calendar.YEAR) - today.get(Calendar.YEAR)) * 12 + work.get(Calendar.MONTH) - today.get(Calendar.MONTH)
+        }
+
+        /** Shows the month [day] is in, and lights it. */
+        fun choose(day: Int) {
+            chosen = day
+            val m = monthOf(day)
+            if (m != month) turn(m - month) else place(snap = false)
+        }
+
+        private fun place(snap: Boolean) {
+            val cell = chosen - firstCell(month)
+            val inMonth = monthOf(chosen) == month
+            val col = (cell % 7).toFloat()
+            val row = (cell / 7).toFloat()
+            if (snap || lit.value < 0.05f) { lx.snap(col); ly.snap(row) } else { lx.to(col); ly.to(row) }
+            lit.to(if (inMonth) 1f else 0f)
+            if (snap && inMonth) lit.snap(1f)
+            go()
+        }
+
+        private fun turn(by: Int) {
+            val to = (month + by).coerceIn(0, 120)
+            if (to == month) { Ui.shake(this); return }
+            Buzz.buzz(this, Buzz.Kind.SOFT)
+            slide.snap(if (to > month) 1f else -1f)
+            slide.to(0f)
+            month = to
+            lit.snap(0f)
+            place(snap = true)
+            lit.snap(0f)
+            lit.to(if (monthOf(chosen) == month) 1f else 0f)
+            name = monthName()
+            contentDescription = name
+            go()
+        }
+
+        private fun monthName(): String {
+            work.timeInMillis = today.timeInMillis
+            work.set(Calendar.DAY_OF_MONTH, 1)
+            work.add(Calendar.MONTH, month)
+            val f = if (work.get(Calendar.YEAR) == today.get(Calendar.YEAR)) "MMMM" else "MMMM yyyy"
+            return SimpleDateFormat(f, Locale.getDefault()).format(work.time)
+        }
+
+        private fun go() { if (!moving) { moving = true; clock.rest(); postInvalidateOnAnimation() } }
+
+        override fun onTouchEvent(e: android.view.MotionEvent): Boolean {
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> { downX = e.x; downY = e.y; parent?.requestDisallowInterceptTouchEvent(false) }
+                android.view.MotionEvent.ACTION_MOVE -> if (kotlin.math.abs(e.x - downX) > slop * 2 && kotlin.math.abs(e.x - downX) > kotlin.math.abs(e.y - downY)) parent?.requestDisallowInterceptTouchEvent(true)
+                android.view.MotionEvent.ACTION_UP -> {
+                    val dx = e.x - downX
+                    if (kotlin.math.abs(dx) > 48 * d && kotlin.math.abs(dx) > kotlin.math.abs(e.y - downY)) { turn(if (dx < 0) 1 else -1); return true }
+                    if (kotlin.math.abs(dx) > slop || kotlin.math.abs(e.y - downY) > slop) return true
+                    tap(e.x, e.y)
+                }
+            }
+            return true
+        }
+
+        private fun tap(x: Float, y: Float) {
+            if (y < headH) {
+                // The arrows, at the right.
+                if (x > width - 48 * d) turn(1) else if (x > width - 96 * d) turn(-1)
+                return
+            }
+            if (y < headH + namesH) return
+            val col = (x / (width / 7f)).toInt().coerceIn(0, 6)
+            val row = ((y - headH - namesH) / rowH).toInt().coerceIn(0, 5)
+            val offset = firstCell(month) + row * 7 + col
+            if (monthOf(offset) != month) return
+            if (offset < 0) { Ui.shake(this); return }
+            Buzz.buzz(this, Buzz.Kind.TICK)
+            chosen = offset
+            place(snap = false)
+            onPick(offset)
+        }
+
+        override fun onDraw(c: Canvas) {
+            val dt = clock.dt()
+            val now = clock.nowMs
+            var still = !lx.step(dt, now)
+            still = !ly.step(dt, now) && still
+            still = !lit.step(dt, now) && still
+            still = !slide.step(dt, now) && still
+            val cw = width / 7f
+            // The month's name, and the arrows.
+            c.drawText(name, 6 * d, headH / 2f + head.textSize * 0.36f, head)
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = 2f * d
+            p.strokeCap = Paint.Cap.ROUND
+            p.strokeJoin = Paint.Join.ROUND
+            for (k in 0..1) {
+                val cx = width - 24 * d - k * 48 * d
+                val cy = headH / 2f
+                val dir = if (k == 0) 1f else -1f
+                p.color = if (k == 1 && month == 0) Retro.withAlpha(Retro.INK, 0.2f) else Retro.withAlpha(Retro.INK, 0.75f)
+                arrow.reset()
+                arrow.moveTo(cx - 3.5f * d * dir, cy - 7 * d)
+                arrow.lineTo(cx + 3.5f * d * dir, cy)
+                arrow.lineTo(cx - 3.5f * d * dir, cy + 7 * d)
+                c.drawPath(arrow, p)
+            }
+            for (i in 0..6) c.drawText(Repeat.DAYS[i].take(1), cw * i + cw / 2f, headH + namesH / 2f + small.textSize * 0.35f, small)
+            // The days slide in sideways with the month.
+            val sx = slide.value * width * 0.35f
+            val fade = 1f - kotlin.math.abs(slide.value).coerceIn(0f, 1f)
+            c.save()
+            c.translate(sx, 0f)
+            val top = headH + namesH
+            val r = minOf(cw, rowH) / 2f - 3 * d
+            val k = lit.value.coerceIn(0f, 1.2f)
+            if (k > 0.01f) {
+                val cx = cw * lx.value + cw / 2f
+                val cy = top + rowH * ly.value + rowH / 2f
+                p.style = Paint.Style.FILL
+                p.color = Retro.withAlpha(Retro.MUSTARD, 0.42f * fade * k.coerceAtMost(1f))
+                c.drawCircle(cx, cy, r * k, p)
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = d
+                p.color = Retro.withAlpha(Retro.MUSTARD, 0.7f * fade * k.coerceAtMost(1f))
+                c.drawCircle(cx, cy, r * k, p)
+            }
+            val first = firstCell(month)
+            val len = lengthOf(month)
+            var n = 0
+            for (cell in 0 until 42) {
+                val offset = first + cell
+                if (monthOf(offset) != month) continue
+                n++
+                val cx = cw * (cell % 7) + cw / 2f
+                val cy = top + rowH * (cell / 7) + rowH / 2f
+                val gone = offset < 0
+                num.typeface = if (offset == chosen || offset == 0) Fonts.bodyMedium else Fonts.body
+                num.color = when {
+                    offset == chosen && k > 0.5f -> Lens.on(Retro.MUSTARD)
+                    gone -> Retro.withAlpha(Retro.INK, 0.22f)
+                    offset == 0 -> Retro.MUSTARD
+                    else -> Retro.withAlpha(Retro.INK, 0.86f)
+                }
+                num.alpha = (num.alpha * fade).toInt()
+                c.drawText(n.toString(), cx, cy + num.textSize * 0.35f, num)
+                if (offset == 0 && offset != chosen) {
+                    // Today: a thin ring.
+                    p.style = Paint.Style.STROKE
+                    p.strokeWidth = 1.2f * d
+                    p.color = Retro.withAlpha(Retro.MUSTARD, 0.55f * fade)
+                    c.drawCircle(cx, cy, r, p)
+                }
+                if (n >= len) break
+            }
+            c.restore()
+            if (still) moving = false else postInvalidateOnAnimation()
+        }
+    }
+
     /** A captioned slider whose [GlassSlider] is kept in its tag, so quick picks can move it. */
     private fun slider(ctx: Context, name: String, min: Int, max: Int, current: Int, format: (Int) -> String, onChange: (Int) -> Unit): View {
         val box = Ui.vbox(ctx)
@@ -457,13 +683,6 @@ object Sheets {
         box.tag = sl
         sl.tag = value
         return box
-    }
-
-    @SuppressLint("SimpleDateFormat")
-    private fun dayName(offset: Int): String = when (offset) {
-        0 -> "Today"
-        1 -> "Tomorrow"
-        else -> SimpleDateFormat("EEE d MMM", Locale.getDefault()).format(Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, offset) }.time)
     }
 
     private fun timeName(minutes: Int): String {
