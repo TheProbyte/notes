@@ -547,12 +547,6 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
             )
         }
         list.addView(note("Pick a folder a sync app keeps off the phone, so the backup survives losing it."), Ui.lp())
-        group(
-            keep("save", SettingsUi.link(context, "Save a backup…", "One zip with every note, photo, setting and the last 7 days of history, wherever you pick") { saveCopy() }),
-            keep("restore", SettingsUi.link(context, "Restore from a backup…", "Adds what's missing; a note in both keeps the newer copy. Your settings come back too") { restore() }),
-        )
-        group(keep("markdown", SettingsUi.link(context, "Save everything as Markdown…", "One .md file per note in a folder you pick, photos and voice notes beside them") { Export.saveAll(host) }))
-        list.addView(note("Readable by any notes app, for keeping or moving elsewhere. Locked notes go too only if you unlock with your fingerprint as it starts."), Ui.lp())
         // The backup password: locked notes go into backups sealed with it.
         val has = Backup.hasPassword(context)
         val waiting = Backup.waiting().size
@@ -569,6 +563,13 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
         group(*rows.toTypedArray())
         list.addView(note(if (!has) "Locked notes are readable in backups until you set a password."
             else "Keep it somewhere safe: Notes can't get it back, and without it locked notes in backups stay sealed. Each backup keeps the password it was made with."), Ui.lp())
+        group(
+            keep("save", SettingsUi.link(context, "Save a backup…", "One zip with every note, photo, setting and the last 7 days of history, wherever you pick") { saveCopy() }),
+            keep("restore", SettingsUi.link(context, "Restore from a backup…", "Adds what's missing; a note in both keeps the newer copy. Your settings come back too") { restore() }),
+        )
+        gap()
+        group(keep("markdown", SettingsUi.link(context, "Save everything as Markdown…", "One .md file per note in a folder you pick, photos and voice notes beside them") { Export.saveAll(host) }))
+        list.addView(note("Readable by any notes app, for keeping or moving elsewhere. Locked notes go too only if you unlock with your fingerprint as it starts."), Ui.lp())
     }
 
     /** A sheet for a password: its words, the field (and a second to type it again), and the button. */
