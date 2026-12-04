@@ -109,6 +109,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     // With the cursor on a link, a number, a place or a time: open it, call it, or set a reminder for it.
     private val smartRow = Ui.hbox(context)
     private var smartPill: TextView? = null
+    // Beside a time's reminder: the same time as a new event in the calendar app (if there is one).
+    private var calendarPill: TextView? = null
     private var smartFound: Smart.Found? = null
     private var smartShown = false
     // An overdue reminder: Done or Tomorrow, right above the dock.
@@ -494,6 +496,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         dock.addView(listRow, Ui.lp(bottom = (10 * d).toInt()))
         smartPill = formatPill("") { smartFound?.let { act(it) } }
         smartRow.addView(smartPill, LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()))
+        calendarPill = formatPill("Calendar") { smartFound?.let { Calendars.add(host, it.at, smartLine(it)) } }
+        smartRow.addView(calendarPill, LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()).apply { leftMargin = (6 * d).toInt() })
         smartRow.visibility = View.GONE
         dock.addView(smartRow, Ui.lp(bottom = (10 * d).toInt()))
         dueRow.addView(formatPill("Done") { dueDone(false) }, LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()).apply { rightMargin = (6 * d).toInt() })
@@ -1382,6 +1386,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         val show = f != null && !(f.kind == Smart.WHEN && (f.at <= System.currentTimeMillis() || note.remindAt == f.at))
         if (show && f != null) {
             smartFound = f
+            calendarPill?.visibility = if (f.kind == Smart.WHEN && Calendars.there(context)) View.VISIBLE else View.GONE
             smartPill?.text = when (f.kind) {
                 Smart.LINK -> "Open " + f.value.substringAfter("://").removePrefix("www.").substringBefore('/')
                 Smart.MAIL -> "Write to " + f.value
@@ -1423,6 +1428,15 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             keepMeta()
             if (Reminders.overdue(note)) Motion.show(dueRow, true, 12f)
         }
+    }
+
+    /** The line [f] was found in (the words around the cursor), for a calendar event's title. */
+    private fun smartLine(f: Smart.Found): String {
+        val t = (findFocus() as? EditText)?.text?.toString().orEmpty()
+        if (f.start > t.length) return Sort.name(note)
+        val a = t.lastIndexOf('\n', f.start - 1) + 1
+        val b = t.indexOf('\n', f.end.coerceAtMost(t.length)).let { if (it < 0) t.length else it }
+        return t.substring(a, b).trim().ifEmpty { Sort.name(note) }
     }
 
     /** A reminder at [at], from a time in the words. */

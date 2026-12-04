@@ -322,3 +322,21 @@ class BootReceiver : BroadcastReceiver() {
         Store.whenLoaded { pending.finish() }
     }
 }
+
+/** A time in a note as a new event in the phone's calendar app (it opens filled in; nothing is added until you save it there). */
+object Calendars {
+    private fun intent(): Intent = Intent(Intent.ACTION_INSERT).setDataAndType(android.provider.CalendarContract.Events.CONTENT_URI, "vnd.android.cursor.dir/event")
+
+    /** Is there a calendar app to open? (Asked once a visit.) */
+    private var known: Boolean? = null
+    fun there(ctx: Context): Boolean = known ?: (intent().resolveActivity(ctx.packageManager) != null).also { known = it }
+
+    /** A new event at [at], an hour long, called [title]. */
+    fun add(host: MainActivity, at: Long, title: String) {
+        val i = intent()
+            .putExtra(android.provider.CalendarContract.EXTRA_EVENT_BEGIN_TIME, at)
+            .putExtra(android.provider.CalendarContract.EXTRA_EVENT_END_TIME, at + 3600_000L)
+            .putExtra(android.provider.CalendarContract.Events.TITLE, title.take(200))
+        try { host.startActivity(i) } catch (e: Exception) { known = false; host.note("There's no calendar app to add it to") }
+    }
+}

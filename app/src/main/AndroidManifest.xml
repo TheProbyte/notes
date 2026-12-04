@@ -27,6 +27,11 @@
         <intent>
             <action android:name="android.media.action.IMAGE_CAPTURE" />
         </intent>
+        <!-- A time in a note as a new event in the calendar app. -->
+        <intent>
+            <action android:name="android.intent.action.INSERT" />
+            <data android:mimeType="vnd.android.cursor.dir/event" />
+        </intent>
         <!-- Writing voice notes out with the phone's own (offline) speech recognition. -->
         <intent>
             <action android:name="android.speech.RecognitionService" />
