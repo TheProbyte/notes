@@ -364,6 +364,23 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         last = f
     }
 
+    /** The cursor put at [f] without the keyboard, and scrolled into sight (words on a canvas: the canvas). */
+    fun land(f: Focus) {
+        val v = views[f.block] ?: return
+        val e = when (v) {
+            is NoteEdit -> v
+            is ChecklistView -> f.item?.let { v.editOf(it) }
+            else -> null
+        }
+        if (e == null) { v.post { v.requestRectangleOnScreen(android.graphics.Rect(0, 0, v.width, v.height), false) }; return }
+        rest(f)
+        e.post {
+            val l = e.layout ?: return@post
+            val line = l.getLineForOffset(f.at.coerceIn(0, e.text.length))
+            e.requestRectangleOnScreen(android.graphics.Rect(0, e.paddingTop + l.getLineTop(line), e.width, e.paddingTop + l.getLineBottom(line)), false)
+        }
+    }
+
     // ---- The cursor ----
 
     /** Where the cursor is now (or was last). */

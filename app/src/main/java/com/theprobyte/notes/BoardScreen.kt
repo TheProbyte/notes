@@ -139,6 +139,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     /** What each card was last drawn from: its note's version, and the labels' colours'. */
     private val bound = HashMap<String, Long>()
     private val headers = HashMap<String, TextView>()
+    /** The Links place's lines, by note and address. */
+    private val linkLines = HashMap<String, LinkLine>()
     private var filter = Filter()
     private val selected = LinkedHashSet<String>()
     private var builtOnce = false
@@ -309,6 +311,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         Filter.Place.DRAWINGS -> "Drawings"
         Filter.Place.VOICE -> "Voice notes"
         Filter.Place.LISTS -> "Lists"
+        Filter.Place.LINKS -> "Links"
     }
 
     private fun glyphOf(f: Filter) = when (f.place) {
@@ -321,6 +324,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         Filter.Place.DRAWINGS -> Glyphs.G.BRUSH
         Filter.Place.VOICE -> Glyphs.G.MIC
         Filter.Place.LISTS -> Glyphs.G.CHECKLIST
+        Filter.Place.LINKS -> Glyphs.G.GLOBE
     }
 
     private fun colourOf(f: Filter) = when (f.place) {
@@ -334,6 +338,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         Filter.Place.DRAWINGS -> NoteColor.ALL[7]
         Filter.Place.VOICE -> Retro.AVOCADO
         Filter.Place.LISTS -> Retro.TEAL
+        Filter.Place.LINKS -> NoteColor.ALL[5]
     }
 
     /** The place button says where you are; changing place, the old name lifts away as the new one rises. */
@@ -358,7 +363,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         host.hideKeyboard()
         val all = Store.all()
         val rows = places().mapNotNull { (name, f) ->
-            val n = all.count { Search.shows(it, f) }
+            // Links counts the addresses, not the notes they're in.
+            val n = if (f.place == Filter.Place.LINKS) all.filter { Search.shows(it, f) }.sumOf { Search.links(it).size } else all.count { Search.shows(it, f) }
             if (f.smart && n == 0 && f.key() != filter.key()) return@mapNotNull null
             MenuPop.Row(if (f.place == Filter.Place.ALL) "All notes" else name, glyphOf(f), colourOf(f),
                 detail = if (n == 0) null else "$n", on = f.key() == filter.key()) { go(f) }
@@ -648,9 +654,21 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         val list = Search.board(Store.all(), filter, sort)
         selected.retainAll(list.map { it.id }.toSet())
         val views = ArrayList<View>()
-        sectioned = !filter.searching && (filter.place == Filter.Place.ALL || filter.place == Filter.Place.LABEL || filter.smart)
+        val linking = filter.place == Filter.Place.LINKS
+        sectioned = !filter.searching && !linking && (filter.place == Filter.Place.ALL || filter.place == Filter.Place.LABEL || filter.smart)
         val pinned = if (sectioned) list.filter { it.pinned } else emptyList()
-        if (pinned.isNotEmpty()) {
+        var lines = 0
+        if (linking) {
+            // Links: one line per web address, in the board's order of their notes.
+            val used = HashSet<String>()
+            for (n in list) for (l in Search.links(n)) {
+                val key = "${n.id}|${l.field.block}|${l.field.item}|${l.start}|${l.url}"
+                if (!used.add(key)) continue
+                views.add(linkLines.getOrPut(key) { LinkLine(context, { openAt(it) }, { browse(it) }) }.also { it.bind(l) })
+            }
+            linkLines.keys.retainAll(used)
+            lines = used.size
+        } else if (pinned.isNotEmpty()) {
             views.add(header("Pinned"))
             for (n in pinned) views.add(card(n))
             if (list.size > pinned.size) views.add(header("Others"))
@@ -670,6 +688,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         title.text = placeTitle()
         val count = list.size
         sub.text = when {
+            linking -> "$lines ${if (lines == 1) "address" else "addresses"} in $count ${plural(count)}"
             filter.searching -> "$count found"
             filter.place == Filter.Place.TRASH -> if (count == 0) "Empty" else "$count ${plural(count)} · each is deleted 7 days after it came here"
             pinned.isNotEmpty() -> "$count ${plural(count)} · ${pinned.size} pinned"
@@ -686,6 +705,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             filter.place == Filter.Place.DRAWINGS -> "No drawings yet. Hold + for a drawing"
             filter.place == Filter.Place.VOICE -> "No voice notes yet. Hold + to record one"
             filter.place == Filter.Place.LISTS -> "No lists yet. Hold + for a list"
+            linking -> "No web addresses in your notes yet"
             else -> "No notes yet. Tap + to write one, or hold it for a list, a photo or a voice note"
         }
         // In the trash, holding to empty it takes the +'s place in the middle.
@@ -1155,6 +1175,25 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         host.push(ns)
     }
 
+    /** A line in Links, tapped: its note opens with the cursor on the address (its pill offers to open it). */
+    private fun openAt(l: Search.Link) {
+        val n = l.note
+        host.hideKeyboard()
+        val go = {
+            val ns = NoteScreen(host, n)
+            ns.landOn(l.field.block ?: "", l.field.item, l.start)
+            host.push(ns)
+        }
+        if (n.locked) Locks.unlock(host, Locks.name(n)) { if (Store.get(n.id) === n) go() } else go()
+    }
+
+    /** A line in Links, held: the address opens in the browser. */
+    private fun browse(l: Search.Link) {
+        Buzz.buzz(this, Buzz.Kind.LONG)
+        try { host.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(l.url))) }
+        catch (_: android.content.ActivityNotFoundException) { host.note("Nothing on the phone opens that") }
+    }
+
     /** A new note grows out of the + button (a list, a photo or a voice note start that way). */
     fun newNote(kind: String) {
         clearSelection()
@@ -1328,5 +1367,61 @@ class ColourDot(ctx: Context, private val color: Int, private val tap: () -> Uni
             ring.alpha = (255 * v.coerceAtMost(1f)).toInt()
             c.drawCircle(cx, cy, 12.5f * d, ring)
         }
+    }
+}
+
+/**
+ * One web address in Links: a globe, the address, and the title of the note it's in. Tap opens the note
+ * at it; hold opens it in the browser.
+ */
+@SuppressLint("ViewConstructor")
+class LinkLine(ctx: Context, private val tap: (Search.Link) -> Unit, private val hold: (Search.Link) -> Unit) : View(ctx), Lit {
+    private val d = resources.displayMetrics.density
+    private val glass = Glass(18 * d, d)
+    override val touch get() = glass.touch
+    private val addr = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { typeface = Fonts.bodyMedium; textSize = 15.5f * d; color = Retro.INK }
+    private val sub = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { typeface = Fonts.body; textSize = 12.5f * d; color = Retro.DIM }
+    private val ink = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 1.6f * d }
+    private val dot = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    private var link: Search.Link? = null
+    private var shown = ""
+    private var title = ""
+
+    init {
+        isClickable = true
+        isLongClickable = true
+        Ui.pressable(this, 0.97f)
+        setOnClickListener { link?.let { Buzz.buzz(this, Buzz.Kind.TICK); tap(it) } }
+        setOnLongClickListener { link?.let { hold(it) }; true }
+    }
+
+    fun bind(l: Search.Link) {
+        link = l
+        val t = Sort.name(l.note).ifEmpty { "Untitled" }
+        if (l.shown == shown && t == title) return
+        shown = l.shown
+        title = t
+        contentDescription = "$shown, in $title"
+        invalidate()
+    }
+
+    // 64 high, with 4 of room above and below (the board puts no gap between full-width lines).
+    override fun onMeasure(wSpec: Int, hSpec: Int) = setMeasuredDimension(MeasureSpec.getSize(wSpec), (72 * d).toInt())
+
+    override fun onDraw(c: android.graphics.Canvas) {
+        glass.setBounds(0, (4 * d).toInt(), width, height - (4 * d).toInt())
+        glass.draw(c)
+        val cy = height / 2f
+        val sky = NoteColor.ALL[5]
+        dot.color = Retro.withAlpha(sky, 0.18f)
+        c.drawCircle(30 * d, cy, 17 * d, dot)
+        ink.color = sky
+        Glyphs.draw(c, Glyphs.G.GLOBE, 30 * d, cy, 19 * d, ink)
+        val x = 58 * d
+        val room = width - x - 16 * d
+        val a = android.text.TextUtils.ellipsize(shown, addr, room, android.text.TextUtils.TruncateAt.END)
+        c.drawText(a, 0, a.length, x, cy - 3 * d, addr)
+        val b = android.text.TextUtils.ellipsize(title, sub, room, android.text.TextUtils.TruncateAt.END)
+        c.drawText(b, 0, b.length, x, cy + 15 * d, sub)
     }
 }

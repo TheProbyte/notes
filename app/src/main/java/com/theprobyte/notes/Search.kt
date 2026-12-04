@@ -13,7 +13,7 @@ class Filter(
     val kinds: Set<Kind> = emptySet(),
     val color: Int = 0,
 ) {
-    enum class Place { ALL, LABEL, REMINDERS, ARCHIVE, TRASH, PHOTOS, DRAWINGS, VOICE, LISTS }
+    enum class Place { ALL, LABEL, REMINDERS, ARCHIVE, TRASH, PHOTOS, DRAWINGS, VOICE, LISTS, LINKS }
     enum class Kind { LISTS, PHOTOS, DRAWINGS, VOICE, REMINDERS, LINKS, WEEK }
 
     val searching get() = query.isNotBlank() || kinds.isNotEmpty() || color != 0
@@ -32,13 +32,14 @@ class Filter(
         Place.DRAWINGS -> "drawings"
         Place.VOICE -> "voice"
         Place.LISTS -> "lists"
+        Place.LINKS -> "links"
     }
 
     /** One of the places that gathers notes by what's in them (photos, drawings, voice notes, lists). */
     val smart get() = place in SMART
 
     companion object {
-        val SMART = listOf(Place.PHOTOS, Place.DRAWINGS, Place.VOICE, Place.LISTS)
+        val SMART = listOf(Place.PHOTOS, Place.DRAWINGS, Place.VOICE, Place.LISTS, Place.LINKS)
 
         fun fromKey(k: String, labels: List<String>): Filter = when {
             k == "reminders" -> Filter(Place.REMINDERS)
@@ -46,6 +47,7 @@ class Filter(
             k == "drawings" -> Filter(Place.DRAWINGS)
             k == "voice" -> Filter(Place.VOICE)
             k == "lists" -> Filter(Place.LISTS)
+            k == "links" -> Filter(Place.LINKS)
             k == "archive" -> Filter(Place.ARCHIVE)
             k == "trash" -> Filter(Place.TRASH)
             k.startsWith("label:") && k.removePrefix("label:") in labels -> Filter(Place.LABEL, k.removePrefix("label:"))
@@ -337,6 +339,8 @@ object Search {
             Filter.Place.ALL -> !n.inTrash && (!n.archived || f.searching)
             Filter.Place.LABEL -> !n.inTrash && f.label in n.labels
             Filter.Place.REMINDERS -> !n.inTrash && n.remindAt > 0
+            // Every web address in every note, archived ones too (never a locked note's).
+            Filter.Place.LINKS -> !n.inTrash && has(n, f.place)
             // What's in a locked note isn't told, so it isn't gathered by kind either.
             else -> !n.inTrash && (!n.archived || f.searching) && !n.locked && has(n, f.place)
         }
@@ -365,6 +369,7 @@ object Search {
         Filter.Place.DRAWINGS -> n.drawn
         Filter.Place.VOICE -> n.voices.isNotEmpty()
         Filter.Place.LISTS -> n.hasList
+        Filter.Place.LINKS -> links(n).isNotEmpty()
         else -> true
     }
 

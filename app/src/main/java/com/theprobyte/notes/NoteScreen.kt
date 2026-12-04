@@ -120,6 +120,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private var finding = false
     /** Opened from search: what was searched for, to find in the note once it's open. */
     private var pendingFind: String? = null
+    /** Opened from Links: where the address is, for the cursor to land on. */
+    private var pendingLand: BlockEditor.Focus? = null
     private val recRow = Ui.hbox(context)
     private val recWave = Wave(context).apply { color = Retro.BRICK }
     private val recTime = Ui.text(context, "0:00", 14f, Fonts.mono, Retro.INK)
@@ -1257,6 +1259,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     /** In place: a new note gets the keyboard (or starts recording, or picking photos). */
     private fun landed() {
         pendingFind?.let { pendingFind = null; findFrom(it) }
+        pendingLand?.let { pendingLand = null; editor.land(it) }
         if (!isNew || trash) return
         when (start) {
             "voice" -> record()
@@ -1459,6 +1462,9 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         host.showKeyboard(findField)
         runFind()
     }
+
+    /** Opened from Links: the cursor lands on the address (the keyboard stays down), scrolled into sight. */
+    fun landOn(block: String, item: String?, at: Int) { pendingLand = BlockEditor.Focus(block, item, at) }
 
     /** Opened from search: Find in note is open with what was searched for, on the first place it's found (the keyboard stays down). */
     fun findOnOpen(q: String) { pendingFind = q }

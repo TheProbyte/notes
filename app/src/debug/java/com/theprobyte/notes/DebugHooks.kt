@@ -69,6 +69,7 @@ object DebugHooks {
                 for (t in listOf("Book list", "Weekend away", "Groceries", "Q3 review", "Sunday plan")) p2.noteOpened(note(t).id)
                 val b = board(a); b.postDelayed({ b.demoRecentRing() }, 700)
             }
+            "links_place" -> { linkNotes(a); val b = board(a); b.postDelayed({ b.demoPlace("links") }, 500) }
             "search_open_note" -> { val b = board(a); b.postDelayed({ b.demoSearch("river"); b.postDelayed({ b.firstCard()?.let { b.open(it.note) } }, 600) }, 700) }
             "plus" -> { val b = board(a); b.postDelayed({ b.demoPlus() }, 700) }
             "places" -> { val b = board(a); b.postDelayed({ b.demoPlaces() }, 700) }
@@ -159,6 +160,17 @@ object DebugHooks {
                 }
             }
         }
+    }
+
+    /** Two archived notes with web addresses in them, for Links (added only for the shots that need them). */
+    private fun linkNotes(a: MainActivity) {
+        if (Store.all().any { it.title == "Cabin booking" }) return
+        val now = System.currentTimeMillis()
+        Store.put(a, Note(title = "Cabin booking", archived = true, body = "Booked through pinecabins.com/stay/42, check in from 3pm.\nMap: maps.example.org/cabin").also { it.edited = now - 3600_000L }, touch = false)
+        Store.put(a, Note(title = "Reading", archived = true, isList = true).also {
+            it.blocks = arrayListOf(Block.list(listOf(Item(text = "https://www.theatlantic.com/long-read"), Item(text = "Slow food at slowfood.org"))))
+            it.edited = now - 7200_000L
+        }, touch = false)
     }
 
     /** The first voice note's words, the 7th lit. */
