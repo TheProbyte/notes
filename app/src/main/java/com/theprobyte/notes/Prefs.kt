@@ -113,4 +113,27 @@ class Prefs(ctx: Context) {
     var backupNagged: Long
         get() = long("backupNagged", 0L)
         set(v) = put("backupNagged", v)
+
+    /** Every setting as it is now (for a backup to carry: [SettingsCarry] picks which). */
+    fun all(): Map<String, *> = sp.all
+
+    /** Puts settings from a backup in place; true if any changed. */
+    fun restore(values: Map<String, Any>): Boolean {
+        val now = sp.all
+        val e = sp.edit()
+        var changed = false
+        for ((k, v) in values) {
+            if (now[k] == v) continue
+            changed = true
+            when (v) {
+                is Boolean -> e.putBoolean(k, v)
+                is Int -> e.putInt(k, v)
+                is Long -> e.putLong(k, v)
+                is Float -> e.putFloat(k, v)
+                is String -> e.putString(k, v)
+            }
+        }
+        e.apply()
+        return changed
+    }
 }

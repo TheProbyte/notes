@@ -78,4 +78,33 @@ class BackupTest {
         assertFalse(BackupFormat.safeName(".hidden"))
         assertFalse(BackupFormat.safeName("a/b.jpg"))
     }
+
+    @Test fun settingsTravelButThisPhonesBackupFolderStays() {
+        val all = mapOf("pureBlack" to true, "appFont" to 2, "boardSort" to 1, "compact" to true, "snoozeMinutes" to 30L, "scale" to 1.5f,
+            "wallPhoto" to "ff4f8fd6,ff5cc8b4", "backupFolder" to "content://x", "lastBackup" to 5L, "backupProblem" to "write",
+            "lastUpdateCheck" to 9L, "boardFilter" to "label:Home")
+        val packed = org.json.JSONObject(SettingsCarry.pack(all).toString())
+        val back = SettingsCarry.unpack(packed)
+        assertEquals(true, back["pureBlack"])
+        assertEquals(2, back["appFont"])
+        assertEquals(30L, back["snoozeMinutes"])
+        assertEquals(1.5f, back["scale"] as Float, 0.001f)
+        assertEquals("ff4f8fd6,ff5cc8b4", back["wallPhoto"])
+        for (k in listOf("backupFolder", "lastBackup", "backupProblem", "lastUpdateCheck", "boardFilter")) assertFalse(k, back.containsKey(k))
+        // A backup that tries to set this phone's folder anyway is ignored.
+        val sneaky = org.json.JSONObject().put("backupFolder", org.json.JSONObject().put("t", "s").put("v", "content://y"))
+        assertTrue(SettingsCarry.unpack(sneaky).isEmpty())
+    }
+
+    @Test fun historyTravelsWithItsFiles() {
+        val was = Note(title = "Trip", body = "first try")
+        was.attachments.add(Attachment(kind = Attachment.IMAGE, file = "old.jpg", w = 4, h = 3))
+        was.tidyPics()
+        val v = org.json.JSONObject().put("note", was.id).put("at", 10L).put("born", 9L).put("json", was.toJson())
+        val back = BackupFormat.readHistory(org.json.JSONObject(BackupFormat.history(listOf(v, org.json.JSONObject().put("bad", 1))).toString()))
+        assertEquals(1, back.size)
+        assertEquals(was.id, back[0].getString("note"))
+        assertEquals("first try", Note.fromJson(back[0].getJSONObject("json")).text)
+        assertEquals(setOf("old.jpg"), BackupFormat.historyFiles(back))
+    }
 }

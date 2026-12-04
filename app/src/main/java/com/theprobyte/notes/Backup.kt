@@ -31,21 +31,46 @@ object Backup {
     const val MEDIA = "media"
 
     /**
-     * Writes everything to [out] (a background thread). [withMedia]: the photos and voice notes go in
-     * the zip too (a backup saved by hand, all in one file); otherwise they're in the [MEDIA] folder
-     * beside it (the daily ones) and the zip holds only the words.
+     * What a backup holds, taken on the main thread ([take]): every note, the labels and their colours,
+     * and the settings worth carrying; each note's 7-day history is read on the backup's own thread.
      */
-    fun write(ctx: Context, notes: List<Note>, labels: List<String>, out: OutputStream, withMedia: Boolean = true) {
-        Store.drain()
+    class Snapshot(val notes: List<Note>, val labels: List<String>, val colors: Map<String, Int>, val settings: JSONObject) {
+        /** Every note's earlier versions (see [Store.versionsForBackup]), read by [load]. */
+        var versions: List<JSONObject> = emptyList()
+            private set
+        /** Every file the notes and their history use, each once. */
+        val files = LinkedHashSet<String>()
+
+        /** Background thread: waits for what's being written, then reads the history. */
+        fun load(): Snapshot {
+            versions = Store.versionsForBackup()
+            files.addAll(BackupFormat.files(notes))
+            files.addAll(BackupFormat.historyFiles(versions))
+            return this
+        }
+    }
+
+    /** Main thread: what goes in a backup now. */
+    fun take(ctx: Context): Snapshot {
+        val labels = ArrayList(Store.labels)
+        return Snapshot(Store.all().map { it.copy() }, labels, Store.labelColors.filterKeys { k -> labels.any { it.equals(k, true) } },
+            SettingsCarry.pack(NotesApp.prefs(ctx).all()))
+    }
+
+    /**
+     * Writes [s] (loaded) to [out] (a background thread). [withMedia]: the photos and voice notes go in
+     * the zip too (a backup saved by hand, all in one file); otherwise they're in the [MEDIA] folder
+     * beside it (the daily ones) and the zip holds only the words, the settings and the history.
+     */
+    fun write(ctx: Context, s: Snapshot, out: OutputStream, withMedia: Boolean = true) {
         ZipOutputStream(out.buffered()).use { z ->
-            val colors = Store.labelColors.filterKeys { k -> labels.any { it.equals(k, true) } }
-            val root = BackupFormat.root(notes, labels, colors, if (withMedia) BackupFormat.MEDIA_IN_ZIP else BackupFormat.MEDIA_IN_FOLDER)
-            z.putNextEntry(ZipEntry("notes.json"))
-            z.write(root.toString().toByteArray())
-            z.closeEntry()
+            val root = BackupFormat.root(s.notes, s.labels, s.colors, if (withMedia) BackupFormat.MEDIA_IN_ZIP else BackupFormat.MEDIA_IN_FOLDER)
+            entry(z, "notes.json", root.toString())
+            entry(z, "settings.json", s.settings.toString())
+            entry(z, "history.json", BackupFormat.history(s.versions).toString())
             if (!withMedia) return@use
             val dir = Store.media(ctx)
-            for (name in BackupFormat.files(notes)) {
+            for (name in s.files) {
                 val f = File(dir, name)
                 if (!f.exists()) continue
                 z.putNextEntry(ZipEntry("$MEDIA/$name"))
@@ -53,6 +78,25 @@ object Backup {
                 z.closeEntry()
             }
         }
+    }
+
+    private fun entry(z: ZipOutputStream, name: String, text: String) {
+        z.putNextEntry(ZipEntry(name))
+        z.write(text.toByteArray())
+        z.closeEntry()
+    }
+
+    /** "Save a backup…": everything in one zip at [uri]; [done] hears how many notes went (null if it couldn't be written). */
+    fun saveCopy(ctx: Context, uri: Uri, done: (Int?) -> Unit) {
+        val s = take(ctx)
+        val app = ctx.applicationContext
+        Thread {
+            val ok = try {
+                s.load()
+                app.contentResolver.openOutputStream(uri, "wt")?.use { write(app, s, it) } != null
+            } catch (e: Exception) { false }
+            main.post { done(if (ok) s.notes.size else null) }
+        }.start()
     }
 
     class Restored(val added: Int, val updated: Int)
@@ -63,11 +107,17 @@ object Backup {
      */
     class Read(val notes: List<Note>, val labels: List<String>, val colors: Map<String, Int>, val inFolder: Boolean) {
         val missing = HashSet<String>()
+        /** Its settings (none in a backup from before they were carried). */
+        var settings: Map<String, Any> = emptyMap()
+        /** Its notes' earlier versions (none in an older backup). */
+        var versions: List<JSONObject> = emptyList()
     }
 
     /** Reads a backup (an all-in-one zip, or a daily one whose files are in its folder); files in it are copied in. Background thread. */
     fun read(ctx: Context, uri: Uri): Read {
         var got: BackupFormat.Parsed? = null
+        var settings: Map<String, Any> = emptyMap()
+        var versions: List<JSONObject> = emptyList()
         val dir = Store.media(ctx)
         ctx.contentResolver.openInputStream(uri)?.use { raw ->
             ZipInputStream(raw.buffered()).use { z ->
@@ -75,6 +125,8 @@ object Backup {
                     val e = z.nextEntry ?: break
                     when {
                         e.name == "notes.json" -> got = BackupFormat.parse(JSONObject(z.readBytes().toString(Charsets.UTF_8)))
+                        e.name == "settings.json" -> settings = try { SettingsCarry.unpack(JSONObject(z.readBytes().toString(Charsets.UTF_8))) } catch (x: Exception) { emptyMap() }
+                        e.name == "history.json" -> versions = try { BackupFormat.readHistory(JSONObject(z.readBytes().toString(Charsets.UTF_8))) } catch (x: Exception) { emptyList() }
                         e.name.startsWith("$MEDIA/") -> {
                             val name = e.name.removePrefix("$MEDIA/")
                             if (!BackupFormat.safeName(name)) continue
@@ -92,7 +144,9 @@ object Backup {
         val p = got ?: throw IllegalStateException("not a backup")
         if (p.notes.isEmpty() && p.labels.isEmpty()) throw IllegalStateException("not a backup")
         val r = Read(p.notes, p.labels, p.colors, p.media == BackupFormat.MEDIA_IN_FOLDER)
-        for (name in BackupFormat.files(p.notes)) if (!File(dir, name).exists()) r.missing.add(name)
+        r.settings = settings
+        r.versions = versions
+        for (name in BackupFormat.files(p.notes) + BackupFormat.historyFiles(versions)) if (!File(dir, name).exists()) r.missing.add(name)
         return r
     }
 
@@ -129,8 +183,13 @@ object Backup {
             if (have == null) { Store.put(ctx, n, touch = false); added++; Reminders.schedule(ctx, n) }
             else if (n.edited > have.edited) { Store.put(ctx, n, touch = false); updated++; Reminders.schedule(ctx, n) }
         }
+        // Earlier versions come back for notes with no history here yet (a new phone, say).
+        Store.restoreVersions(r.versions)
         return Restored(added, updated)
     }
+
+    /** The backup's settings put in place (main thread); true if any changed. */
+    fun restoreSettings(ctx: Context, r: Read): Boolean = r.settings.isNotEmpty() && NotesApp.prefs(ctx).restore(r.settings)
 
     fun fileName(now: Long = System.currentTimeMillis()) = PREFIX + SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(now)) + ".zip"
 
@@ -149,13 +208,12 @@ object Backup {
         val newest = Store.all().maxOfOrNull { maxOf(it.edited, it.trashed) } ?: 0L
         val now = System.currentTimeMillis()
         if (!force && p.backupProblem.isEmpty() && (newest <= p.lastBackup || now - p.lastBackup < 20 * 3600_000L)) { done?.invoke(null); return }
-        val notes = Store.all().map { it.copy() }
-        val labels = ArrayList(Store.labels)
+        val snap = take(ctx)
         val app = ctx.applicationContext
         running = true
         Thread {
             val problem = try {
-                toFolder(app, folder, notes, labels, now)
+                toFolder(app, folder, snap.load(), now)
                 BackupStatus.OK
             } catch (e: Throwable) { BackupStatus.of(e) }
             main.post {
@@ -173,13 +231,13 @@ object Backup {
      * [MEDIA] folder (whole files only), then the day's zip with the words, then the old zips past the
      * newest 7 and media no backup has needed for 30 days are swept. Background thread.
      */
-    private fun toFolder(app: Context, tree: Uri, notes: List<Note>, labels: List<String>, now: Long) {
+    private fun toFolder(app: Context, tree: Uri, s: Snapshot, now: Long) {
         val root = Docs.root(tree)
         val media = Docs.dir(app, tree, root, MEDIA)
         val there = Docs.list(app, tree, media)
         val byName = there.associateBy { it.name }
         val local = Store.media(app)
-        val used = BackupFormat.files(notes)
+        val used = s.files
         for (name in used) {
             val f = File(local, name)
             if (!f.exists()) continue
@@ -190,7 +248,7 @@ object Backup {
         }
         val name = fileName(now)
         val existing = Docs.list(app, tree, root)
-        Docs.write(app, root, name, "application/zip", existing) { write(app, notes, labels, it, withMedia = false) }
+        Docs.write(app, root, name, "application/zip", existing) { write(app, s, it, withMedia = false) }
         // Only the newest 7 days are kept.
         val old = existing.filter { !it.dir && it.name.startsWith(PREFIX) && it.name.endsWith(".zip") && it.name != name }
             .sortedByDescending { it.name }.drop(KEEP - 1)
@@ -346,6 +404,21 @@ object BackupFormat {
         return Parsed(notes, labels, colors, o.optString("media", MEDIA_IN_ZIP))
     }
 
+    /** A backup's history: every note's earlier versions (from [Store.versionsForBackup]). */
+    fun history(versions: List<JSONObject>): JSONObject = JSONObject().put("versions", JSONArray(versions))
+
+    fun readHistory(o: JSONObject): List<JSONObject> {
+        val a = o.optJSONArray("versions") ?: return emptyList()
+        return (0 until a.length()).mapNotNull { a.optJSONObject(it)?.takeIf { v -> v.has("note") && v.optJSONObject("json") != null } }
+    }
+
+    /** The files earlier versions use. */
+    fun historyFiles(versions: List<JSONObject>): Set<String> {
+        val out = LinkedHashSet<String>()
+        for (v in versions) v.optJSONObject("json")?.let { j -> for (f in History.files(j)) if (safeName(f)) out.add(f) }
+        return out
+    }
+
     /** Every file the notes use, each once. */
     fun files(notes: Collection<Note>): LinkedHashSet<String> {
         val out = LinkedHashSet<String>()
@@ -375,5 +448,46 @@ object MediaSweep {
             if (now - last > KEEP) gone.add(name) else keep[name] = last
         }
         return keep to gone
+    }
+}
+
+/**
+ * Which settings a backup carries (how Notes looks and feels: colours, font, columns, sort, compact,
+ * lists, vibration, snooze and the like), as JSON with their kinds. Where backups go, how they're
+ * going, the backup password's key and update checks belong to this phone and stay out.
+ */
+object SettingsCarry {
+    private val STAY = setOf("backupFolder", "lastBackup", "backupTried", "backupProblem", "backupSince", "backupNagged",
+        "backupKey", "backupSalt", "backupIter", "lastUpdateCheck", "boardFilter")
+
+    fun carried(key: String): Boolean = key !in STAY && !key.startsWith("backup") && !key.startsWith("_")
+
+    fun pack(all: Map<String, *>): JSONObject {
+        val o = JSONObject()
+        for ((k, v) in all.toSortedMap()) {
+            if (!carried(k)) continue
+            val kind = when (v) { is Boolean -> "b"; is Int -> "i"; is Long -> "l"; is Float -> "f"; is String -> "s"; else -> continue }
+            o.put(k, JSONObject().put("t", kind).put("v", if (v is Float) v.toDouble() else v))
+        }
+        return o
+    }
+
+    fun unpack(o: JSONObject?): Map<String, Any> {
+        val out = HashMap<String, Any>()
+        if (o == null) return out
+        for (k in o.keys()) {
+            if (!carried(k)) continue
+            val j = o.optJSONObject(k) ?: continue
+            val v: Any = when (j.optString("t")) {
+                "b" -> j.optBoolean("v")
+                "i" -> j.optInt("v")
+                "l" -> j.optLong("v")
+                "f" -> j.optDouble("v").toFloat()
+                "s" -> j.optString("v")
+                else -> continue
+            }
+            out[k] = v
+        }
+        return out
     }
 }

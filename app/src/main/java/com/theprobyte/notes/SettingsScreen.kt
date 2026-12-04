@@ -539,8 +539,8 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
         }
         list.addView(note("Pick a folder a sync app keeps off the phone, so the backup survives losing it."), Ui.lp())
         group(
-            keep("save", SettingsUi.link(context, "Save a backup…", "One zip with every note and photo, wherever you pick") { saveCopy() }),
-            keep("restore", SettingsUi.link(context, "Restore from a backup…", "Adds what's missing; a note in both keeps the newer copy") { restore() }),
+            keep("save", SettingsUi.link(context, "Save a backup…", "One zip with every note, photo, setting and the last 7 days of history, wherever you pick") { saveCopy() }),
+            keep("restore", SettingsUi.link(context, "Restore from a backup…", "Adds what's missing; a note in both keeps the newer copy. Your settings come back too") { restore() }),
         )
     }
 
@@ -562,16 +562,8 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
     private fun saveCopy() {
         host.createFile(Backup.fileName(), "application/zip") { uri ->
             if (uri == null) return@createFile
-            Store.drain()
-            val notes = Store.all().map { it.copy() }
-            val labels = ArrayList(Store.labels)
             host.note("Saving…")
-            Thread {
-                val ok = try {
-                    context.contentResolver.openOutputStream(uri, "wt")?.use { Backup.write(context, notes, labels, it) } != null
-                } catch (e: Exception) { false }
-                main.post { host.note(if (ok) "Saved ${notes.size} notes" else "Couldn't save there") }
-            }.start()
+            Backup.saveCopy(context, uri) { n -> host.note(if (n != null) "Saved $n notes" else "Couldn't save there") }
         }
     }
 
@@ -608,6 +600,8 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
         val lost = if (got.missing.isEmpty()) "" else " (${got.missing.size} photos or voice notes weren't found)"
         host.undo.note((if (r.added == 0 && r.updated == 0) "Everything in it is here already" else "Added ${r.added}, brought ${r.updated} up to date") + lost, 4000L)
         build()
+        // Its settings come back too; a new look needs Notes to redraw itself, once the pill's been read.
+        if (Backup.restoreSettings(context, got)) postDelayed({ host.recreateToSettings(SettingsPage.BACKUP) }, 2400)
     }
 
     // ---- Google Keep ----

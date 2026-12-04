@@ -313,6 +313,53 @@ object Store {
         }
     }
 
+    /**
+     * Every note's earlier versions, for a backup: each as its note's id, when it was and began, and the
+     * note as it was. Called on a backup's own thread; waits for everything asked so far to be written.
+     */
+    fun versionsForBackup(): List<org.json.JSONObject> {
+        val out = ArrayList<org.json.JSONObject>()
+        val l = CountDownLatch(1)
+        writer.execute {
+            try {
+                db?.readableDatabase?.rawQuery("SELECT note, at, born, json FROM history ORDER BY row", null)?.use { c ->
+                    while (c.moveToNext()) try {
+                        out.add(org.json.JSONObject().put("note", c.getString(0)).put("at", c.getLong(1)).put("born", c.getLong(2))
+                            .put("json", org.json.JSONObject(c.getString(3))))
+                    } catch (e: Exception) { }
+                }
+            } catch (e: Exception) { }
+            l.countDown()
+        }
+        l.await()
+        return out
+    }
+
+    /**
+     * Earlier versions from a backup (see [versionsForBackup]) join the history of notes that are here
+     * and have none yet, oldest first; ones past the 7 days are left out.
+     */
+    fun restoreVersions(versions: List<org.json.JSONObject>) {
+        if (versions.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val rows = versions.filter { notes.containsKey(it.optString("note")) && !History.expired(it.optLong("born"), now) }
+            .sortedBy { it.optLong("born") }
+        if (rows.isEmpty()) return
+        writer.execute {
+            val d = db ?: return@execute
+            val has = HashMap<String, Boolean>()
+            for (v in rows) try {
+                val id = v.getString("note")
+                val fresh = has.getOrPut(id) {
+                    d.readableDatabase.rawQuery("SELECT 1 FROM history WHERE note = ? LIMIT 1", arrayOf(id)).use { !it.moveToFirst() }
+                }
+                if (!fresh) continue
+                val o = v.getJSONObject("json")
+                addVersion(d, id, v.optLong("at"), v.optLong("born"), true, History.key(o), o.toString(), o)
+            } catch (e: Exception) { }
+        }
+    }
+
     /** Keeps [n] as it is now as one of its earlier versions, from [at] (the demo notes' history). */
     fun rememberVersion(n: Note, at: Long) {
         val id = n.id
