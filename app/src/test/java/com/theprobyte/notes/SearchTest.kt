@@ -99,4 +99,18 @@ class SearchTest {
         assertEquals(listOf("river", "walk", "River"), Search.spots(t, "walk river").map { t.substring(it[0], it[1]) })
         assertEquals(listOf("café"), Search.spots(t, "cafe").map { t.substring(it[0], it[1]) })
     }
+
+    @Test fun kindsAndColour() {
+        val now = 100L * 24 * 3600_000L
+        val link = note("Trip", Block.text("Book at example.com/cabins")).also { it.edited = now - 3600_000L }
+        val drawn = note("Sketch", Block.canvas().apply { drawings.add(Drawing(strokes = mutableListOf(Stroke(0, 0.01f, Stroke.PEN, floatArrayOf(0f, 0f, 1f, 1f))))) })
+            .also { it.edited = now - 9 * 24 * 3600_000L; it.color = 3 }
+        val mail = note("Write", Block.text("sam@mail.org")).also { it.edited = now }
+        fun shown(f: Filter) = listOf(link, drawn, mail).filter { Search.shows(it, f, now) }
+        assertEquals(listOf(link), shown(Filter(kinds = setOf(Filter.Kind.LINKS))))
+        assertEquals(listOf(drawn), shown(Filter(kinds = setOf(Filter.Kind.DRAWINGS))))
+        assertEquals(listOf(link, mail), shown(Filter(kinds = setOf(Filter.Kind.WEEK))))
+        assertEquals(listOf(drawn), shown(Filter(color = 3)))
+        assertEquals("example.com/cabins", Search.links(link).single().shown)
+    }
 }

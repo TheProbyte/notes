@@ -14,7 +14,7 @@ class Filter(
     val color: Int = 0,
 ) {
     enum class Place { ALL, LABEL, REMINDERS, ARCHIVE, TRASH, PHOTOS, DRAWINGS, VOICE, LISTS }
-    enum class Kind { LISTS, PHOTOS, VOICE, REMINDERS }
+    enum class Kind { LISTS, PHOTOS, DRAWINGS, VOICE, REMINDERS, LINKS, WEEK }
 
     val searching get() = query.isNotBlank() || kinds.isNotEmpty() || color != 0
 
@@ -156,6 +156,25 @@ object Search {
     private class Folded(val note: Note, val rev: Int, val locked: Boolean, val fields: List<Field>) {
         var query: String? = null
         var match: Match? = null
+        var links: List<Link>? = null
+    }
+
+    /** A web address in a note: [url] to open, [field] and [start] to [end] where it's written. */
+    class Link(val note: Note, val field: Field, val start: Int, val end: Int, val url: String) {
+        /** How it's shown: without "https://" or "www.". */
+        val shown: String get() = url.substringAfter("://").removePrefix("www.").trimEnd('/')
+    }
+
+    /** The web addresses in [n]'s words, items and canvases, in order (none for a locked note). */
+    fun links(n: Note): List<Link> {
+        if (n.locked) return emptyList()
+        val kept = folded(n)
+        kept.links?.let { return it }
+        val out = ArrayList<Link>()
+        for (f in kept.fields) if (f.where == WORDS || f.where == ITEM || f.where == CAPTION)
+            for (l in Smart.links(f.text)) out.add(Link(n, f, l.start, l.end, l.value))
+        kept.links = out
+        return out
     }
     private val folded = HashMap<String, Folded>()
 
@@ -310,7 +329,7 @@ object Search {
     }
 
     /** Is [n] in [f]'s place, of its kinds, and does it match its words? */
-    fun shows(n: Note, f: Filter): Boolean {
+    fun shows(n: Note, f: Filter, now: Long = System.currentTimeMillis()): Boolean {
         val placeOk = when (f.place) {
             Filter.Place.TRASH -> n.inTrash
             Filter.Place.ARCHIVE -> !n.inTrash && n.archived
@@ -326,9 +345,13 @@ object Search {
         for (k in f.kinds) {
             val ok = when (k) {
                 Filter.Kind.LISTS -> n.hasList
-                Filter.Kind.PHOTOS -> n.images.isNotEmpty() || n.drawn
+                Filter.Kind.PHOTOS -> n.images.isNotEmpty()
+                Filter.Kind.DRAWINGS -> n.drawn
                 Filter.Kind.VOICE -> n.voices.isNotEmpty()
                 Filter.Kind.REMINDERS -> n.remindAt > 0
+                Filter.Kind.LINKS -> links(n).isNotEmpty()
+                // Edited in the last 7 days.
+                Filter.Kind.WEEK -> n.edited >= now - 7 * 24 * 3600_000L
             }
             if (!ok) return false
         }

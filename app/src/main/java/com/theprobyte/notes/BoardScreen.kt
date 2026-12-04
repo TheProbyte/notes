@@ -154,6 +154,9 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private var sort = prefs.boardSort
     /** The board as single lines rather than cards. */
     private var compact = prefs.compact
+    // The kind pills and colour dots (declared before they're made).
+    private val kindViews = HashMap<Filter.Kind, TextView>()
+    private val colourDots = ArrayList<ColourDot>()
     private val kindsRow = kindPills()
     private val normalRow = FrameLayout(context)
     private val searchField = Ui.input(context, "Search notes").apply {
@@ -441,20 +444,26 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
 
     private fun go(f: Filter) {
         clearSelection()
-        filter = f.copy(query = filter.query, kinds = filter.kinds)
+        filter = f.copy(query = filter.query, kinds = filter.kinds, color = filter.color)
         NotesApp.prefs(context).boardFilter = filter.key()
         placesSig = ""
         page.scroll.smoothScrollTo(0, 0)
         refresh()
     }
 
-    /** While searching, the pills narrow it down by kind (lists, photos, voice notes, reminders); any number at once. */
+    /**
+     * While searching, the pills narrow it down by kind (lists, photos, drawings, voice notes, reminders,
+     * notes with a web address, notes edited this week; any number at once), and a row of colour dots by
+     * the note's colour (tap one again to let it go).
+     */
     private fun kindPills(): HorizontalScrollView {
         val hs = HorizontalScrollView(context)
         hs.isHorizontalScrollBarEnabled = false
         hs.overScrollMode = View.OVER_SCROLL_NEVER
+        val col = Ui.vbox(context)
         val row = Ui.hbox(context)
-        val kinds = listOf("Lists" to Filter.Kind.LISTS, "Photos" to Filter.Kind.PHOTOS, "Voice" to Filter.Kind.VOICE, "Reminders" to Filter.Kind.REMINDERS)
+        val kinds = listOf("Lists" to Filter.Kind.LISTS, "Photos" to Filter.Kind.PHOTOS, "Drawings" to Filter.Kind.DRAWINGS,
+            "Voice" to Filter.Kind.VOICE, "Reminders" to Filter.Kind.REMINDERS, "Links" to Filter.Kind.LINKS, "This week" to Filter.Kind.WEEK)
         for ((name, k) in kinds) {
             val t = TextView(context)
             t.text = name
@@ -469,10 +478,33 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
                 Ui.paintPill(t, on, Retro.TEAL)
                 refresh()
             }
+            kindViews[k] = t
             row.addView(t, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { rightMargin = (8 * d).toInt() })
         }
-        hs.addView(row)
+        col.addView(row)
+        // The colours, as small dots under the pills.
+        val dots = Ui.hbox(context)
+        dots.gravity = Gravity.CENTER_VERTICAL
+        for (i in 1 until NoteColor.ALL.size) {
+            val dot = ColourDot(context, NoteColor.ALL[i]) {
+                Buzz.buzz(this, Buzz.Kind.SOFT)
+                filter = filter.copy(color = if (filter.color == i) 0 else i)
+                syncPills()
+                refresh()
+            }
+            dot.contentDescription = NoteColor.NAMES[i]
+            colourDots.add(dot)
+            dots.addView(dot, LinearLayout.LayoutParams((34 * d).toInt(), (34 * d).toInt()).apply { rightMargin = (2 * d).toInt() })
+        }
+        col.addView(dots, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { topMargin = (6 * d).toInt() })
+        hs.addView(col)
         return hs
+    }
+
+    /** The pills and dots lit as the filter has them (after search is closed, say). */
+    private fun syncPills() {
+        for ((k, t) in kindViews) Ui.paintPill(t, k in filter.kinds, Retro.TEAL)
+        for ((i, dot) in colourDots.withIndex()) dot.on = filter.color == i + 1
     }
 
     /** The kind pills sit over the dock only while searching. */
@@ -504,7 +536,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         searchOpen = false
         host.hideKeyboard()
         if (searchField.text.isNotEmpty()) searchField.setText("")
-        if (filter.kinds.isNotEmpty()) { filter = filter.copy(kinds = emptySet()); placesSig = ""; refresh() }
+        if (filter.kinds.isNotEmpty() || filter.color != 0) { filter = filter.copy(kinds = emptySet(), color = 0); placesSig = ""; refresh() }
+        syncPills()
         showKinds(false)
         animateSearch(0f)
     }
@@ -578,7 +611,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         if (!Store.loaded) return
         // A card is being moved (or settling): the board catches up once it's down.
         if (drag != null || settling) { deferred = true; return }
-        if (filter.place == Filter.Place.LABEL && filter.label !in Store.labels) filter = Filter(query = filter.query, kinds = filter.kinds)
+        if (filter.place == Filter.Place.LABEL && filter.label !in Store.labels) filter = Filter(query = filter.query, kinds = filter.kinds, color = filter.color)
         buildPlaces()
         grid.columns = columns()
         grid.gap = ((if (compact) 6 else 10) * d).toInt()
@@ -639,7 +672,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     }
 
     private fun placeTitle(): String = when {
-        filter.query.isNotBlank() || filter.kinds.isNotEmpty() -> "Search"
+        filter.query.isNotBlank() || filter.kinds.isNotEmpty() || filter.color != 0 -> "Search"
         filter.place == Filter.Place.LABEL -> filter.label ?: "Label"
         filter.place == Filter.Place.REMINDERS -> "Reminders"
         filter.place == Filter.Place.ARCHIVE -> "Archive"
@@ -1140,8 +1173,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
 
     override fun onBack(): Boolean {
         if (selected.isNotEmpty()) { clearSelection(); return true }
-        if (searchOpen || filter.query.isNotEmpty() || filter.kinds.isNotEmpty()) {
-            filter = filter.copy(query = "", kinds = emptySet())
+        if (searchOpen || filter.query.isNotEmpty() || filter.kinds.isNotEmpty() || filter.color != 0) {
+            filter = filter.copy(query = "", kinds = emptySet(), color = 0)
             closeSearch()
             placesSig = ""
             refresh()
@@ -1160,6 +1193,14 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         r.postDelayed({ r.demoHover(1) }, 500)
     }
     fun demoSearchOpen() { openSearch() }
+    /** For screenshots: search open, narrowed to notes edited this week, in one colour. */
+    fun demoPills() {
+        openSearch()
+        host.hideKeyboard()
+        filter = filter.copy(kinds = setOf(Filter.Kind.WEEK), color = 5)
+        syncPills()
+        refresh()
+    }
     fun demoPlaces() { openPlaces() }
     fun demoSort() { openSort() }
     fun demoLabels() { firstCard()?.let { Sheets.labels(host, this, listOf(it.note)) { } } }
@@ -1216,5 +1257,40 @@ object Merge {
         if (into.color == 0) into.color = add.color
         into.tidyPics()
         from.trashed = now
+    }
+}
+
+/** A note colour to narrow search to: a small lit dot, ringed while it's chosen. */
+@SuppressLint("ViewConstructor")
+class ColourDot(ctx: Context, private val color: Int, private val tap: () -> Unit) : View(ctx) {
+    private val d = resources.displayMetrics.density
+    private val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
+    private val ring = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { style = android.graphics.Paint.Style.STROKE; strokeWidth = 2 * d; this.color = Retro.INK }
+    private val k = Motion.pop(0f)
+    private var run: Motion.Runner? = null
+    var on = false
+        set(v) {
+            if (v == field) return
+            field = v
+            run?.cancel()
+            k.to(if (v) 1f else 0f)
+            run = Motion.run(this, k, { invalidate() })
+        }
+
+    init {
+        isClickable = true
+        Ui.pressable(this)
+        setOnClickListener { tap() }
+    }
+
+    override fun onDraw(c: android.graphics.Canvas) {
+        val cx = width / 2f
+        val cy = height / 2f
+        val v = k.value.coerceIn(0f, 1.2f)
+        c.drawCircle(cx, cy, 8 * d + 2 * d * v, fill)
+        if (v > 0.01f) {
+            ring.alpha = (255 * v.coerceAtMost(1f)).toInt()
+            c.drawCircle(cx, cy, 12.5f * d, ring)
+        }
     }
 }

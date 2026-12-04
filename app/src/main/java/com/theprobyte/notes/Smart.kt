@@ -39,14 +39,7 @@ object Smart {
     fun find(t: String, now: Long = System.currentTimeMillis()): List<Found> {
         val out = ArrayList<Found>()
         fun free(a: Int, b: Int) = out.none { a < it.end && b > it.start }
-        for (m in mail.findAll(t)) out.add(Found(m.range.first, m.range.last + 1, MAIL, m.value))
-        for (m in link.findAll(t)) {
-            var e = m.range.last + 1
-            while (e > m.range.first && t[e - 1] in ".,;:!?)'\"") e--
-            if (e - m.range.first < 4 || !free(m.range.first, e)) continue
-            val v = t.substring(m.range.first, e)
-            out.add(Found(m.range.first, e, LINK, if (v.startsWith("http", ignoreCase = true)) v else "https://$v"))
-        }
+        addLinks(t, out)
         for (m in place.findAll(t)) if (free(m.range.first, m.range.last + 1)) out.add(Found(m.range.first, m.range.last + 1, PLACE, m.value))
         for (m in phone.findAll(t)) {
             val v = m.value.trimEnd(')', ' ', '.', '-')
@@ -57,6 +50,27 @@ object Smart {
         out.addAll(times(t, now).filter { w -> free(w.start, w.end) })
         out.sortBy { it.start }
         return out
+    }
+
+    /** Emails, then web addresses (an email isn't a web address), into [out]. */
+    private fun addLinks(t: String, out: MutableList<Found>) {
+        fun free(a: Int, b: Int) = out.none { a < it.end && b > it.start }
+        for (m in mail.findAll(t)) out.add(Found(m.range.first, m.range.last + 1, MAIL, m.value))
+        for (m in link.findAll(t)) {
+            var e = m.range.last + 1
+            while (e > m.range.first && t[e - 1] in ".,;:!?)'\"") e--
+            if (e - m.range.first < 4 || !free(m.range.first, e)) continue
+            val v = t.substring(m.range.first, e)
+            out.add(Found(m.range.first, e, LINK, if (v.startsWith("http", ignoreCase = true)) v else "https://$v"))
+        }
+    }
+
+    /** Only the web addresses in [t], in order. */
+    fun links(t: String): List<Found> {
+        if (t.indexOf('.') < 0) return emptyList()
+        val out = ArrayList<Found>()
+        addLinks(t, out)
+        return out.filter { it.kind == LINK }.sortedBy { it.start }
     }
 
     /** The times in [t]: a day, a time, or both next to each other ("tomorrow 9am", "9am tomorrow", "friday at 3"). */
