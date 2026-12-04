@@ -842,10 +842,15 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
         isClickable = true
         setOnClickListener { close() }
         card.isClickable = true
+        // A choice swells under a sliding finger: it can grow past its row.
+        card.clipChildren = false
+        card.clipToPadding = false
         card.background = Glass(24 * d, d, Retro.withAlpha(Retro.SHEET, 0.94f), Glass.Depth.FLOAT)
         card.setPadding((6 * d).toInt(), (6 * d).toInt(), (6 * d).toInt(), (6 * d).toInt())
         if (tiles.isNotEmpty()) {
             val strip = Ui.hbox(ctx)
+            strip.clipChildren = false
+            strip.clipToPadding = false
             strip.setPadding(0, (6 * d).toInt(), 0, (4 * d).toInt())
             for (t in tiles) {
                 val v = Tile(ctx, t) { close(); t.run() }
@@ -916,10 +921,12 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
             card.pivotY = if (card.y > top) 0f else card.height.toFloat()
             return
         }
-        card.x = (right - card.width).coerceIn(12 * d, width - card.width - 12 * d)
+        // Centred over the button (kept on the screen near its edges).
+        val mid = right - anchor.width / 2f
+        card.x = (mid - card.width / 2f).coerceIn(12 * d, width - card.width - 12 * d)
         card.y = (top - 10 * d - card.height).coerceAtLeast(12 * d)
         // It grows from the button's middle.
-        card.pivotX = right - anchor.width / 2f - card.x
+        card.pivotX = mid - card.x
         card.pivotY = top + anchor.height / 2f - card.y
     }
 
