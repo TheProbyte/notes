@@ -211,6 +211,9 @@ class InstallReceiver : BroadcastReceiver() {
 class UpdatedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        // Kept alive until the notes are read and every reminder is booked again.
+        val pending = goAsync()
         Reminders.scheduleAll(context.applicationContext)
+        Store.whenLoaded { pending.finish() }
     }
 }

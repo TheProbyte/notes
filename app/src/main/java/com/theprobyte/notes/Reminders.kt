@@ -116,6 +116,9 @@ object Reminders {
         ctx.getSystemService(NotificationManager::class.java)?.cancel(n.id.hashCode())
     }
 
+    /** Which time each note's reminder was last shown for (so a missed one is shown once, not at every restart). */
+    private fun rang(ctx: Context) = ctx.getSharedPreferences("rang", Context.MODE_PRIVATE)
+
     /** Every reminder booked again (after the phone restarts, or the clock changes). */
     fun scheduleAll(ctx: Context) {
         Store.whenLoaded {
@@ -123,9 +126,11 @@ object Reminders {
             for (n in Store.all()) {
                 if (n.remindAt <= 0 || n.inTrash) continue
                 if (n.remindAt <= now) {
-                    // Missed while the phone was off: tell you now; a repeating one moves on to its next time.
-                    notify(ctx, n)
-                    if (n.repeat != Repeat.NONE) { n.remindAt = n.nextReminder(now); Store.put(ctx, n, touch = false) }
+                    // Missed while the phone was off: tell you now (once: one already shown isn't rung again on every
+                    // restart or update); a repeating one moves on to its next time, a one-off just stays overdue.
+                    if (rang(ctx).getLong(n.id, 0L) != n.remindAt) notify(ctx, n)
+                    if (n.repeat == Repeat.NONE) continue
+                    n.remindAt = n.nextReminder(now); Store.put(ctx, n, touch = false)
                 }
                 schedule(ctx, n)
             }
@@ -137,6 +142,7 @@ object Reminders {
      * to date (an item ticked from it): no sound or buzz again.
      */
     fun notify(ctx: Context, n: Note, due: Long = n.remindAt.takeIf { it > 0 } ?: System.currentTimeMillis(), quiet: Boolean = false) {
+        if (!quiet) rang(ctx).edit().putLong(n.id, due).apply()
         val open = PendingIntent.getActivity(ctx, n.id.hashCode(),
             Intent(ctx, MainActivity::class.java).setAction(MainActivity.ACTION_OPEN).putExtra(EXTRA_NOTE, n.id)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
