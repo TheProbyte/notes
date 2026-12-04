@@ -18,7 +18,7 @@ object Today {
         val start = Calendar.getInstance().apply {
             timeInMillis = now; set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
         }.timeInMillis
-        return all.filter { !it.inTrash && it.title == t && it.created >= start }.maxByOrNull { it.created }
+        return all.filter { !it.inTrash && it.sealed == null && it.title == t && it.created >= start }.maxByOrNull { it.created }
     }
 }
 
@@ -182,7 +182,7 @@ object PutIn {
         fun fill() {
             list.removeAllViews()
             val q = field.text.toString()
-            val all = Store.all().filter { !it.inTrash && it.id != fromId && (q.isNotBlank() || !it.archived) && Search.matches(it, q) }
+            val all = Store.all().filter { !it.inTrash && it.sealed == null && it.id != fromId && (q.isNotBlank() || !it.archived) && Search.matches(it, q) }
             val shown = if (q.isBlank()) {
                 val pinned = all.filter { it.pinned }.sortedByDescending { it.edited }
                 pinned + all.filter { !it.pinned }.sortedByDescending { it.edited }.take(maxOf(6, 15 - pinned.size))

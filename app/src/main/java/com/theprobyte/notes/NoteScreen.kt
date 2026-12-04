@@ -1516,6 +1516,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     /** [[A title]]: that note opens on top of this one (a locked one asks for your fingerprint first). */
     private fun openLinked(title: String) {
         val n = NoteLinks.target(title, note.id) ?: run { host.note("No note called that"); return }
+        // Restored from a backup and still sealed with its password: it opens from Settings › Backups.
+        if (n.sealed != null) { host.note("That note waits for its backup password in Settings › Backups"); return }
         saveNow()
         host.hideKeyboard()
         if (n.locked) Locks.unlock(host, Locks.name(n)) { if (Store.get(n.id) === n) host.push(NoteScreen(host, n)) }
