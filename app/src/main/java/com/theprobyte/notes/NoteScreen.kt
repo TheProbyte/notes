@@ -1388,7 +1388,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     // ---- Links, numbers, places and times ----
 
     private fun showSmart(f: Smart.Found?) {
-        val show = f != null && !(f.kind == Smart.WHEN && (f.at <= System.currentTimeMillis() || note.remindAt == f.at))
+        val show = f != null && !(f.kind == Smart.WHEN && (f.at <= System.currentTimeMillis() || (note.remindAt == f.at && note.repeat == f.repeat)))
         if (show && f != null) {
             smartFound = f
             smartPill?.text = when (f.kind) {
@@ -1397,7 +1397,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
                 Smart.PHONE -> "Call " + f.value
                 Smart.PLACE -> "Show on a map"
                 Smart.NOTE -> NoteLinks.target(f.value, note.id)?.let { "Open " + Sort.name(it).let { t -> if (t.length > 24) t.take(23).trimEnd() + "…" else t } } ?: "No note called that"
-                else -> "Remind me " + Reminders.describe(f.at, Repeat.NONE)
+                else -> "Remind me " + Reminders.describe(f.at, f.repeat)
             }
         }
         if (show == smartShown) return
@@ -1406,7 +1406,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     }
 
     private fun act(f: Smart.Found) {
-        if (f.kind == Smart.WHEN) { remindAt(f.at); showSmart(null); return }
+        if (f.kind == Smart.WHEN) { remindAt(f.at, f.repeat); showSmart(null); return }
         if (f.kind == Smart.NOTE) { openLinked(f.value); return }
         val uri = when (f.kind) {
             Smart.LINK -> Uri.parse(f.value)
@@ -1451,19 +1451,19 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         offerTitles(null, 0)
     }
 
-    /** A reminder at [at], from a time in the words. */
-    private fun remindAt(at: Long) {
+    /** A reminder at [at], from a time in the words, coming round again as [repeat] says ("every monday 8am": weekly). */
+    private fun remindAt(at: Long, repeat: Int = Repeat.NONE) {
         host.ask(android.Manifest.permission.POST_NOTIFICATIONS) { ok ->
             if (!ok) host.note("Reminders need notifications. Allow them in Android's settings")
             val was = note.remindAt
             val wasRepeat = note.repeat
             note.remindAt = at
-            note.repeat = Repeat.NONE
+            note.repeat = repeat
             Reminders.cancel(context, note)
             Reminders.schedule(context, note)
             keepMeta()
             Buzz.buzz(this, Buzz.Kind.CONFIRM)
-            host.undo.show("Reminder " + Reminders.describe(at, Repeat.NONE)) {
+            host.undo.show("Reminder " + Reminders.describe(at, repeat)) {
                 note.remindAt = was
                 note.repeat = wasRepeat
                 Reminders.cancel(context, note)
