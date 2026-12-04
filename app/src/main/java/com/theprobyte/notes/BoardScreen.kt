@@ -190,6 +190,9 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private val listen: () -> Unit = { if (host.top() === this) refreshSoon() else stale = true }
     private var landingId: String? = null
     private val searchLater = Runnable { refresh() }
+    private var wasSearching = false
+    /** Cards fading out of the board (drawn over it where they were, no longer in it). */
+    private val fading = HashMap<View, Motion.Runner>()
 
     override val way: Way get() = Way.FADE
 
@@ -674,14 +677,22 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             if (list.size > pinned.size) views.add(header("Others"))
             for (n in list) if (!n.pinned) views.add(card(n))
         } else for (n in list) views.add(card(n))
-        // Put the children in this order, reusing the views that stay.
+        // Put the children in this order, reusing the views that stay. While searching, cards that no longer
+        // match fade out where they are (the ones that stay glide to their new places, new ones rise in).
         val keep = views.toHashSet()
-        for (i in grid.childCount - 1 downTo 0) if (grid.getChildAt(i) !in keep) grid.removeViewAt(i)
+        val fade = Motion.on && builtOnce && (filter.searching || wasSearching)
+        for (i in grid.childCount - 1 downTo 0) {
+            val v = grid.getChildAt(i)
+            if (v in keep) continue
+            if (fade && v.isLaidOut) fadeOut(v) else grid.removeViewAt(i)
+        }
         for ((i, v) in views.withIndex()) {
             if (grid.getChildAt(i) === v) continue
+            fading.remove(v)?.let { r -> r.cancel(); grid.overlay.remove(v); v.alpha = 1f; v.scaleX = 1f; v.scaleY = 1f }
             Ui.detach(v)
             grid.addView(v, i)
         }
+        wasSearching = filter.searching
         cards.keys.retainAll(list.map { it.id }.toSet())
         bound.keys.retainAll(cards.keys)
         // Headings and counts.
@@ -718,6 +729,23 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             val first = (0 until grid.childCount).map { grid.getChildAt(it) }.take(12)
             if (Motion.on) Motion.enter(first, step = 26L)
             post { grid.animateNew = true }
+        }
+    }
+
+    private fun fadeOut(v: View) {
+        grid.overlay.add(v)
+        val a0 = v.alpha
+        val s = Motion.leave(0f)
+        s.to(1f)
+        fading[v]?.cancel()
+        fading[v] = Motion.run(grid, s, { k ->
+            val q = k.coerceIn(0f, 1f)
+            v.alpha = a0 * (1f - q)
+            v.scaleX = 1f - 0.05f * q; v.scaleY = 1f - 0.05f * q
+        }) {
+            fading.remove(v)
+            grid.overlay.remove(v)
+            v.alpha = 1f; v.scaleX = 1f; v.scaleY = 1f
         }
     }
 
