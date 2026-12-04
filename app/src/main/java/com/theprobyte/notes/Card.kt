@@ -90,8 +90,13 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
     var chosen = false
         set(v) { if (v != field) { field = v; paintGlass(); invalidate() } }
 
-    /** How many lines of text a card shows (fewer in one column, where cards are wider). */
+    /** How many lines of text a card shows (fewer in one column, where cards are wider; none for titles only). */
     var maxBodyLines = 9
+    /** Its first photo or drawing across the top (off for titles only). */
+    var photos = true
+    /** A note with no title shows one made from its words ([Titles]), a shade softer than a real one. */
+    var madeTitles = false
+    private val madePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Fonts.display; textSize = 17.5f * d; color = Retro.blend(Retro.INK, Retro.DIM, 0.35f) }
 
     /** A card carried over this one long enough to be dropped into it: it glows, and says so. */
     var merging = false
@@ -225,11 +230,13 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         val pics = n.blocks.filter { it.kind == Block.CANVAS }.flatMap { b -> b.pics.sortedWith(compareBy({ it.y }, { it.x })) }
         cover = pics.firstNotNullOfOrNull { n.attachment(it.id) }
         morePhotos = (pics.size - 1).coerceAtLeast(0)
+        if (!photos) { art = null; cover = null; morePhotos = 0 }
         photoH = cover?.let { a -> (w * Arrange.aspect(a)).coerceIn(w * 0.62f, w * 0.95f).toInt() }
             ?: art?.let { b -> (w * Arrange.bottom(b, n).coerceIn(0.3f, 1.3f)).toInt() } ?: 0
         // A card with a photo stays about square: a shorter title and fewer lines under the photo.
         val photo = cover != null
         title = n.title.takeIf { it.isNotBlank() }?.let { sl(titleText(it), titlePaint, inner, if (photo) 2 else 3, 1.05f) }
+            ?: Titles.guess(n).takeIf { madeTitles && it.isNotEmpty() }?.let { sl(it, madePaint, inner, 2, 1.05f) }
         rows.clear()
         // Searching: the line the words were found on, lit, instead of the note's words.
         val snip = found?.let { Search.snippet(it) }
@@ -336,7 +343,9 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         lineTitled = n.title.isNotBlank()
         marks.clear()
         if (n.locked) { line = Locks.name(n); lineTitled = true; items = 0; ticks = 0; marks.add(Glyphs.G.LOCK); return }
-        line = Sort.name(n).ifEmpty { if (n.images.isNotEmpty()) "Photo" else if (n.drawn) "Drawing" else if (n.voices.isNotEmpty()) "Voice note" else "Empty note" }
+        val made = if (madeTitles && !lineTitled) Titles.guess(n) else ""
+        if (made.isNotEmpty()) lineTitled = true
+        line = made.ifEmpty { Sort.name(n) }.ifEmpty { if (n.images.isNotEmpty()) "Photo" else if (n.drawn) "Drawing" else if (n.voices.isNotEmpty()) "Voice note" else "Empty note" }
         countTicks()
         // A list with items says how far along it is instead (its ring).
         if (n.hasList && items == 0) marks.add(Glyphs.G.CHECKLIST)

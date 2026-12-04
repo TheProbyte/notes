@@ -39,6 +39,8 @@ object SettingsIndex {
         Entry(SettingsPage.LOOK, "font", "Title font", "font typeface serif retro grotesk mono thin titles"),
         Entry(SettingsPage.LOOK, "black", "Pure black", "black dark amoled oled background"),
         Entry(SettingsPage.LOOK, "columns", "Board columns", "columns grid list one two cards board"),
+        Entry(SettingsPage.LOOK, "previews", "Cards show", "cards preview short full titles only lines how much board"),
+        Entry(SettingsPage.LOOK, "titles", "Made-up titles", "titles summary summarise summarize untitled name made auto cards"),
         Entry(SettingsPage.LOOK, "frost", "Frosted dock", "frosted glass blur dock bottom bar"),
         Entry(SettingsPage.FEEL, "ticked", "Ticked items to the bottom", "checklist list ticked checked bottom move"),
         Entry(SettingsPage.FEEL, "buzz", "Vibration", "haptics vibration buzz"),
@@ -412,6 +414,9 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
             keep("columns", padded(Ui.pillsRow(context, "Board", listOf("2 columns", "1 column"), if (prefs.columns == 1) 1 else 0) { i ->
                 prefs.columns = if (i == 1) 1 else 2
             })),
+            keep("previews", padded(Ui.pillsRow(context, "Cards show", Preview.NAMES, prefs.cardPreview) { i -> prefs.cardPreview = i })),
+            keep("titles", Ui.row(context, "Made-up titles", "A note with no title gets one on its card, from its first words",
+                Toggle(context, prefs.madeTitles) { v -> prefs.madeTitles = v })),
             keep("black", Ui.row(context, "Pure black", "The darkest look. Notes redraws itself to switch",
                 Toggle(context, prefs.pureBlack) { v -> prefs.pureBlack = v; Retro.pureBlack(v); host.recreateToSettings(SettingsPage.LOOK) })),
             keep("frost", Ui.row(context, "Frosted dock", "Notes scroll under the bottom bar, softly blurred",

@@ -166,9 +166,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_FULLSCREEN
     }
     private val closeSearch = GlyphTap(context, Glyphs.G.CLOSE) { closeSearch() }
-    // Where you are (all notes, a label, the archive...), as its glyph in its colour (the title says its name):
-    // tap for the list of places, or hold it and slide to one.
-    private val placeButton = RoundButton(context, Glyphs.G.NOTE) { openPlaces() }.apply { size = 56 }
+    // The menu: tap for the places, how cards look, Sort and Settings, or hold it and slide to one.
+    private val placeButton = RoundButton(context, Glyphs.G.MENU) { openPlaces() }.apply { size = 56 }
     private val plus = RoundButton(context, Glyphs.G.PLUS, filled = true) { newNote("text") }.apply { size = 66 }
     private val searchButton = RoundButton(context, Glyphs.G.SEARCH) { openSearch() }.apply { size = 56 }
     // The three side by side in the middle of the dock, the same room between each.
@@ -203,6 +202,9 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         col.setPadding((12 * d).toInt(), (30 * d).toInt(), (12 * d).toInt(), (16 * d).toInt())
         val head = Ui.vbox(context)
         head.setPadding((10 * d).toInt(), 0, (10 * d).toInt(), (18 * d).toInt())
+        // The title sits low, so the first notes start where a thumb reaches (it scrolls away with them).
+        head.gravity = Gravity.BOTTOM
+        head.minimumHeight = (resources.displayMetrics.heightPixels * 0.22f).toInt()
         head.addView(title, Ui.lp())
         head.addView(sub, Ui.lp(top = (2 * d).toInt()))
         col.addView(head, Ui.lp())
@@ -347,9 +349,10 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         val sig = filter.key()
         if (sig == placesSig) return
         placesSig = sig
-        placeButton.glyph = glyphOf(filter)
-        placeButton.tint = colourOf(filter).takeIf { it != 0 && it != Retro.INK }
-        placeButton.contentDescription = nameOf(filter)
+        // The menu's three lines, lit in the place's colour away from all notes (the title says where you are).
+        placeButton.glyph = Glyphs.G.MENU
+        placeButton.tint = if (filter.place == Filter.Place.ALL) null else colourOf(filter).takeIf { it != 0 && it != Retro.INK }
+        placeButton.contentDescription = "Menu: " + nameOf(filter)
         placeButton.invalidate()
     }
 
@@ -368,7 +371,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             MenuPop.Row(if (f.place == Filter.Place.ALL) "All notes" else name, glyphOf(f), colourOf(f),
                 detail = if (n == 0) null else "$n", on = f.key() == filter.key()) { go(f) }
         } + MenuPop.Row("Sort", Glyphs.G.SORT, detail = Sort.NAMES[sort], gap = true) { post { openSort() } } +
-            (if (compact) MenuPop.Row("Cards", Glyphs.G.GRID) { setCompact(false) } else MenuPop.Row("Compact view", Glyphs.G.ROWS) { setCompact(true) }) +
+            MenuPop.Row("Cards", if (compact) Glyphs.G.TEXT else if (prefs.columns == 1) Glyphs.G.ROWS else Glyphs.G.GRID, detail = lookName()) { post { openLook() } } +
             MenuPop.Row("Settings", Glyphs.G.GEAR) { host.push(SettingsScreen(host)) }
         return pop(rows)
     }
@@ -398,6 +401,58 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     }
 
     private fun columns() = if (compact) 1 else prefs.columns
+
+    private fun lookName() = when {
+        compact -> "Lines"
+        else -> (if (prefs.columns == 1) "1 across" else "2 across") + (if (prefs.cardPreview == Preview.FULL) "" else " · " + Preview.NAMES[prefs.cardPreview].lowercase())
+    }
+
+    /**
+     * How cards look: 2 across, 1 across or single lines (tiles across the top); how much each shows
+     * (all it has room for, a few lines, or only its title); and titles made from the words of notes without one.
+     */
+    private fun openLook() {
+        val layouts = listOf(Triple("2 across", Glyphs.G.GRID, 2), Triple("1 across", Glyphs.G.ROWS, 1), Triple("Lines", Glyphs.G.TEXT, 0))
+        val now = if (compact) 0 else prefs.columns
+        val tiles = layouts.map { (name, g, k) ->
+            MenuPop.Row(name, g, if (k == now) Retro.MUSTARD else Retro.INK) { setLook(k) }
+        }
+        val rows = Preview.NAMES.mapIndexed { i, name ->
+            MenuPop.Row(if (i == Preview.FULL) "Full previews" else if (i == Preview.SHORT) "Short previews" else name,
+                if (i == Preview.TITLE) Glyphs.G.HEADING else Glyphs.G.TEXT, Retro.MUSTARD, on = i == prefs.cardPreview) { setPreview(i) }
+        } + MenuPop.Row("Made-up titles", Glyphs.G.EDIT, Retro.TEAL, detail = if (prefs.madeTitles) "On" else "Off", on = prefs.madeTitles, gap = true) {
+            prefs.madeTitles = !prefs.madeTitles
+            host.note(if (prefs.madeTitles) "Notes with no title get one from their words" else "Made-up titles off")
+            restyle()
+        }
+        pop(rows, tiles = tiles)
+    }
+
+    /** 2 or 1 cards across, or 0 for single lines. */
+    private fun setLook(k: Int) {
+        if (k == 0) { setCompact(true); return }
+        val was = prefs.columns
+        prefs.columns = k
+        if (compact) { setCompact(false); return }
+        if (was != k) restyle()
+    }
+
+    private fun setPreview(i: Int) {
+        if (i == prefs.cardPreview) return
+        prefs.cardPreview = i
+        restyle()
+    }
+
+    /** Every card laid out afresh, the board fading up into it. */
+    private fun restyle() {
+        grid.landAll()
+        refresh()
+        if (!Motion.on) return
+        grid.alpha = 0f
+        val s = Motion.text(0f)
+        s.to(1f)
+        Motion.run(grid, s, { k -> grid.alpha = k; grid.translationY = 8 * d * (1f - k) })
+    }
 
     /** Cards, or the compact list of single lines; the board fades across. */
     private fun setCompact(on: Boolean) {
@@ -782,12 +837,18 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
 
     private fun card(n: Note): NoteCard {
         val c = cards.getOrPut(n.id) { NoteCard(context, n, this) }
-        val lines = if (grid.columns == 1) 6 else 9
+        val preview = prefs.cardPreview
+        val lines = when (preview) { Preview.TITLE -> 0; Preview.SHORT -> 3; else -> if (grid.columns == 1) 6 else 9 }
+        // Titles only: a note with none gets one made from its words, or its card would be empty.
+        val made = prefs.madeTitles || preview == Preview.TITLE
+        val photos = preview != Preview.TITLE
         c.compact = compact
         // An overdue reminder turns its chip brick without the note changing.
         val rev = ((n.rev.toLong() shl 32) or Store.labelRev.toLong()) xor (if (Reminders.overdue(n)) Long.MIN_VALUE else 0L)
-        if (c.note !== n || bound[n.id] != rev || c.maxBodyLines != lines) {
+        if (c.note !== n || bound[n.id] != rev || c.maxBodyLines != lines || c.madeTitles != made || c.photos != photos) {
             c.maxBodyLines = lines
+            c.madeTitles = made
+            c.photos = photos
             c.bind(n)
             bound[n.id] = rev
         }

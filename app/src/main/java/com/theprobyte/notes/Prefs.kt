@@ -59,6 +59,16 @@ class Prefs(ctx: Context) {
         get() = bool("compact", false)
         set(v) = put("compact", v)
 
+    /** How much of a note its card shows: all it has room for, a few lines, or only its title ([Preview]). */
+    var cardPreview: Int
+        get() = int("cardPreview", Preview.FULL).coerceIn(0, 2)
+        set(v) = put("cardPreview", v)
+
+    /** A note with no title gets one on its card, made from its words (the note itself isn't changed). */
+    var madeTitles: Boolean
+        get() = bool("madeTitles", false)
+        set(v) = put("madeTitles", v)
+
     /** Ticked items move to the bottom of a list (as in Keep). */
     var tickedToBottom: Boolean
         get() = bool("tickedToBottom", true)
@@ -167,4 +177,12 @@ class Prefs(ctx: Context) {
         e.apply()
         return changed
     }
+}
+
+/** How much a card shows of its note (Settings › Look, or the board's menu). */
+object Preview {
+    const val FULL = 0
+    const val SHORT = 1
+    const val TITLE = 2
+    val NAMES = listOf("Full", "Short", "Titles only")
 }
