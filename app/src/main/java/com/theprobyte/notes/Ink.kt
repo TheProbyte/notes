@@ -198,6 +198,17 @@ class CanvasArt(private val ctx: android.content.Context, private val ready: () 
 
     fun forget() = got.clear()
 
+    /** The photo [a] filling [w] by [h] at the top left of [c], cut to fit from its middle (a card's cover). */
+    fun cover(c: Canvas, a: Attachment, w: Float, h: Float) {
+        r.set(0f, 0f, w, h)
+        val bmp = got[a.file] ?: Media.thumb(ctx, a, w.toInt()) { x -> if (x != null) { got[a.file] = x; ready() } }?.also { got[a.file] = it }
+        if (bmp == null) { c.drawRect(r, wash); return }
+        val k = maxOf(w / bmp.width, h / bmp.height)
+        val sw = w / k; val sh = h / k
+        src.set(((bmp.width - sw) / 2f).toInt(), ((bmp.height - sh) / 2f).toInt(), ((bmp.width + sw) / 2f).toInt(), ((bmp.height + sh) / 2f).toInt())
+        c.drawBitmap(bmp, src, r, img)
+    }
+
     /** Draws [b] [w] wide at the top left of [c]; photos across the whole width have square corners (the card rounds them). */
     fun draw(c: Canvas, n: Note, b: Block, w: Float, radius: Float = 10 * d) {
         for (p in b.pics) {

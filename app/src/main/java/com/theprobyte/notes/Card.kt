@@ -69,6 +69,9 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
     private val rows = ArrayList<Row>()
     private var photoH = 0
     private var art: Block? = null
+    // A note with photos shows its first one across the top of the card, edge to edge; how many more there are.
+    private var cover: Attachment? = null
+    private var morePhotos = 0
     private val painter = CanvasArt(ctx) { invalidate() }
     /**
      * A chip in the card's footer: a line drawing or a ring ([ring] of the way round, for a list's
@@ -174,21 +177,37 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         return lit(s, m.inTitle.map { intArrayOf(it.start - lead, it.end - lead) }.filter { it[0] >= 0 && it[1] <= s.length })
     }
 
-    /** Lit in the note's colour; with none of its own, faintly tinted in its first coloured label's. */
+    /** The whole card in the note's colour; with none of its own, faintly tinted in its first coloured label's. */
     private fun paintGlass() {
         val col = NoteColor.ALL[note.color]
         val label = if (col != 0) 0 else note.labels.firstNotNullOfOrNull { l -> Store.labelTint(l).takeIf { it != 0 } } ?: 0
         for (g in listOf(glass, slim)) {
-            g.glow = if (col != 0) col else null
-            g.glowX = 0f
-            g.glowY = 0f
+            g.glow = null
             if (chosen) g.rimColor = Retro.MUSTARD else g.rimReset()
             g.fill = when {
-                col != 0 -> Retro.withAlpha(Retro.blend(Retro.SHEET, col, 0.08f), 0.94f)
-                label != 0 -> Retro.withAlpha(Retro.blend(Retro.SHEET, label, 0.07f), 0.94f)
+                col != 0 -> Retro.withAlpha(Retro.blend(Retro.SHEET, col, 0.34f), 0.96f)
+                label != 0 -> Retro.withAlpha(Retro.blend(Retro.SHEET, label, 0.1f), 0.94f)
                 else -> Retro.withAlpha(Retro.SHEET, 0.94f)
             }
         }
+    }
+
+    /** Words as a card shows them: blank lines closed up, none at the start or end. */
+    private fun tight(t: CharSequence): CharSequence {
+        val sb = android.text.SpannableStringBuilder(t)
+        var i = sb.length - 1
+        while (i > 0) {
+            if (sb[i] == '\n' && sb[i - 1].let { it == '\n' || it == ' ' || it == '\t' }) {
+                // Spaces left on an empty line go with it.
+                var j = i - 1
+                while (j >= 0 && (sb[j] == ' ' || sb[j] == '\t')) j--
+                if (j >= 0 && sb[j] == '\n') { sb.delete(j + 1, i + 1); i = j; continue }
+            }
+            i--
+        }
+        while (sb.isNotEmpty() && sb[0].isWhitespace()) sb.delete(0, 1)
+        while (sb.isNotEmpty() && sb[sb.length - 1].isWhitespace()) sb.delete(sb.length - 1, sb.length)
+        return sb
     }
 
     private fun sl(s: CharSequence, p: TextPaint, w: Int, lines: Int, spacing: Float = 1.12f): StaticLayout =
@@ -203,7 +222,11 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         val n = note
         if (n.locked) { layLocked(inner); return }
         art = n.blocks.firstOrNull { it.kind == Block.CANVAS && !it.isBlank }
-        photoH = art?.let { b -> (w * Arrange.bottom(b, n).coerceIn(0.3f, 1.3f)).toInt() } ?: 0
+        val pics = n.blocks.filter { it.kind == Block.CANVAS }.flatMap { b -> b.pics.sortedWith(compareBy({ it.y }, { it.x })) }
+        cover = pics.firstNotNullOfOrNull { n.attachment(it.id) }
+        morePhotos = (pics.size - 1).coerceAtLeast(0)
+        photoH = cover?.let { a -> (w * Arrange.aspect(a)).coerceIn(w * 0.56f, w * 1.1f).toInt() }
+            ?: art?.let { b -> (w * Arrange.bottom(b, n).coerceIn(0.3f, 1.3f)).toInt() } ?: 0
         title = n.title.takeIf { it.isNotBlank() }?.let { sl(titleText(it), titlePaint, inner, 3, 1.05f) }
         rows.clear()
         // Searching: the line the words were found on, lit, instead of the note's words.
@@ -226,7 +249,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
             val gap = if (rows.isEmpty()) 0f else 8 * d
             when (b.kind) {
                 Block.TEXT -> if (b.text.isNotBlank()) {
-                    val l = sl(Format.styledBlock(b), bodyPaint, inner, lines, 1.18f)
+                    val l = sl(tight(Format.styledBlock(b)), bodyPaint, inner, lines, 1.18f)
                     rows.add(Row(l, null, 0, gap = gap))
                     lines -= l.lineCount
                 }
@@ -260,6 +283,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
     /** Locked: its title (or "Locked note") and a lock; nothing of what's in it, not even its labels. */
     private fun layLocked(inner: Int) {
         art = null
+        cover = null
         photoH = 0
         rows.clear()
         meta.clear()
@@ -433,12 +457,28 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         glass.draw(c)
         var y = 0f
         val b = art
-        if (photoH > 0 && b != null) {
+        val a = cover
+        if (photoH > 0 && (a != null || b != null)) {
             c.save()
             c.clipPath(clip)
             c.clipRect(0f, 0f, width.toFloat(), photoH.toFloat())
-            painter.draw(c, note, b, width.toFloat())
+            if (a != null) painter.cover(c, a, width.toFloat(), photoH.toFloat()) else if (b != null) painter.draw(c, note, b, width.toFloat())
             c.restore()
+            // More photos than the one shown: "+2" in a small dark pill on its corner.
+            if (a != null && morePhotos > 0) {
+                val t = "+$morePhotos"
+                val tw = chipPaint.measureText(t)
+                val right = width - 8 * d
+                val bottom = photoH - 8 * d
+                rf.set(right - tw - 16 * d, bottom - 22 * d, right, bottom)
+                ink.style = Paint.Style.FILL
+                ink.color = Retro.withAlpha(Retro.BG, 0.62f)
+                c.drawRoundRect(rf, 11 * d, 11 * d, ink)
+                val was = chipPaint.color
+                chipPaint.color = Retro.INK
+                c.drawText(t, rf.left + 8 * d, rf.bottom - 7 * d, chipPaint)
+                chipPaint.color = was
+            }
             y = photoH.toFloat() - 2 * d
         }
         val bodyish = title != null || rows.isNotEmpty() || voiced() || meta.isNotEmpty()
