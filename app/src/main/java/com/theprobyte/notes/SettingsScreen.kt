@@ -23,6 +23,7 @@ enum class SettingsPage(val title: String) {
     FEEL("Lists and feel"),
     LABELS("Labels"),
     BACKUP("Backups"),
+    STORAGE("Storage"),
     IMPORT("Import"),
     APP("Default notes app"),
     UPDATES("Updates"),
@@ -48,6 +49,9 @@ object SettingsIndex {
         Entry(SettingsPage.BACKUP, "password", "Backup password", "backup password lock locked encrypt seal secret key"),
         Entry(SettingsPage.BACKUP, "save", "Save a backup", "backup save export zip file"),
         Entry(SettingsPage.BACKUP, "restore", "Restore from a backup", "restore import backup zip"),
+        Entry(SettingsPage.STORAGE, "room", "Storage", "storage space room size big photos gifs voice database disk full"),
+        Entry(SettingsPage.STORAGE, "biggest", "Biggest notes", "biggest largest notes size storage space"),
+        Entry(SettingsPage.STORAGE, "clear", "Clear old history", "clear history versions old storage space delete"),
         Entry(SettingsPage.IMPORT, "keep", "Import from Google Keep", "keep google takeout import zip bring over"),
         Entry(SettingsPage.IMPORT, "markdown", "Markdown or text files", "import markdown md text txt files folder obsidian bring in"),
         Entry(SettingsPage.APP, "role", "Default notes app", "default notes app role lock screen stylus new note"),
@@ -277,13 +281,14 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 host.popTo { it is BoardScreen }
                 (host.top() as? BoardScreen)?.demoPlace("trash")
             },
+            SettingsUi.tile(context, Glyphs.G.LAYERS, Retro.TEAL, "Storage", "Room photos, voice notes and history take") { open(SettingsPage.STORAGE) },
             SettingsUi.tile(context, Glyphs.G.CODE, Retro.ORANGE, "Help", "About, crash log") { open(SettingsPage.HELP) },
         )
         for (i in tiles.indices step 2) {
             val row = Ui.hbox(context)
             row.gravity = Gravity.TOP
             row.addView(tiles[i], LinearLayout.LayoutParams(0, Ui.MATCH, 1f).apply { rightMargin = (10 * d).toInt() })
-            row.addView(tiles[i + 1], LinearLayout.LayoutParams(0, Ui.MATCH, 1f))
+            row.addView(tiles.getOrNull(i + 1) ?: View(context), LinearLayout.LayoutParams(0, Ui.MATCH, 1f))
             list.addView(row, Ui.lp(bottom = (10 * d).toInt()))
             parts.add(row)
         }
@@ -372,6 +377,7 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
             SettingsPage.FEEL -> feel()
             SettingsPage.LABELS -> labels()
             SettingsPage.BACKUP -> backups()
+            SettingsPage.STORAGE -> storage()
             SettingsPage.IMPORT -> import()
             SettingsPage.APP -> role()
             SettingsPage.UPDATES -> updates()
@@ -722,6 +728,66 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
         build()
         // Its settings come back too; a new look needs Notes to redraw itself, once the pill's been read.
         if (Backup.restoreSettings(context, got)) postDelayed({ host.recreateToSettings(SettingsPage.BACKUP) }, 2400)
+    }
+
+    // ---- Storage ----
+
+    /** What the Storage page last counted (counted again each time it's opened). */
+    private var room: Storage.Room? = null
+    private var counting = false
+
+    private fun storage() {
+        val r = room
+        if (r == null) {
+            list.addView(keep("room", note("Counting…")), Ui.lp())
+            if (!counting) {
+                counting = true
+                Storage.count(context) { got -> counting = false; room = got; if (isAttachedToWindow) build() }
+            }
+            return
+        }
+        fun count(n: Int, one: String, many: String) = if (n == 1) "1 $one" else "$n $many"
+        val total = r.photos + r.gifs + r.voice + r.leftovers + r.db
+        list.addView(Ui.text(context, Storage.words(total), 34f, Fonts.display, Retro.INK).apply { setPadding((6 * d).toInt(), 0, 0, 0) }, Ui.lp())
+        list.addView(note("Notes takes this much of the phone, all told."), Ui.lp())
+        val rows = arrayListOf<View>(
+            Ui.row(context, "Photos", count(r.photoCount, "photo", "photos") + " · " + Storage.words(r.photos)),
+            Ui.row(context, "GIFs", count(r.gifCount, "GIF", "GIFs") + " · " + Storage.words(r.gifs)),
+            Ui.row(context, "Voice notes", count(r.voiceCount, "voice note", "voice notes") + " · " + Storage.words(r.voice)),
+            Ui.row(context, "The notes themselves", "Words, lists and drawings, with their history · " + Storage.words(r.db)),
+            Ui.row(context, "History", count(r.versions, "earlier version", "earlier versions") + " · " + Storage.words(r.history) + " of the above"),
+        )
+        if (r.leftovers > 0) rows.add(Ui.row(context, "Kept for history", "Photos only earlier versions show, and ones about to go · " + Storage.words(r.leftovers)))
+        list.addView(keep("room", SettingsUi.group(context, rows)), Ui.lp())
+        gap()
+        val big = r.biggest.mapNotNull { (id, size) -> Store.get(id)?.let { it to size } }.filter { it.second > 0 }
+        if (big.isNotEmpty()) {
+            list.addView(Ui.label(context, "Biggest notes").apply { setPadding((6 * d).toInt(), 0, 0, (8 * d).toInt()) }, Ui.lp())
+            val notes = big.map { (n, size) ->
+                val name = if (n.locked) Locks.name(n) else Sort.name(n).ifBlank { "Note" }
+                val what = listOfNotNull(
+                    n.images.size.takeIf { it > 0 }?.let { count(it, "photo", "photos") },
+                    n.voices.size.takeIf { it > 0 }?.let { count(it, "voice note", "voice notes") },
+                    if (n.inTrash) "in the trash" else if (n.archived) "archived" else null,
+                ).joinToString(" · ")
+                SettingsUi.link(context, name, Storage.words(size) + if (what.isNotEmpty()) " · $what" else "") {
+                    // Opened on the board (a locked one asks for your fingerprint first).
+                    host.openNote(n.id)
+                }
+            }
+            list.addView(keep("biggest", SettingsUi.group(context, notes)), Ui.lp())
+            gap()
+        }
+        val clear = HoldPill(context, "Hold to clear history older than a day", Retro.BRICK, 900L, { host.note(it) }) {
+            Store.clearHistory(System.currentTimeMillis() - 24 * 3600_000L) { gone ->
+                room = null
+                build()
+                if (gone.isEmpty()) { host.note("There was none older than a day"); return@clearHistory }
+                host.undo.show("Cleared ${count(gone.size, "earlier version", "earlier versions")}") { Store.putBackHistory(gone); room = null; build() }
+            }
+        }.apply { glyph = Glyphs.G.HISTORY }
+        list.addView(keep("clear", clear), Ui.lp(h = (52 * d).toInt()))
+        list.addView(note("Each note keeps its earlier versions for 7 days, then they go by themselves. Clearing keeps today's."), Ui.lp())
     }
 
     // ---- Google Keep ----

@@ -395,6 +395,48 @@ object Store {
         }
     }
 
+    /** How much room the history takes in the database, and how many versions it holds; [done] on the main thread. */
+    fun historyRoom(done: (Long, Int) -> Unit) {
+        writer.execute {
+            var bytes = 0L
+            var count = 0
+            try {
+                db?.readableDatabase?.rawQuery("SELECT COUNT(*), COALESCE(SUM(LENGTH(json)), 0) FROM history", null)?.use { c ->
+                    if (c.moveToFirst()) { count = c.getInt(0); bytes = c.getLong(1) }
+                }
+            } catch (e: Exception) { }
+            main.post { done(bytes, count) }
+        }
+    }
+
+    /**
+     * Settings › Storage › Clear old history: every version started before [before] goes. [done] gets
+     * them (on the main thread), so the pill can put them back with [putBackHistory].
+     */
+    fun clearHistory(before: Long, done: (List<ContentValues>) -> Unit) {
+        writer.execute {
+            val gone = ArrayList<ContentValues>()
+            try {
+                val d = db?.writableDatabase
+                d?.rawQuery("SELECT row, note, at, born, sealed, key, json, files FROM history WHERE born < ?", arrayOf(before.toString()))?.use { c ->
+                    while (c.moveToNext()) gone.add(ContentValues().apply {
+                        put("row", c.getLong(0)); put("note", c.getString(1)); put("at", c.getLong(2)); put("born", c.getLong(3))
+                        put("sealed", c.getInt(4)); put("key", c.getString(5)); put("json", c.getString(6)); put("files", c.getString(7))
+                    })
+                }
+                d?.delete("history", "born < ?", arrayOf(before.toString()))
+            } catch (e: Exception) { }
+            main.post { done(gone) }
+        }
+    }
+
+    /** The versions [clearHistory] took, back where they were (the pill's undo). */
+    fun putBackHistory(rows: List<ContentValues>) {
+        writer.execute {
+            for (r in rows) try { db?.writableDatabase?.insertWithOnConflict("history", null, r, SQLiteDatabase.CONFLICT_IGNORE) } catch (e: Exception) { }
+        }
+    }
+
     /** Keeps [n] as it is now as one of its earlier versions, from [at] (the demo notes' history). */
     fun rememberVersion(n: Note, at: Long) {
         val id = n.id

@@ -130,6 +130,8 @@ object DebugHooks {
             "backup_page" -> { board(a); a.push(SettingsScreen(a)); a.push(SettingsPageScreen(a, SettingsPage.BACKUP)) }
             // Settings › Import: Google Keep, and Markdown or text files.
             "import_page" -> { board(a); a.push(SettingsScreen(a)); a.push(SettingsPageScreen(a, SettingsPage.IMPORT, "markdown")) }
+            // Settings › Storage: room taken, the biggest notes, clearing old history.
+            "storage" -> { board(a); a.push(SettingsScreen(a)); a.push(SettingsPageScreen(a, SettingsPage.STORAGE)) }
             "pill" -> { val b = board(a); b.postDelayed({ a.undo.show("Archived") {} }, 700) }
             "quick" -> a.push(NoteScreen.fresh(a, "text"))
             "export_pdf" -> {
