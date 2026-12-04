@@ -55,6 +55,14 @@ class Filter(
 }
 
 object Search {
+    /** Where in a note words were found. */
+    const val TITLE = 0
+    const val WORDS = 1
+    const val ITEM = 2
+    const val CAPTION = 3
+    const val VOICE = 4
+    const val LABEL = 5
+
     /** Lower case with accents taken off, so "cafe" finds "Café". */
     fun fold(s: String): String {
         val n = Normalizer.normalize(s.lowercase(), Normalizer.Form.NFD)
@@ -64,20 +72,152 @@ object Search {
     }
 
     /**
-     * Every word of [query] appears somewhere in the note (title, text, list items, labels or what its voice
-     * notes say), in any order. A locked note is found by its title only: what's in it stays out of search.
+     * One piece of a note's words (its title, a run of words, a list item, words on a canvas, a label, what a
+     * voice note says): [text] as written, folded for finding, with each folded letter's place in [text].
      */
-    fun matches(n: Note, query: String): Boolean {
-        val words = fold(query).split(Regex("\\s+")).filter { it.isNotEmpty() }
-        if (words.isEmpty()) return true
-        val hay = fold(if (n.locked) n.title else buildString {
-            append(n.title).append('\n').append(n.text).append('\n')
-            for (it in n.allItems) append(it.text).append('\n')
-            for (l in n.labels) append(l).append('\n')
-            // What its voice notes say.
-            for (a in n.attachments) if (a.transcript.isNotEmpty()) append(a.transcript).append('\n')
-        })
-        return words.all { hay.contains(it) }
+    class Field(val where: Int, val block: String?, val item: String?, val text: String, val checked: Boolean = false) {
+        val folded: String
+        val map: IntArray
+
+        init {
+            val sb = StringBuilder(text.length)
+            var at = IntArray(text.length + 4)
+            var n = 0
+            var i = 0
+            while (i < text.length) {
+                val c = text[i]
+                val w = if (Character.isHighSurrogate(c) && i + 1 < text.length && Character.isLowSurrogate(text[i + 1])) 2 else 1
+                val f = if (c.code < 128) c.lowercaseChar().toString() else fold(text.substring(i, i + w))
+                for (x in f) {
+                    if (n == at.size) at = at.copyOf(at.size * 2)
+                    sb.append(x); at[n++] = i
+                }
+                i += w
+            }
+            folded = sb.toString()
+            map = at.copyOf(n)
+        }
+
+        /** Where folded [a] until [b] is in [text]. */
+        fun start(a: Int) = if (a < map.size) map[a] else text.length
+        fun end(b: Int): Int {
+            if (b <= 0) return 0
+            if (b > map.size) return text.length
+            // To the end of the letter the last folded one came from (an accented letter, a pair of surrogates).
+            var e = map[b - 1] + 1
+            while (e < text.length && (Character.isLowSurrogate(text[e]) || Character.getType(text[e]) == Character.NON_SPACING_MARK.toInt())) e++
+            return e
+        }
+    }
+
+    /** The words found: from [start] to [end] of [field]'s text. */
+    class Hit(val field: Field, val start: Int, val end: Int)
+
+    /**
+     * How a note matched: every place each word was found ([hits], in the note's order), how many words were
+     * found only with a letter forgiven ([fuzzy]), and how many were in the title ([titled]).
+     */
+    class Match(val fields: List<Field>, val hits: List<Hit>, val fuzzy: Int, val titled: Int) {
+        /** The first place in the note's words (not its title or labels) the words were found. */
+        val first: Hit? get() = hits.firstOrNull { it.field.where != TITLE && it.field.where != LABEL }
+        val inTitle: List<Hit> get() = hits.filter { it.field.where == TITLE }
+    }
+
+    /** The line a card shows for a match: [text], with [lit] (pairs of start and end) lit. */
+    class Snippet(val where: Int, val text: String, val lit: List<IntArray>, val checked: Boolean)
+
+    /** The words of a query, folded, in order. */
+    fun words(query: String): List<String> = fold(query).split(Regex("[\\s,]+")).filter { it.isNotEmpty() }
+
+    /** Every piece of [n]'s words, in the order they come (a locked note only its title). */
+    fun fields(n: Note): List<Field> {
+        val out = ArrayList<Field>()
+        out.add(Field(TITLE, null, null, n.title))
+        if (n.locked) return out
+        for (b in n.blocks) when (b.kind) {
+            Block.TEXT -> if (b.text.isNotBlank()) out.add(Field(WORDS, b.id, null, b.text))
+            Block.LIST -> for (it in b.items) if (it.text.isNotBlank()) out.add(Field(ITEM, b.id, it.id, it.text, it.checked))
+        }
+        for (l in n.labels) out.add(Field(LABEL, null, null, l))
+        // What its voice notes say.
+        for (a in n.attachments) if (a.transcript.isNotEmpty()) out.add(Field(VOICE, null, a.id, a.transcript))
+        return out
+    }
+
+    /** Where [w] (folded) is in [f], start and end in the folded words. */
+    private fun spots(f: Field, w: String, out: MutableList<IntArray>) {
+        var i = f.folded.indexOf(w)
+        while (i >= 0) { out.add(intArrayOf(i, i + w.length)); i = f.folded.indexOf(w, i + w.length) }
+    }
+
+    /**
+     * Every word of [query] appears somewhere in the note (title, text, list items, labels or what its voice
+     * notes say), in any order; null if not. A locked note is found by its title only: what's in it stays out of search.
+     */
+    fun match(n: Note, query: String): Match? {
+        val words = words(query)
+        val fields = fields(n)
+        if (words.isEmpty()) return Match(fields, emptyList(), 0, 0)
+        val hits = ArrayList<Hit>()
+        var titled = 0
+        val tmp = ArrayList<IntArray>()
+        for (w in words) {
+            var found = false
+            for (f in fields) {
+                tmp.clear()
+                spots(f, w, tmp)
+                if (tmp.isEmpty()) continue
+                if (!found && f.where == TITLE) titled++
+                found = true
+                for (s in tmp) hits.add(Hit(f, f.start(s[0]), f.end(s[1])))
+            }
+            if (!found) return null
+        }
+        val order = fields.withIndex().associate { it.value to it.index }
+        hits.sortWith(compareBy<Hit> { order[it.field] }.thenBy { it.start })
+        return Match(fields, hits, 0, titled)
+    }
+
+    fun matches(n: Note, query: String): Boolean = words(query).isEmpty() || match(n, query) != null
+
+    /**
+     * The line [m] was first found on in the note's words, cut to start a little before the words found
+     * ("…" where it's cut), with every word found on it lit. Null if it was found only in the title or labels.
+     */
+    fun snippet(m: Match, before: Int = 26): Snippet? {
+        val h = m.first ?: return null
+        val t = h.field.text
+        val ls = if (h.start == 0) 0 else t.lastIndexOf('\n', h.start - 1) + 1
+        val le = t.indexOf('\n', h.end).let { if (it < 0) t.length else it }
+        var from = ls
+        if (h.start - ls > before) {
+            // Start at a word, a little before the first one found.
+            from = h.start - before
+            while (from < h.start && !t[from - 1].isWhitespace()) from++
+            if (from >= h.start) from = h.start
+        }
+        val lead = if (from > ls) "…" else ""
+        val text = lead + t.substring(from, le).trimEnd()
+        val lit = m.hits.filter { it.field === h.field && it.start >= from && it.end <= le }
+            .map { intArrayOf(it.start - from + lead.length, (it.end - from + lead.length).coerceAtMost(text.length)) }
+            .filter { it[0] < it[1] }
+        return Snippet(h.field.where, text, lit, h.field.checked)
+    }
+
+    /**
+     * Where [query] is in [text] (start and end pairs, in order): the whole of it if it's there as typed
+     * (accents and case forgiven), otherwise each of its words.
+     */
+    fun spots(text: String, query: String): List<IntArray> {
+        val f = Field(WORDS, null, null, text)
+        val words = words(query)
+        if (words.isEmpty()) return emptyList()
+        val out = ArrayList<IntArray>()
+        val phrase = fold(query.trim()).replace(Regex("\\s+"), " ")
+        spots(f, phrase, out)
+        if (out.isEmpty() && words.size > 1) for (w in words) spots(f, w, out)
+        return out.map { intArrayOf(f.start(it[0]), f.end(it[1])) }.sortedBy { it[0] }
+            .fold(ArrayList<IntArray>()) { acc, s -> if (acc.isNotEmpty() && s[0] < acc.last()[1]) acc.last()[1] = maxOf(acc.last()[1], s[1]) else acc.add(s); acc }
     }
 
     /** Is [n] in [f]'s place, of its kinds, and does it match its words? */

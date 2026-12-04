@@ -662,6 +662,9 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             bound[n.id] = rev
         }
         c.chosen = n.id in selected
+        // Searching for words: the card lights them, and shows the line they were found on.
+        val q = filter.query
+        c.light(if (q.isBlank()) "" else "$q|${n.rev}|${n.locked}") { if (q.isBlank()) null else Search.match(n, q) }
         return c
     }
 
@@ -1079,7 +1082,11 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         val c = cards[n.id]
         val r = c?.takeIf { it.isAttachedToWindow && it.isShown }?.let { rectOf(it) }
         val onScreen = r != null && r.bottom > 0 && r.top < height
-        host.push(NoteScreen(host, n, from = if (onScreen) r else null, card = if (onScreen) c else null))
+        val ns = NoteScreen(host, n, from = if (onScreen) r else null, card = if (onScreen) c else null)
+        // Found by searching: it opens on the first place the words are, with Find in note ready.
+        val q = filter.query
+        if (q.isNotBlank() && !n.locked) Search.match(n, q)?.first?.let { h -> if (h.field.where == Search.WORDS || h.field.where == Search.ITEM) ns.findOnOpen(q) }
+        host.push(ns)
     }
 
     /** A new note grows out of the + button (a list, a photo or a voice note start that way). */

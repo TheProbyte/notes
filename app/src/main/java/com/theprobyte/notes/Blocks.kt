@@ -305,18 +305,17 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
 
     private class FindMark(color: Int) : android.text.style.BackgroundColorSpan(color)
 
-    /** Everywhere [q] is in the note's words and lists, in order. */
+    /**
+     * Everywhere [q] is in the note's words and lists, in order: the whole of it as typed (accents and case
+     * forgiven), or where it isn't there whole, each of its words.
+     */
     fun find(q: String): List<Hit> {
         if (q.isBlank()) return emptyList()
         flush()
         val out = ArrayList<Hit>()
-        fun all(t: String, each: (Int) -> Unit) {
-            var i = t.indexOf(q, 0, ignoreCase = true)
-            while (i >= 0) { each(i); i = t.indexOf(q, i + q.length, ignoreCase = true) }
-        }
         for (b in note.blocks) when (b.kind) {
-            Block.TEXT -> all(b.text) { out.add(Hit(b.id, null, it, it + q.length)) }
-            Block.LIST -> for (item in b.items) all(item.text) { out.add(Hit(b.id, item.id, it, it + q.length)) }
+            Block.TEXT -> for (s in Search.spots(b.text, q)) out.add(Hit(b.id, null, s[0], s[1]))
+            Block.LIST -> for (item in b.items) for (s in Search.spots(item.text, q)) out.add(Hit(b.id, item.id, s[0], s[1]))
         }
         return out
     }

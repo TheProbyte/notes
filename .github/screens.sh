@@ -36,6 +36,7 @@ for s in board board_one select search plus places ring_places label reminders a
   shot "$s"
 done
 for s in history export_pdf smoothness; do shot "$s"; done
+for s in search_lit search_open_note; do shot "$s"; done
 for s in ${EXTRA_SHOTS:-}; do shot "$s"; done
 
 # Reminders in the shade: a list to tick, a plain note, a locked one.

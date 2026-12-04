@@ -61,6 +61,9 @@ object DebugHooks {
             "board", "board_one", "board_compact", "locked" -> board(a)
             "select" -> { val b = board(a); b.postDelayed({ b.demoSelect(2) }, 700) }
             "search" -> { val b = board(a); b.postDelayed({ b.demoSearch("tomato") }, 700) }
+            // The line each note was found on, the words lit; then one opened on them, Find in note ready.
+            "search_lit" -> { val b = board(a); b.postDelayed({ b.demoSearch("river walk") }, 700) }
+            "search_open_note" -> { val b = board(a); b.postDelayed({ b.demoSearch("river"); b.postDelayed({ b.firstCard()?.let { b.open(it.note) } }, 600) }, 700) }
             "plus" -> { val b = board(a); b.postDelayed({ b.demoPlus() }, 700) }
             "places" -> { val b = board(a); b.postDelayed({ b.demoPlaces() }, 700) }
             "labels_colour" -> { val b = board(a); b.postDelayed({ b.demoLabels() }, 700) }
