@@ -41,6 +41,9 @@ code habits. Read this before changing anything.
 - Never lose a note: every change is written by `Store`'s one background writer, in order, to SQLite (WAL).
   Deleting goes to the trash first (7 days), and everything destructive can be undone.
 - `allowBackup="false"`. Backups are Notes' own zip (`Backup`), to a folder you picked.
+- A locked note's words, items and files are never kept readable on the disk: notes.db and history hold them
+  sealed (`Seal`), and backups too once a backup password is set (Settings › Backups says so until then).
+  A note still sealed with a password not yet typed (`Note.sealed`) is never opened, edited or written over.
 - The quick note (`QuickNoteActivity`, the notes-app role) shows only a fresh note, even over the lock screen.
 
 ## Where things are
@@ -59,11 +62,11 @@ code habits. Read this before changing anything.
 | `ChecklistView.kt`, `Sheets.kt`, `ImageScreen.kt` | Lists (drag, tuck, tick, swipe right to tick and left to take out, drag into another list, numbered, a total of prices; NoteScreen's list row: Numbered, Tick all, hold to remove ticked; items suggested from what was ticked or used before); colour, labels and reminder sheets (a month grid, weekdays and every N); a photo, grown out of its canvas (crop and turn it, trim a GIF: a new file is saved, the old one is kept for undo and swept a day later) |
 | `Gif.kt`, `RangeStrip.kt`, `VideoGifScreen.kt` | Notes' own GIF reader and writer; the frame strip with two handles; a video made into a GIF |
 | `Transcribe.kt` | Voice notes written out by the phone's offline recognizer, with word times (tap a word to play from it) |
-| `Locks.kt`, `History.kt`, `HistorySheet.kt`, `Export.kt` | Fingerprint locks; a note's versions for 7 days (kept in Store's `history` table) and the slider to bring one back; a note as Markdown or a PDF |
+| `Locks.kt`, `Seal.kt`, `History.kt`, `HistorySheet.kt`, `Export.kt` | Fingerprint locks; locked notes sealed on the disk (`Seal`: AES-256-GCM with the phone's Keystore key, `DeviceKey`; a backup password through PBKDF2); a note's versions for 7 days (kept in Store's `history` table; a locked note's told apart by a keyed fingerprint) and the slider to bring one back; a note as Markdown or a PDF, and `Send` (as words, a PDF, with voice notes) |
 | `Smoothness.kt` | Settings › Help › Show smoothness: slow frames, counted over the screen |
 | `Reminders.kt`, `Voice.kt`, `Media.kt` | Exact alarms and notifications (Done, Snooze as Settings says, Tomorrow, items to tick; a repeating list can untick itself), repeats every N days or weeks or on picked weekdays, overdue in one brick (`Reminders.PAST`), `Calendars` (Add to calendar, through the calendar app); recording and playing (`RecordService`: recording carries on with Notes in the background, with pause, from the shade); photos and the file provider |
 | `Capture.kt` | `Shared` (whatever is shared in: words, photos, audio, .txt and .md; anything else says so), `PutIn` (a share moved into a note you pick), `Markdown` (reading it into blocks), `Today` (the day's note), `Templates` (notes labelled Template, copied fresh), `AddTextActivity` (Add to Notes on selected words) |
-| `Backup.kt`, `Importer.kt`, `Updater.kt` | Backups and restore; Google Takeout (Keep) import; in-app updates |
+| `Backup.kt`, `Importer.kt`, `Docs.kt`, `Storage.kt`, `Updater.kt` | Backups and restore (daily zips of words, settings and history, each photo and voice note written once into `media/` beside them; the pill when backups stop); Google Takeout (Keep) import; Markdown out (every note) and Markdown or text in; Settings › Storage (what takes room, the biggest notes, clearing old history); in-app updates |
 | `Widget.kt` | The home screen widget and the quick settings tile |
 | `UndoPill.kt` | The pill above the dock (`Screen.dockHeight`); flick it away; a thin line drains while it waits |
 | `Theme.kt`, `Ui.kt`, `Motion.kt` (`Motion.show`: spring fades for bars and rows), `Spring.kt`, `Sheet.kt`, `Glyphs.kt`, `UndoPill.kt`, `Bits.kt` | The house kit, from Vault |
