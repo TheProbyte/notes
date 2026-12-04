@@ -552,6 +552,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             ThumbRing.Action("Photo", Glyphs.G.IMAGE, Retro.ORANGE) { newNote("photo") },
             ThumbRing.Action("Drawing", Glyphs.G.BRUSH, 0xFFC98BB0.toInt()) { newNote("draw") },
             ThumbRing.Action("Voice note", Glyphs.G.MIC, Retro.AVOCADO) { newNote("voice") },
+            ThumbRing.Action("Today", Glyphs.G.CALENDAR, Retro.TEAL) { today() },
         )) { ringClosed(r) }
         ring?.close()
         host.hideKeyboard()
@@ -561,6 +562,13 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         Motion.blurBehind(page, true)
         r.openAt(x, y)
         return r
+    }
+
+    /** The day's note: opened if it's there, made (titled with the date) if it isn't yet. */
+    fun today() {
+        val n = Today.find(Store.all())
+        if (n != null) { open(n); return }
+        startNote(Note(title = Today.title()), "text")
     }
 
     private fun ringClosed(r: ThumbRing) {
@@ -1101,10 +1109,12 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     }
 
     /** A new note grows out of the + button (a list, a photo or a voice note start that way). */
-    fun newNote(kind: String) {
+    fun newNote(kind: String) = startNote(Note(isList = kind == "list"), kind)
+
+    /** [n], not kept yet, grows out of the + button; [kind] is how it starts (writing, a list, a photo…). */
+    fun startNote(n: Note, kind: String) {
         clearSelection()
-        val n = Note(isList = kind == "list")
-        if (filter.place == Filter.Place.LABEL) filter.label?.let { n.labels.add(it) }
+        if (filter.place == Filter.Place.LABEL) filter.label?.let { l -> if (n.labels.none { it.equals(l, true) }) n.labels.add(l) }
         if (filter.place == Filter.Place.ARCHIVE) n.archived = false
         // Sorted by hand, a new note goes at the top.
         if (sort == Sort.HAND) n.order = Order.top(Store.all())
