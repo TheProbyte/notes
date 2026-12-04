@@ -114,6 +114,22 @@ class Prefs(ctx: Context) {
         get() = long("backupNagged", 0L)
         set(v) = put("backupNagged", v)
 
+    /**
+     * The backup password's key (never the password): sealed with the phone's own Keystore key, with the
+     * salt and rounds it was made with. Null when no password is set.
+     */
+    var backupKey: String?
+        get() = sp.getString("backupKey", null)
+        set(v) = sp.edit().putString("backupKey", v).apply()
+
+    var backupSalt: String?
+        get() = sp.getString("backupSalt", null)
+        set(v) = sp.edit().putString("backupSalt", v).apply()
+
+    var backupIter: Int
+        get() = int("backupIter", Seal.ITERATIONS)
+        set(v) = put("backupIter", v)
+
     /** Every setting as it is now (for a backup to carry: [SettingsCarry] picks which). */
     fun all(): Map<String, *> = sp.all
 

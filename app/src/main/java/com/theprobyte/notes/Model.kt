@@ -330,6 +330,13 @@ class Note(
 ) {
     var blocks: MutableList<Block> = arrayListOf(if (isList) Block.list() else Block.text(body))
 
+    /**
+     * A locked note whose words are still sealed (see [Seal]) under a key that isn't at hand (a backup
+     * password not typed yet): the sealed part as JSON, kept as it is until it can be opened. Null for
+     * every note that can be read.
+     */
+    var sealed: String? = null
+
     /** Goes up each time it's kept, so a card knows to redraw (not saved). */
     var rev = 0
     val inTrash get() = trashed > 0L
@@ -345,7 +352,7 @@ class Note(
     val drawn get() = blocks.any { it.inked }
 
     /** Nothing written, ticked, drawn or attached: a note opened and left alone is dropped, as in Keep. */
-    val isEmpty get() = title.isBlank() && blocks.all { it.isBlank } && attachments.isEmpty()
+    val isEmpty get() = sealed == null && title.isBlank() && blocks.all { it.isBlank } && attachments.isEmpty()
 
     fun attachment(id: String) = attachments.firstOrNull { it.id == id }
 
@@ -408,6 +415,7 @@ class Note(
         if (remindAt > 0) { o.put("remind", remindAt); o.put("repeat", repeat) }
         if (locked) o.put("locked", true)
         if (order != 0L) o.put("order", order)
+        sealed?.let { o.put("sealed", JSONObject(it)) }
         if (attachments.isNotEmpty()) {
             val a = JSONArray()
             for (x in attachments) {
@@ -439,6 +447,7 @@ class Note(
             n.repeat = o.optInt("repeat")
             n.locked = o.optBoolean("locked")
             n.order = o.optLong("order")
+            n.sealed = o.optJSONObject("sealed")?.toString()
             val sizes = HashMap<String, Int>()
             o.optJSONArray("files")?.let { a ->
                 for (i in 0 until a.length()) {

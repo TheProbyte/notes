@@ -30,22 +30,33 @@ object Backup {
     /** The folder beside the daily zips that holds every photo, GIF and voice note once. */
     const val MEDIA = "media"
 
+    /** Where a locked note's files wait, still sealed, until their backup password is typed. */
+    fun sealedDir(ctx: Context): File = File(ctx.filesDir, "sealed").also { it.mkdirs() }
+
+    /** Thrown when a backup password is set but its key can't be had now: the backup isn't written readable instead. */
+    class NoPasswordKey : Exception("no key")
+
     /**
      * What a backup holds, taken on the main thread ([take]): every note, the labels and their colours,
-     * and the settings worth carrying; each note's 7-day history is read on the backup's own thread.
+     * and the settings worth carrying; each note's 7-day history and the backup password's key are
+     * read on the backup's own thread ([load]).
      */
-    class Snapshot(val notes: List<Note>, val labels: List<String>, val colors: Map<String, Int>, val settings: JSONObject) {
-        /** Every note's earlier versions (see [Store.versionsForBackup]), read by [load]. */
+    class Snapshot(val notes: List<Note>, val labels: List<String>, val colors: Map<String, Int>, val settings: JSONObject, private val wantsKey: Boolean) {
+        /** Every note's earlier versions (see [Store.versionsForBackup]). */
         var versions: List<JSONObject> = emptyList()
             private set
-        /** Every file the notes and their history use, each once. */
-        val files = LinkedHashSet<String>()
+        /** The backup password's key: locked notes and their files are sealed with it. Null: none set. */
+        var pw: PasswordKey? = null
+            private set
+        /** Which files go plainly, which sealed, and which are still waiting for their password. */
+        lateinit var files: BackupFormat.Files
+            private set
 
-        /** Background thread: waits for what's being written, then reads the history. */
-        fun load(): Snapshot {
+        /** Background thread: waits for what's being written, then reads the history and the key. */
+        fun load(ctx: Context): Snapshot {
             versions = Store.versionsForBackup()
-            files.addAll(BackupFormat.files(notes))
-            files.addAll(BackupFormat.historyFiles(versions))
+            if (wantsKey) pw = passwordKey(ctx) ?: throw NoPasswordKey()
+            files = BackupFormat.plan(notes, versions, pw != null)
             return this
         }
     }
@@ -53,8 +64,9 @@ object Backup {
     /** Main thread: what goes in a backup now. */
     fun take(ctx: Context): Snapshot {
         val labels = ArrayList(Store.labels)
+        val p = NotesApp.prefs(ctx)
         return Snapshot(Store.all().map { it.copy() }, labels, Store.labelColors.filterKeys { k -> labels.any { it.equals(k, true) } },
-            SettingsCarry.pack(NotesApp.prefs(ctx).all()))
+            SettingsCarry.pack(p.all()), p.backupKey != null)
     }
 
     /**
@@ -64,20 +76,39 @@ object Backup {
      */
     fun write(ctx: Context, s: Snapshot, out: OutputStream, withMedia: Boolean = true) {
         ZipOutputStream(out.buffered()).use { z ->
-            val root = BackupFormat.root(s.notes, s.labels, s.colors, if (withMedia) BackupFormat.MEDIA_IN_ZIP else BackupFormat.MEDIA_IN_FOLDER)
+            val root = BackupFormat.root(s.notes, s.labels, s.colors, if (withMedia) BackupFormat.MEDIA_IN_ZIP else BackupFormat.MEDIA_IN_FOLDER, s.pw)
             entry(z, "notes.json", root.toString())
             entry(z, "settings.json", s.settings.toString())
-            entry(z, "history.json", BackupFormat.history(s.versions).toString())
+            entry(z, "history.json", BackupFormat.history(s.versions, s.notes, s.pw).toString())
             if (!withMedia) return@use
             val dir = Store.media(ctx)
-            for (name in s.files) {
+            for (name in s.files.plain) {
                 val f = File(dir, name)
                 if (!f.exists()) continue
                 z.putNextEntry(ZipEntry("$MEDIA/$name"))
                 f.inputStream().use { it.copyTo(z) }
                 z.closeEntry()
             }
+            val pw = s.pw
+            if (pw != null) for (name in s.files.sealed) {
+                val f = File(dir, name)
+                if (!f.exists()) continue
+                z.putNextEntry(ZipEntry("$MEDIA/" + pw.fileName(name)))
+                z.write(Seal.sealFile(pw.key, pw.salt, pw.iterations, name, f.readBytes()))
+                z.closeEntry()
+            }
+            for (f in waitingFiles(ctx, s.files.waiting)) {
+                z.putNextEntry(ZipEntry("$MEDIA/" + f.name))
+                f.inputStream().use { it.copyTo(z) }
+                z.closeEntry()
+            }
         }
+    }
+
+    /** The sealed files kept on the phone for notes still waiting for their password. */
+    private fun waitingFiles(ctx: Context, names: Set<String>): List<File> {
+        if (names.isEmpty()) return emptyList()
+        return (sealedDir(ctx).listFiles() ?: emptyArray()).filter { f -> Seal.plainName(f.name)?.let { it in names } == true }
     }
 
     private fun entry(z: ZipOutputStream, name: String, text: String) {
@@ -92,10 +123,155 @@ object Backup {
         val app = ctx.applicationContext
         Thread {
             val ok = try {
-                s.load()
+                s.load(app)
                 app.contentResolver.openOutputStream(uri, "wt")?.use { write(app, s, it) } != null
             } catch (e: Exception) { false }
             main.post { done(if (ok) s.notes.size else null) }
+        }.start()
+    }
+
+    // ---- The backup password ----
+
+    private val WRAP = "com.theprobyte.notes/backup-key/v1".toByteArray()
+    @Volatile private var cachedPw: PasswordKey? = null
+
+    /** Whether a backup password is set. */
+    fun hasPassword(ctx: Context) = NotesApp.prefs(ctx).backupKey != null
+
+    /** Background thread: the backup password's key (opened with the phone's own key), or null if none is set or it can't be had. */
+    fun passwordKey(ctx: Context): PasswordKey? {
+        val p = NotesApp.prefs(ctx)
+        val wrapped = p.backupKey ?: return null
+        val salt = p.backupSalt?.let { try { Seal.unb64(it) } catch (e: Exception) { null } } ?: return null
+        cachedPw?.let { if (it.salt.contentEquals(salt)) return it }
+        val dk = DeviceKey.key() ?: return null
+        val raw = try { Seal.decrypt(dk, Seal.unb64(wrapped), WRAP) } catch (e: Exception) { return null }
+        return PasswordKey(javax.crypto.spec.SecretKeySpec(raw, "AES"), salt, p.backupIter).also { cachedPw = it }
+    }
+
+    /**
+     * Sets the backup password (background thread: making its key takes a moment). Only its key is
+     * kept, sealed with the phone's own key; the password itself is never stored. False if the phone's
+     * key can't be had.
+     */
+    fun setPassword(ctx: Context, password: CharArray): Boolean {
+        val salt = Seal.salt()
+        val k = Seal.passwordKey(password, salt)
+        password.fill(' ')
+        val dk = DeviceKey.key() ?: return false
+        val wrapped = try { Seal.encrypt(dk, k.encoded, WRAP) } catch (e: Exception) { return false }
+        val p = NotesApp.prefs(ctx)
+        p.backupSalt = Seal.b64(salt)
+        p.backupIter = Seal.ITERATIONS
+        p.backupKey = Seal.b64(wrapped)
+        cachedPw = PasswordKey(k, salt, Seal.ITERATIONS)
+        return true
+    }
+
+    /** No backup password any more (main thread); what it was, for the pill's undo. */
+    fun clearPassword(ctx: Context): Triple<String?, String?, Int> {
+        val p = NotesApp.prefs(ctx)
+        val was = Triple(p.backupKey, p.backupSalt, p.backupIter)
+        p.backupKey = null
+        p.backupSalt = null
+        cachedPw = null
+        return was
+    }
+
+    fun putPassword(ctx: Context, was: Triple<String?, String?, Int>) {
+        val p = NotesApp.prefs(ctx)
+        p.backupSalt = was.second
+        p.backupIter = was.third
+        p.backupKey = was.first
+        cachedPw = null
+    }
+
+    /** Keys a password makes for each salt in a backup, made once each (background thread). */
+    class Keys(private val password: CharArray?, own: PasswordKey?) {
+        private val made = HashMap<String, PasswordKey?>()
+        init { if (own != null) made[Seal.b64(own.salt)] = own }
+
+        fun forSalt(salt: ByteArray, iterations: Int): PasswordKey? {
+            val k = Seal.b64(salt)
+            made[k]?.let { return it }
+            if (password == null || made.containsKey(k)) return null
+            val got = try { PasswordKey(Seal.passwordKey(password, salt, iterations), salt, iterations) } catch (e: Exception) { null }
+            made[k] = got
+            return got
+        }
+
+        fun forNote(sealed: JSONObject): PasswordKey? {
+            val salt = Seal.salt(sealed) ?: return null
+            return forSalt(salt, Seal.iterations(sealed))
+        }
+
+        fun wipe() { password?.fill(' ') }
+    }
+
+    /**
+     * Opens what [keys] can of [notes] that are sealed with a backup password: each becomes readable
+     * (still locked), its files opened into Notes' media. What can't be opened comes back as it was.
+     * Background thread.
+     */
+    fun openSealed(ctx: Context, notes: List<Note>, keys: Keys): List<Note> = notes.map { n ->
+        val s = n.sealed?.let { try { JSONObject(it) } catch (e: Exception) { null } }
+        if (s == null || s.optString("k") != Seal.PASSWORD) return@map n
+        val k = keys.forNote(s) ?: return@map n
+        val opened = Seal.open(n.toJson(), k.key) ?: return@map n
+        val o = try { Note.fromJson(opened) } catch (e: Exception) { return@map n }
+        openFiles(ctx, o.attachments.map { it.file }.toSet(), keys)
+        o
+    }
+
+    /** Opens the sealed files kept for [names] into Notes' media (where they aren't already), each with its own salt's key. */
+    private fun openFiles(ctx: Context, names: Set<String>, keys: Keys) {
+        val media = Store.media(ctx)
+        for (f in sealedDir(ctx).listFiles() ?: emptyArray()) {
+            val name = Seal.plainName(f.name) ?: continue
+            if (name !in names || !BackupFormat.safeName(name)) continue
+            val out = File(media, name)
+            if (out.exists()) { f.delete(); continue }
+            try {
+                val bytes = f.readBytes()
+                val (salt, iter) = Seal.fileSalt(bytes) ?: continue
+                val k = keys.forSalt(salt, iter) ?: continue
+                val plain = Seal.openFile(k.key, name, bytes) ?: continue
+                val tmp = File(media, "$name.part")
+                tmp.writeBytes(plain)
+                if (tmp.renameTo(out)) f.delete() else tmp.delete()
+            } catch (e: Exception) { }
+        }
+    }
+
+    /** The versions in a backup that [keys] can open, opened (the rest are left out). */
+    fun openVersions(versions: List<JSONObject>, keys: Keys): List<JSONObject> = versions.mapNotNull { v ->
+        val j = v.optJSONObject("json") ?: return@mapNotNull null
+        val s = j.optJSONObject("sealed") ?: return@mapNotNull v
+        if (s.optString("k") != Seal.PASSWORD) return@mapNotNull null
+        val k = keys.forNote(s) ?: return@mapNotNull null
+        val o = Seal.open(j, k.key) ?: return@mapNotNull null
+        JSONObject(v.toString()).put("json", o)
+    }
+
+    /** Notes here still sealed with a backup password (restored before it was typed). */
+    fun waiting(): List<Note> = Store.all().filter { BackupFormat.waitingForPassword(it) }
+
+    /**
+     * Settings › Backups: opens the notes still waiting for their backup password with [password]
+     * (background), then keeps them (main thread). [done] hears how many opened and how many still wait.
+     */
+    fun openWaiting(ctx: Context, password: CharArray, done: (Int, Int) -> Unit) {
+        val notes = waiting().map { it.copy() }
+        val app = ctx.applicationContext
+        Thread {
+            val keys = Keys(password, null)
+            val out = try { openSealed(app, notes, keys) } catch (e: Exception) { notes }
+            keys.wipe()
+            main.post {
+                var opened = 0
+                for (n in out) if (n.sealed == null && Store.get(n.id)?.sealed != null) { Store.put(app, n, touch = false); Reminders.schedule(app, n); opened++ }
+                done(opened, waiting().size)
+            }
         }.start()
     }
 
@@ -105,12 +281,14 @@ object Backup {
      * A backup as read: its notes and labels (and labels' colours), and the photos and voice notes it
      * names that aren't on the phone yet ([missing]: a daily backup keeps them in the folder beside it).
      */
-    class Read(val notes: List<Note>, val labels: List<String>, val colors: Map<String, Int>, val inFolder: Boolean) {
+    class Read(var notes: List<Note>, val labels: List<String>, val colors: Map<String, Int>, val inFolder: Boolean) {
         val missing = HashSet<String>()
         /** Its settings (none in a backup from before they were carried). */
         var settings: Map<String, Any> = emptyMap()
         /** Its notes' earlier versions (none in an older backup). */
         var versions: List<JSONObject> = emptyList()
+        /** Locked notes in it still sealed with a backup password. */
+        val sealed: Int get() = notes.count { BackupFormat.waitingForPassword(it) }
     }
 
     /** Reads a backup (an all-in-one zip, or a daily one whose files are in its folder); files in it are copied in. Background thread. */
@@ -119,6 +297,7 @@ object Backup {
         var settings: Map<String, Any> = emptyMap()
         var versions: List<JSONObject> = emptyList()
         val dir = Store.media(ctx)
+        val sealedDir = sealedDir(ctx)
         ctx.contentResolver.openInputStream(uri)?.use { raw ->
             ZipInputStream(raw.buffered()).use { z ->
                 while (true) {
@@ -130,9 +309,10 @@ object Backup {
                         e.name.startsWith("$MEDIA/") -> {
                             val name = e.name.removePrefix("$MEDIA/")
                             if (!BackupFormat.safeName(name)) continue
-                            val f = File(dir, name)
+                            // A locked note's sealed file waits beside Notes' media until its password opens it.
+                            val f = if (Seal.plainName(name) != null) File(sealedDir, name) else File(dir, name)
                             if (!f.exists()) {
-                                val tmp = File(dir, "$name.part")
+                                val tmp = File(f.parentFile, "$name.part")
                                 tmp.outputStream().use { z.copyTo(it) }
                                 tmp.renameTo(f)
                             }
@@ -146,8 +326,27 @@ object Backup {
         val r = Read(p.notes, p.labels, p.colors, p.media == BackupFormat.MEDIA_IN_FOLDER)
         r.settings = settings
         r.versions = versions
-        for (name in BackupFormat.files(p.notes) + BackupFormat.historyFiles(versions)) if (!File(dir, name).exists()) r.missing.add(name)
+        val waiting = (sealedDir.list() ?: emptyArray()).mapNotNull { Seal.plainName(it) }.toHashSet()
+        for (name in BackupFormat.plan(p.notes, versions, false).plain + BackupFormat.waitingNames(p.notes))
+            if (!File(dir, name).exists() && name !in waiting) r.missing.add(name)
+        // Sealed with this phone's own backup password: opened at once.
+        val own = passwordKey(ctx)
+        if (own != null && r.sealed > 0) {
+            val keys = Keys(null, own)
+            r.notes = openSealed(ctx, r.notes, keys)
+            r.versions = openVersions(r.versions, keys)
+        }
         return r
+    }
+
+    /** Opens what [password] can of [r]'s sealed notes and versions (background thread); true if any opened. */
+    fun openRead(ctx: Context, r: Read, password: CharArray): Boolean {
+        val before = r.sealed
+        val keys = Keys(password, passwordKey(ctx))
+        r.notes = openSealed(ctx, r.notes, keys)
+        r.versions = openVersions(r.versions, keys)
+        keys.wipe()
+        return r.sealed < before
     }
 
     /**
@@ -160,14 +359,22 @@ object Backup {
             val root = Docs.root(tree)
             val media = Docs.findDir(ctx, tree, root, MEDIA) ?: root
             val dir = Store.media(ctx)
+            val sealedDir = sealedDir(ctx)
             for (doc in Docs.list(ctx, tree, media)) {
-                if (doc.dir || doc.name !in r.missing) continue
+                if (doc.dir || !BackupFormat.safeName(doc.name)) continue
+                val plain = Seal.plainName(doc.name)
+                val name = plain ?: doc.name
+                if (name !in r.missing) continue
                 try {
-                    val tmp = File(dir, doc.name + ".part")
+                    val into = if (plain != null) sealedDir else dir
+                    val tmp = File(into, doc.name + ".part")
                     ctx.contentResolver.openInputStream(doc.uri)?.use { i -> tmp.outputStream().use { i.copyTo(it) } } ?: continue
-                    if (tmp.renameTo(File(dir, doc.name))) r.missing.remove(doc.name) else tmp.delete()
+                    if (tmp.renameTo(File(into, doc.name))) r.missing.remove(name) else tmp.delete()
                 } catch (e: Exception) { }
             }
+            // Files of notes opened with this phone's own password, fetched just now.
+            val own = passwordKey(ctx)
+            if (own != null) openFiles(ctx, r.notes.flatMap { n -> n.attachments.map { it.file } }.toSet(), Keys(null, own))
         } catch (e: Exception) { }
     }
 
@@ -181,7 +388,8 @@ object Backup {
         for (n in r.notes) {
             val have = Store.get(n.id)
             if (have == null) { Store.put(ctx, n, touch = false); added++; Reminders.schedule(ctx, n) }
-            else if (n.edited > have.edited) { Store.put(ctx, n, touch = false); updated++; Reminders.schedule(ctx, n) }
+            // A note still sealed never takes the place of one that can be read.
+            else if (n.edited > have.edited && (n.sealed == null || have.sealed != null)) { Store.put(ctx, n, touch = false); updated++; Reminders.schedule(ctx, n) }
         }
         // Earlier versions come back for notes with no history here yet (a new phone, say).
         Store.restoreVersions(r.versions)
@@ -213,7 +421,7 @@ object Backup {
         running = true
         Thread {
             val problem = try {
-                toFolder(app, folder, snap.load(), now)
+                toFolder(app, folder, snap.load(app), now)
                 BackupStatus.OK
             } catch (e: Throwable) { BackupStatus.of(e) }
             main.post {
@@ -237,14 +445,32 @@ object Backup {
         val there = Docs.list(app, tree, media)
         val byName = there.associateBy { it.name }
         val local = Store.media(app)
-        val used = s.files
-        for (name in used) {
+        val used = HashSet<String>()
+        for (name in s.files.plain) {
             val f = File(local, name)
             if (!f.exists()) continue
+            used.add(name)
             val have = byName[name]
             // Each file is written once (a file's name never changes what's in it).
             if (have != null && (have.size == f.length() || have.size == 0L)) continue
             Docs.write(app, media, name, Media.mime(name), there) { o -> f.inputStream().use { it.copyTo(o) } }
+        }
+        // A locked note's files, with a backup password: sealed with it, and no readable copy left beside them.
+        val pw = s.pw
+        if (pw != null) for (name in s.files.sealed) {
+            val f = File(local, name)
+            if (!f.exists()) continue
+            val sealedName = pw.fileName(name)
+            used.add(sealedName)
+            byName[name]?.let { Docs.delete(app, it.uri) }
+            if (byName[sealedName] != null) continue
+            Docs.write(app, media, sealedName, "application/octet-stream", there) { o -> o.write(Seal.sealFile(pw.key, pw.salt, pw.iterations, name, f.readBytes())) }
+        }
+        // Notes still waiting for their password: their sealed files, as they came.
+        for (f in waitingFiles(app, s.files.waiting)) {
+            used.add(f.name)
+            if (byName[f.name] != null) continue
+            Docs.write(app, media, f.name, "application/octet-stream", there) { o -> f.inputStream().use { it.copyTo(o) } }
         }
         val name = fileName(now)
         val existing = Docs.list(app, tree, root)
@@ -333,6 +559,8 @@ object BackupStatus {
     const val FULL = "full"
     /** Anything else that stopped the file being written. */
     const val WRITE = "write"
+    /** A backup password is set, but its key couldn't be had: nothing is written readable instead. */
+    const val KEY = "key"
 
     const val STALE = 3 * 24 * 3600_000L
     const val NAG_GAP = 24 * 3600_000L
@@ -341,6 +569,7 @@ object BackupStatus {
     fun of(e: Throwable): String {
         val msg = (e.message ?: "") + " " + (e.cause?.message ?: "")
         return when {
+            e is Backup.NoPasswordKey -> KEY
             msg.contains("ENOSPC") || msg.contains("No space", ignoreCase = true) -> FULL
             e is SecurityException || e is java.io.FileNotFoundException || e is IllegalArgumentException -> FOLDER
             else -> WRITE
@@ -351,6 +580,7 @@ object BackupStatus {
         OK -> "Worked"
         FOLDER -> "Couldn't reach the folder. Pick it again"
         FULL -> "The folder's storage is full. Make some room there"
+        KEY -> "Couldn't seal locked notes for it. Set the backup password again"
         else -> "Couldn't write to the folder. Pick it again"
     }
 
@@ -382,11 +612,15 @@ object BackupFormat {
 
     class Parsed(val notes: List<Note>, val labels: List<String>, val colors: Map<String, Int>, val media: String)
 
-    fun root(notes: Collection<Note>, labels: List<String>, colors: Map<String, Int>, media: String): JSONObject {
+    /**
+     * The backup's notes.json. With a backup password ([pw]), a locked note's words go in sealed with it
+     * (see [Seal]); without one they go in readable, as Settings › Backups says.
+     */
+    fun root(notes: Collection<Note>, labels: List<String>, colors: Map<String, Int>, media: String, pw: PasswordKey? = null): JSONObject {
         val root = JSONObject().put("app", "notes").put("version", VERSION).put("media", media).put("labels", JSONArray(labels))
             .put("labelColors", JSONObject(colors as Map<*, *>))
         val arr = JSONArray()
-        for (n in notes) arr.put(n.toJson())
+        for (n in notes) arr.put(seal(n.toJson(), n.locked, pw))
         root.put("notes", arr)
         return root
     }
@@ -404,8 +638,53 @@ object BackupFormat {
         return Parsed(notes, labels, colors, o.optString("media", MEDIA_IN_ZIP))
     }
 
-    /** A backup's history: every note's earlier versions (from [Store.versionsForBackup]). */
-    fun history(versions: List<JSONObject>): JSONObject = JSONObject().put("versions", JSONArray(versions))
+    /** A note's JSON as it goes in a backup: sealed with the password if it's locked and there is one. */
+    private fun seal(o: JSONObject, locked: Boolean, pw: PasswordKey?): JSONObject =
+        if (locked && pw != null && !Seal.isSealed(o)) Seal.close(o, pw.key, Seal.PASSWORD, pw.salt, pw.iterations) else o
+
+    /** A backup's history: every note's earlier versions (from [Store.versionsForBackup]), a locked note's sealed like the note. */
+    fun history(versions: List<JSONObject>, notes: Collection<Note> = emptyList(), pw: PasswordKey? = null): JSONObject {
+        val locked = notes.filter { it.locked }.map { it.id }.toHashSet()
+        val out = JSONArray()
+        for (v in versions) {
+            val j = v.optJSONObject("json") ?: continue
+            out.put(if (pw != null && v.optString("note") in locked) JSONObject(v.toString()).put("json", seal(j, true, pw)) else v)
+        }
+        return JSONObject().put("versions", out)
+    }
+
+    /** A note restored from a backup still sealed with its backup password (not typed yet). */
+    fun waitingForPassword(n: Note): Boolean = n.sealed?.let { try { JSONObject(it).optString("k") == Seal.PASSWORD } catch (e: Exception) { false } } == true
+
+    /** The files of notes still waiting for their password. */
+    fun waitingNames(notes: Collection<Note>): Set<String> = notes.filter { waitingForPassword(it) }.flatMap { Seal.names(it.sealed) }.filter { safeName(it) }.toSet()
+
+    /**
+     * Which files a backup holds: [plain] as they are, [sealed] (a locked note's, with a password) sealed
+     * with it, [waiting] (notes still sealed with a password) as they came.
+     */
+    class Files(val plain: Set<String>, val sealed: Set<String>, val waiting: Set<String>)
+
+    fun plan(notes: Collection<Note>, versions: List<JSONObject>, password: Boolean): Files {
+        val lockedIds = notes.filter { it.locked }.map { it.id }.toHashSet()
+        val open = LinkedHashSet<String>()
+        val locked = LinkedHashSet<String>()
+        for (n in notes) {
+            if (waitingForPassword(n)) continue
+            val into = if (n.locked) locked else open
+            for (a in n.attachments) if (safeName(a.file)) into.add(a.file)
+            // A note sealed on another phone (its key isn't here): its files are still kept.
+            for (f in Seal.names(n.sealed)) if (safeName(f)) into.add(f)
+        }
+        for (v in versions) {
+            val j = v.optJSONObject("json") ?: continue
+            val into = if (v.optString("note") in lockedIds) locked else open
+            for (f in History.files(j)) if (safeName(f)) into.add(f)
+        }
+        val waiting = waitingNames(notes)
+        if (!password) return Files(LinkedHashSet(open + locked), emptySet(), waiting)
+        return Files(open, LinkedHashSet(locked - open), waiting)
+    }
 
     fun readHistory(o: JSONObject): List<JSONObject> {
         val a = o.optJSONArray("versions") ?: return emptyList()

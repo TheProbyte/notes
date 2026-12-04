@@ -44,6 +44,7 @@ object SettingsIndex {
         Entry(SettingsPage.LABELS, "labels", "Labels", "labels tags rename delete new"),
         Entry(SettingsPage.BACKUP, "auto", "Daily backups", "backup automatic folder daily syncthing"),
         Entry(SettingsPage.BACKUP, "last", "Last backup", "backup last result stopped failed worked error"),
+        Entry(SettingsPage.BACKUP, "password", "Backup password", "backup password lock locked encrypt seal secret key"),
         Entry(SettingsPage.BACKUP, "save", "Save a backup", "backup save export zip file"),
         Entry(SettingsPage.BACKUP, "restore", "Restore from a backup", "restore import backup zip"),
         Entry(SettingsPage.IMPORT, "keep", "Import from Google Keep", "keep google takeout import zip bring over"),
@@ -542,6 +543,88 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
             keep("save", SettingsUi.link(context, "Save a backup…", "One zip with every note, photo, setting and the last 7 days of history, wherever you pick") { saveCopy() }),
             keep("restore", SettingsUi.link(context, "Restore from a backup…", "Adds what's missing; a note in both keeps the newer copy. Your settings come back too") { restore() }),
         )
+        gap()
+        // The backup password: locked notes go into backups sealed with it.
+        val has = Backup.hasPassword(context)
+        val waiting = Backup.waiting().size
+        val rows = ArrayList<View>()
+        rows.add(keep("password", if (!has) SettingsUi.link(context, "Backup password", "Set one, and locked notes go into backups sealed with it") { setPassword() }
+            else Ui.row(context, "Backup password: set", "Locked notes go into backups sealed with it", Ui.link(context, "Change", Retro.DIM) { setPassword() })))
+        if (has) rows.add(SettingsUi.link(context, "Stop using it", "Locked notes go into backups readable again") {
+            val was = Backup.clearPassword(context)
+            build()
+            host.undo.show("Backup password taken off") { Backup.putPassword(context, was); build() }
+        })
+        if (waiting > 0) rows.add(keep("waiting", SettingsUi.link(context, if (waiting == 1) "1 locked note waits for its password" else "$waiting locked notes wait for their password",
+            "Restored from a backup: type that backup's password to open them") { openWaiting() }))
+        group(*rows.toTypedArray())
+        list.addView(note(if (!has) "Locked notes are readable in backups until you set a password."
+            else "Keep it somewhere safe: Notes can't get it back, and without it locked notes in backups stay sealed. Each backup keeps the password it was made with."), Ui.lp())
+    }
+
+    /** A sheet for a password: its words, the field (and a second to type it again), and the button. */
+    private fun passwordSheet(title: String, words: String, twice: Boolean, button: String, onClosed: () -> Unit = {},
+                              go: (Sheet, android.widget.EditText, android.widget.EditText?) -> Unit): Sheet {
+        val s = Sheet(context, onClosed)
+        addView(s, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
+        s.body.addView(Ui.title(context, title, 24f), Ui.lp(bottom = (8 * d).toInt()))
+        s.body.addView(Ui.text(context, words, 14f, Fonts.body, Retro.DIM), Ui.lp(bottom = (14 * d).toInt()))
+        val one = Ui.input(context, "Password", secret = true)
+        s.body.addView(Ui.pill(context, null, one).apply { setPadding((16 * d).toInt(), (10 * d).toInt(), (16 * d).toInt(), (10 * d).toInt()) }, Ui.lp(bottom = (10 * d).toInt()))
+        val two = if (twice) Ui.input(context, "Once more", secret = true).also {
+            s.body.addView(Ui.pill(context, null, it).apply { setPadding((16 * d).toInt(), (10 * d).toInt(), (16 * d).toInt(), (10 * d).toInt()) }, Ui.lp(bottom = (10 * d).toInt()))
+        } else null
+        s.body.addView(Ui.button(context, button, filled = true, glyph = Glyphs.G.LOCK) { go(s, one, two) }, Ui.lp(h = (52 * d).toInt(), top = (4 * d).toInt()))
+        s.open()
+        host.showKeyboard(one)
+        return s
+    }
+
+    /** The password's characters, taken out of the field and wiped from it. */
+    private fun take(e: android.widget.EditText): CharArray {
+        val t = e.text
+        val out = CharArray(t.length) { t[it] }
+        t.clear()
+        return out
+    }
+
+    private fun setPassword() {
+        passwordSheet("Backup password", "Locked notes go into backups sealed with it, so a backup opened on a new phone asks for it. " +
+            "Notes keeps only a key made from it, never the password, and can't get it back for you.", true, "Use it") { s, one, two ->
+            if (one.text.length < 8) { Ui.shake(one); host.note("At least 8 characters"); return@passwordSheet }
+            if (two != null && two.text.toString() != one.text.toString()) { Ui.shake(two); host.note("The two don't match"); return@passwordSheet }
+            val pw = take(one)
+            two?.text?.clear()
+            host.hideKeyboard()
+            s.close()
+            host.note("Making its key…")
+            Thread {
+                val ok = try { Backup.setPassword(context, pw) } catch (e: Exception) { false }
+                main.post {
+                    host.note(if (ok) "Set. Locked notes are sealed from the next backup on" else "Couldn't keep it on this phone")
+                    build()
+                    // The next backup seals them now, rather than tomorrow.
+                    if (ok && prefs.backupFolder != null) Backup.auto(context, force = true) { build() }
+                }
+            }.start()
+        }
+    }
+
+    private fun openWaiting() {
+        val n = Backup.waiting().size
+        passwordSheet("Locked notes", (if (n == 1) "1 locked note" else "$n locked notes") + " came from a backup sealed with its password. Type it to open them here.",
+            false, "Open them") { s, one, _ ->
+            if (one.text.isEmpty()) { Ui.shake(one); return@passwordSheet }
+            val pw = take(one)
+            host.note("Opening…")
+            Backup.openWaiting(context, pw) { opened, left ->
+                if (opened == 0) { Ui.shake(one); host.note("That isn't the password"); return@openWaiting }
+                host.hideKeyboard()
+                s.close()
+                host.note("Opened $opened" + if (left > 0) ", $left still wait for another password" else "")
+                build()
+            }
+        }
     }
 
     private fun pickFolder() {
@@ -578,16 +661,43 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
                 if (got != null && folder != null) Backup.fetchMedia(context, folder, got)
                 main.post {
                     if (got == null || got.notes.isEmpty()) { host.note("That isn't a Notes backup"); return@post }
-                    if (got.missing.isEmpty()) { restored(got); return@post }
+                    if (got.missing.isEmpty()) { unseal(got); return@post }
                     // Its photos and voice notes are elsewhere: the folder it came from is asked for once.
                     host.undo.note("Now pick the folder the backup is in, so its photos come too", 4000L)
                     host.openFolder { tree ->
-                        if (tree == null || tree == Uri.EMPTY) { restored(got); return@openFolder }
+                        if (tree == null || tree == Uri.EMPTY) { unseal(got); return@openFolder }
                         Thread {
                             Backup.fetchMedia(context, tree, got)
-                            main.post { restored(got) }
+                            main.post { unseal(got) }
                         }.start()
                     }
+                }
+            }.start()
+        }
+    }
+
+    /**
+     * Locked notes sealed with the backup's password: asked for in a sheet. Without it (or with the wrong
+     * one) they come in still sealed, kept until it's typed in Settings › Backups, never dropped.
+     */
+    private fun unseal(got: Backup.Read) {
+        val n = got.sealed
+        if (n == 0) { restored(got); return }
+        var done = false
+        passwordSheet("Locked notes in it", (if (n == 1) "1 locked note is" else "$n locked notes are") + " sealed with the backup's password. " +
+            "Type it to open them here, or pull this down to keep them sealed and open them later in Settings › Backups.", false, "Open them",
+            onClosed = { if (!done) { done = true; restored(got) } }) { s, one, _ ->
+            if (one.text.isEmpty()) { Ui.shake(one); return@passwordSheet }
+            val pw = take(one)
+            host.note("Opening…")
+            Thread {
+                val ok = try { Backup.openRead(context, got, pw) } catch (e: Exception) { false }
+                main.post {
+                    if (!ok) { Ui.shake(one); host.note("That isn't the password"); return@post }
+                    host.hideKeyboard()
+                    done = true
+                    s.close()
+                    restored(got)
                 }
             }.start()
         }
@@ -598,6 +708,13 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
         val r = Backup.merge(context, got)
         Reminders.scheduleAll(context)
         val lost = if (got.missing.isEmpty()) "" else " (${got.missing.size} photos or voice notes weren't found)"
+        val sealed = got.sealed
+        if (sealed > 0) {
+            host.undo.show("Added ${r.added}, brought ${r.updated} up to date; $sealed locked notes wait for their password", "OPEN", forMs = 7000L) { openWaiting() }
+            build()
+            if (Backup.restoreSettings(context, got)) postDelayed({ host.recreateToSettings(SettingsPage.BACKUP) }, 7400)
+            return
+        }
         host.undo.note((if (r.added == 0 && r.updated == 0) "Everything in it is here already" else "Added ${r.added}, brought ${r.updated} up to date") + lost, 4000L)
         build()
         // Its settings come back too; a new look needs Notes to redraw itself, once the pill's been read.

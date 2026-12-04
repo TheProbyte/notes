@@ -1071,6 +1071,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
      */
     fun open(n: Note) {
         host.hideKeyboard()
+        // Restored from a backup and still sealed with its password: it opens from Settings › Backups.
+        if (n.sealed != null) { host.undo.show("This note needs your backup password", "OPEN", forMs = 6000L) { host.push(SettingsPageScreen(host, SettingsPage.BACKUP, "waiting")) }; return }
         if (n.locked) { Locks.unlock(host, Locks.name(n)) { if (Store.get(n.id) === n) openNow(n) }; return }
         openNow(n)
     }
