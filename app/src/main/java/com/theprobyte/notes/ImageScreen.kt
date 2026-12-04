@@ -391,7 +391,7 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
 
     /** The photo on its canvas becomes [to] (cropped, or back as it was), in the same place and width. */
     private fun repoint(from: String, to: String) {
-        for (b in note.blocks) for (p in b.pics) if (p.id == from) b.pics[b.pics.indexOf(p)] = Pic(to, p.x, p.y, p.w)
+        for (b in note.blocks) for (p in b.pics) if (p.id == from) b.pics[b.pics.indexOf(p)] = Pic(to, p.x, p.y, p.w, p.r)
     }
 
     /** For screenshots: cropping, the frame pulled in a little and turned once. */

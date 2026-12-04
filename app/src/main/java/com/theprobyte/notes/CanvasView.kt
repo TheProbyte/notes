@@ -23,8 +23,8 @@ import kotlin.math.hypot
 /**
  * A canvas in a note: photos and GIFs, drawings and words, each set wherever you like.
  *
- * Tap one to pick it: a frame with four corners comes round it. Drag it to move it, drag a corner
- * (or pinch) to size it. It snaps to the edges and the middle, to the others' edges and to the usual
+ * Tap one to pick it: a frame with four corners comes round it, and a knob above it. Drag it to move it, drag a corner
+ * (or pinch) to size it, drag the knob (or twist two fingers) to turn it; it snaps square as it passes. It snaps to the edges and the middle, to the others' edges and to the usual
  * widths (whole, half, a third), with a thin line showing what it lined up with. Tap it again to open
  * it (a photo), draw on it (a drawing) or change its words. Holding something unpicked picks it up
  * straight away. A plain drag scrolls the page.
@@ -79,9 +79,34 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
     var color: Int = Retro.INK
     var tool = Tool.PEN
         set(v) { field = v; invalidate() }
-    /** The drawing new strokes go into (set to draw on a picked drawing; otherwise found or made by the first stroke). */
+    /**
+     * The drawing new strokes go into (set to draw on a picked drawing; otherwise found or made by the first stroke).
+     * A turned drawing is straightened into its strokes first (it looks the same), so new lines land where they're drawn.
+     */
     var target: Drawing? = null
-        set(v) { field = v; invalidate() }
+        set(v) { if (v != null) settle(v); field = v; invalidate() }
+
+    /** Puts [k]'s turn into its strokes' points, leaving it unturned but looking just as it did. */
+    private fun settle(k: Drawing) {
+        if (k.r == 0f || k.strokes.isEmpty()) return
+        val b = k.bounds()
+        val cx = (b[0] + b[2]) / 2f
+        val cy = (b[1] + b[3]) / 2f
+        val rad = Math.toRadians(k.r.toDouble())
+        val cs = kotlin.math.cos(rad).toFloat()
+        val sn = kotlin.math.sin(rad).toFloat()
+        for (st in k.strokes) {
+            var i = 0
+            while (i + 1 < st.pts.size) {
+                val dx = k.x + st.pts[i] * k.s - cx
+                val dy = k.y + st.pts[i + 1] * k.s - cy
+                st.pts[i] = (cx + dx * cs - dy * sn - k.x) / k.s
+                st.pts[i + 1] = (cy + dx * sn + dy * cs - k.y) / k.s
+                i += 2
+            }
+        }
+        k.r = 0f
+    }
 
     var selected: Any? = null
         private set
@@ -201,6 +226,29 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
 
     private fun minWidth(t: Any) = if (t is Pic) 0.12f else 0.04f
 
+    /** How far [t] is turned, in degrees clockwise. */
+    private fun turnOf(t: Any): Float = when (t) { is Pic -> t.r; is Drawing -> t.r; is Caption -> t.r; else -> 0f }
+
+    private fun setTurn(t: Any, deg: Float) {
+        val v = Turn.norm(deg)
+        when (t) { is Pic -> t.r = v; is Drawing -> t.r = v; is Caption -> t.r = v }
+    }
+
+    private val turned = FloatArray(2)
+    private val fr = RectF()
+    /** How far out the turning knob sits above the frame. */
+    private val knobOut get() = 26 * d
+
+    /** The point [x], [y] (pixels) as it would be if [t] weren't turned: a touch on a turned thing lands in its own frame. */
+    private fun unturn(t: Any, x: Float, y: Float): FloatArray {
+        turned[0] = x; turned[1] = y
+        val a = turnOf(t)
+        if (a == 0f) return turned
+        frameOf(t, fr)
+        spin(x, y, fr.centerX(), fr.centerY(), -a, turned)
+        return turned
+    }
+
     private fun things(): List<Any> = block.pics + block.drawings.filter { it.strokes.isNotEmpty() } + block.captions.filter { it.text.isNotBlank() }
 
 
@@ -272,6 +320,13 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
     private fun drawPic(c: Canvas, p: Pic) {
         val a = note.attachment(p.id) ?: return
         frameOf(p, r)
+        c.save()
+        if (p.r != 0f) c.rotate(p.r, r.centerX(), r.centerY())
+        try { drawPicIn(c, p, a) } finally { c.restore() }
+    }
+
+    /** The photo in its frame ([r]), the canvas already turned for it. */
+    private fun drawPicIn(c: Canvas, p: Pic, a: Attachment) {
         if (p === selected) {
             val k = lift.value.coerceIn(0f, 1f)
             shadow.color = Retro.withAlpha(android.graphics.Color.BLACK, 0.22f + 0.2f * k)
@@ -311,9 +366,22 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
         val k = sel.value.coerceIn(0f, 1.2f)
         if (k <= 0.01f) return
         grabFrame(t, r)
+        c.save()
+        val turn = turnOf(t)
+        if (turn != 0f) c.rotate(turn, r.centerX(), r.centerY())
         frame.color = Retro.withAlpha(Retro.MUSTARD, 0.9f * k.coerceAtMost(1f))
         val rr = if (t is Pic) radius + 3 * d else 10 * d
         c.drawRoundRect(r, rr, rr, frame)
+        // The knob to turn it, on a short stalk above the top edge's middle.
+        val kx = r.centerX()
+        val ky = r.top - knobOut
+        c.drawLine(kx, r.top, kx, ky + 6 * d * k, frame)
+        knob.color = Retro.withAlpha(Retro.BG, 0.9f)
+        c.drawCircle(kx, ky, 9 * d * k, knob)
+        knob.color = Retro.MUSTARD
+        c.drawCircle(kx, ky, 6 * d * k, knob)
+        knob.color = Retro.withAlpha(Retro.BG, 0.9f)
+        c.drawCircle(kx, ky, 2.2f * d * k, knob)
         // The four corners you drag.
         for (i in 0..3) {
             val x = if (i % 2 == 0) r.left else r.right
@@ -323,6 +391,7 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
             knob.color = Retro.MUSTARD
             c.drawCircle(x, y, 6 * d * k, knob)
         }
+        c.restore()
     }
 
     // Lines showing what something lined up with (in parts of the width), or NaN.
@@ -361,11 +430,21 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
 
     /** What's under the finger: words first, then the lines of a drawing, then a photo, then anywhere in a drawing's reach. */
     private fun thingAt(x: Float, y: Float): Any? {
-        for (k in block.captions.asReversed()) if (k.text.isNotBlank() && frameOf(k, r).apply { inset(-8 * d, -8 * d) }.contains(x, y)) return k
-        for (k in block.drawings.asReversed()) if (k.strokes.any { Ink.hits(it, k.inX(x / w), k.inY(y / w), 16 * d / w / k.s) }) return k
-        for (p in block.pics.asReversed()) if (frameOf(p, r).contains(x, y)) return p
-        for (k in block.drawings.asReversed()) if (k.strokes.isNotEmpty() && frameOf(k, r).apply { inset(-6 * d, -6 * d) }.contains(x, y)) return k
+        for (k in block.captions.asReversed()) if (k.text.isNotBlank()) { val q = unturn(k, x, y); val qx = q[0]; val qy = q[1]
+            if (frameOf(k, r).apply { inset(-8 * d, -8 * d) }.contains(qx, qy)) return k }
+        for (k in block.drawings.asReversed()) { val q = unturn(k, x, y); val qx = q[0]; val qy = q[1]
+            if (k.strokes.any { Ink.hits(it, k.inX(qx / w), k.inY(qy / w), 16 * d / w / k.s) }) return k }
+        for (p in block.pics.asReversed()) { val q = unturn(p, x, y); val qx = q[0]; val qy = q[1]
+            if (frameOf(p, r).contains(qx, qy)) return p }
+        for (k in block.drawings.asReversed()) if (k.strokes.isNotEmpty()) { val q = unturn(k, x, y); val qx = q[0]; val qy = q[1]
+            if (frameOf(k, r).apply { inset(-6 * d, -6 * d) }.contains(qx, qy)) return k }
         return null
+    }
+
+    /** Is the finger (already unturned) on [t]'s turning knob? */
+    private fun onKnob(t: Any, x: Float, y: Float): Boolean {
+        grabFrame(t, r)
+        return hypot(x - r.centerX(), y - (r.top - knobOut)) < 22 * d
     }
 
     /** The frame [t] is moved by and drawn with, in pixels: a photo's hugs it; a drawing's and words' leave a little room. */
@@ -390,7 +469,7 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
 
     // ---- Touch ----
 
-    private enum class Act { NONE, WAIT, MOVE, SIZE, PINCH, DRAW, ERASE, LASSO, TALL, CARRY }
+    private enum class Act { NONE, WAIT, MOVE, SIZE, PINCH, TURN, DRAW, ERASE, LASSO, TALL, CARRY }
     private var act = Act.NONE
     private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
     private var downX = 0f
@@ -403,6 +482,10 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
     private var a0 = 1f
     private var tall0 = 0f
     private var erased = false
+    // Turning: how it was turned when the gesture began, and the finger's (or two fingers') angle then.
+    private var turn0 = 0f
+    private var angle0 = Float.NaN
+    private var snappedTurn = Float.NaN
     private val holdToMove = Runnable {
         val p = grab ?: return@Runnable
         if (act != Act.WAIT) return@Runnable
@@ -458,6 +541,8 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
         }
         if (!drawing && selected != null) scaler.onTouchEvent(e)
         when (e.actionMasked) {
+            // A finger more or fewer: the twist starts again from here.
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> angle0 = Float.NaN
             MotionEvent.ACTION_DOWN -> down(e)
             MotionEvent.ACTION_MOVE -> moved(e)
             MotionEvent.ACTION_UP -> up(e, cancelled = false)
@@ -490,12 +575,24 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
             }
             return
         }
+        angle0 = Float.NaN
+        snappedTurn = Float.NaN
         val s = selected
         if (s != null) {
-            corner = cornerAt(s, e.x, e.y)
+            val q = unturn(s, e.x, e.y)
+            val qx = q[0]
+            val qy = q[1]
+            if (onKnob(s, qx, qy)) {
+                start(Act.TURN, s)
+                frameOf(s, fr)
+                turn0 = turnOf(s)
+                angle0 = angleOf(e.x - fr.centerX(), e.y - fr.centerY())
+                return
+            }
+            corner = cornerAt(s, qx, qy)
             if (corner >= 0) { start(Act.SIZE, s); return }
             grabFrame(s, r)
-            if (r.contains(e.x, e.y)) { start(Act.MOVE, s); return }
+            if (r.contains(qx, qy)) { start(Act.MOVE, s); return }
         }
         grab = thingAt(e.x, e.y)
         act = Act.WAIT
@@ -508,6 +605,15 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
             Act.MOVE -> move(e)
             Act.CARRY -> events.carryTo(e.rawX, e.rawY)
             Act.SIZE -> size(e)
+            Act.TURN -> selected?.let { t ->
+                frameOf(t, fr)
+                turnTo(t, turn0 + angleOf(e.x - fr.centerX(), e.y - fr.centerY()) - angle0)
+            }
+            // Two fingers twisting while they pinch: it turns with them.
+            Act.PINCH -> if (e.pointerCount >= 2) selected?.let { t ->
+                val a = angleOf(e.getX(1) - e.getX(0), e.getY(1) - e.getY(0))
+                if (angle0.isNaN()) { angle0 = a; turn0 = turnOf(t) } else turnTo(t, turn0 + a - angle0)
+            }
             Act.DRAW -> {
                 if (shaped == Shapes.LINE) {
                     // A line that was tidied keeps following the finger at its far end.
@@ -554,7 +660,7 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
                     }
                 }
             }
-            Act.MOVE, Act.SIZE, Act.PINCH -> {
+            Act.MOVE, Act.SIZE, Act.PINCH, Act.TURN -> {
                 guideX = Float.NaN; guideY = Float.NaN
                 liftTo(0f)
                 requestLayout()
@@ -621,7 +727,10 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
         act = Act.CARRY
         lift.snap(0f)
         select(null)
-        val pad = 10 * d
+        frameOf(t, r)
+        // Room round it for a turned thing's corners too (half the diagonal past the frame's shorter side).
+        val turnRoom = if (turnOf(t) == 0f) 0f else (hypot(r.width(), r.height()) - minOf(r.width(), r.height())) / 2f
+        val pad = 10 * d + turnRoom
         val pic = picture(t, pad)
         frameOf(t, r)
         hidden = t
@@ -656,6 +765,7 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
 
     private fun size(e: MotionEvent) {
         val t = selected ?: return
+        if (turnOf(t) != 0f) { sizeTurned(t, e); return }
         val a = a0
         val fx = e.x / w
         val fy = e.y / w
@@ -684,6 +794,62 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
         lines(line, Float.NaN)
         grow()
         invalidate()
+    }
+
+    /**
+     * Sizing something turned: the finger is read in its own unturned space (about its middle when the
+     * gesture began), sized there with the opposite corner still, then moved so that corner stays put on the screen.
+     */
+    private fun sizeTurned(t: Any, e: MotionEvent) {
+        val a = a0
+        val deg = turnOf(t)
+        val c0x = x0 + w0 / 2f
+        val c0y = y0 + w0 * a / 2f
+        spin(e.x / w, e.y / w, c0x, c0y, -deg, turned)
+        val fx = turned[0]
+        val fy = turned[1]
+        val ax = if (corner % 2 == 0) x0 + w0 else x0
+        val ay = if (corner < 2) y0 + w0 * a else y0
+        val leftward = corner % 2 == 0
+        val upward = corner < 2
+        var nw = maxOf(abs(fx - ax), if (a > 0.001f) abs(fy - ay) / a else 0f).coerceIn(minWidth(t), 1f)
+        nw = snapWidth(t, nw).coerceIn(minWidth(t), 1f)
+        val left = if (leftward) ax - nw else ax
+        val top = if (upward) ay - nw * a else ay
+        // Its middle moved from c0 to c1: shift by (turn - 1)(c1 - c0) so the still corner doesn't wander.
+        val dx = left + nw / 2f - c0x
+        val dy = top + nw * a / 2f - c0y
+        spin(dx, dy, 0f, 0f, deg, turned)
+        put(t, left + turned[0] - dx, top + turned[1] - dy, nw)
+        lines(Float.NaN, Float.NaN)
+        grow()
+        invalidate()
+    }
+
+    /** Turns [t] to [deg], snapping square (0, 90, 180, 270) within a few degrees, with a tick as it lands there. */
+    private fun turnTo(t: Any, deg: Float) {
+        val v = Turn.norm(deg)
+        val square = listOf(0f, 90f, 180f, 270f, 360f).firstOrNull { abs(v - it) < 6f }
+        val to = square ?: v
+        val snapped = square?.let { if (it == 360f) 0f else it } ?: Float.NaN
+        if (!snapped.isNaN() && snapped != snappedTurn) Buzz.buzz(this, Buzz.Kind.TICK)
+        snappedTurn = snapped
+        setTurn(t, to)
+        grow()
+        invalidate()
+    }
+
+    private fun angleOf(dx: Float, dy: Float): Float = Math.toDegrees(kotlin.math.atan2(dy.toDouble(), dx.toDouble())).toFloat()
+
+    /** [x], [y] turned [deg] degrees clockwise about [cx], [cy], into [out]. */
+    private fun spin(x: Float, y: Float, cx: Float, cy: Float, deg: Float, out: FloatArray) {
+        val rad = Math.toRadians(deg.toDouble())
+        val cs = kotlin.math.cos(rad).toFloat()
+        val sn = kotlin.math.sin(rad).toFloat()
+        val dx = x - cx
+        val dy = y - cy
+        out[0] = cx + dx * cs - dy * sn
+        out[1] = cy + dx * sn + dy * cs
     }
 
     private fun lines(x: Float, y: Float) {
@@ -761,8 +927,11 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
     private fun erase(x: Float, y: Float) {
         var any = false
         for (k in block.drawings) {
+            val q = unturn(k, x, y)
+            val qx = q[0]
+            val qy = q[1]
             val it = k.strokes.iterator()
-            while (it.hasNext()) if (Ink.hits(it.next(), k.inX(x / w), k.inY(y / w), 12 * d / w / k.s)) { it.remove(); any = true }
+            while (it.hasNext()) if (Ink.hits(it.next(), k.inX(qx / w), k.inY(qy / w), 12 * d / w / k.s)) { it.remove(); any = true }
         }
         block.drawings.removeAll { it.strokes.isEmpty() && it !== target }
         if (any) { erased = true; Buzz.buzz(this, Buzz.Kind.TICK); invalidate() }
@@ -782,6 +951,8 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
         region.setPath(loop, Region((bounds.left - 1).toInt(), (bounds.top - 1).toInt(), (bounds.right + 1).toInt(), (bounds.bottom + 1).toInt()))
         val caught = ArrayList<Stroke>()
         for (k in block.drawings) {
+            // A turned drawing's lines are lassoed where they show.
+            settle(k)
             val it = k.strokes.iterator()
             while (it.hasNext()) {
                 val st = it.next()
