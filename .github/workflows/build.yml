@@ -59,10 +59,11 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  # Every screen, photographed on an emulator over made-up notes, so each build can be looked at
-  # before it's installed. Debug build only; no secrets here.
+  # Every screen, photographed on an emulator over made-up notes. Debug build only; no secrets here.
+  # Paused on pushes (it's the slow part): run it by hand from the Actions tab when a check is wanted.
   screens:
     needs: build
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     # Pictures for checking; a problem here never holds back a release.
     continue-on-error: true
