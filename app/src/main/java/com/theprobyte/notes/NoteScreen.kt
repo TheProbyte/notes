@@ -231,7 +231,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         col.setOnClickListener {
             if (trash) return@setOnClickListener
             editor.unpick()
-            if (tapY >= editor.top && tapY <= editor.bottom) editor.tapAt(tapY - editor.top) else if (tapY > editor.bottom) editor.focusEnd() else editor.focusStart()
+            if (tapY >= editor.top && tapY <= editor.bottom) editor.tapAt(tapY - editor.top) else if (tapY > editor.bottom) editor.tapBelow(tapY - editor.bottom) else editor.focusStart()
         }
 
         buildDock()

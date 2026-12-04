@@ -71,6 +71,8 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
     private val carryClock = Motion.Clock()
     private var scrollRest = 0f
     private var videoMenu: MenuPop? = null
+    /** The words given empty lines by a tap below them (see tapBelow). */
+    private var padded: String? = null
     /** Where the cursor was last, kept while the keyboard is away (a menu open, say). */
     var last: Focus? = null
         private set
@@ -178,8 +180,16 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         }
         e.setOnFocusChangeListener { _, has ->
             if (has) last = Focus(b.id, null, e.selectionStart)
+            // Lines opened by a tap under everything and left empty go again.
+            else if (padded == b.id) {
+                padded = null
+                val t = e.text
+                var end = t.length
+                while (end > 0 && t[end - 1] == '\n') end--
+                if (end < t.length && end > 0) t.delete(end, t.length)
+            }
             // Leaving words with a YouTube link in them: it becomes the video.
-            else if (b.text.contains("youtu", ignoreCase = true)) post { lift(b, all = true) }
+            if (!has && b.text.contains("youtu", ignoreCase = true)) post { lift(b, all = true) }
         }
         val marker = Runnable { marks(e) }
         val liftLater = Runnable { lift(b, all = false) }
@@ -667,6 +677,27 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         val b = note.blocks.firstOrNull { it.kind == Block.TEXT || it.kind == Block.LIST }
         if (b == null) { note.blocks.add(Block.text()); build(Focus(note.blocks.last().id)); return }
         if (b.kind == Block.LIST) (views[b.id] as? ChecklistView)?.focusFirst() else put(Focus(b.id, null, 0))
+    }
+
+    /**
+     * A tap [below] px under everything: a new line there, as in a paper notebook (one line for each
+     * line's height down, up to 8; they go again if nothing is written on them).
+     */
+    fun tapBelow(below: Float) {
+        if (readOnly) return
+        flush()
+        val b = note.blocks.lastOrNull()
+        val e = b?.let { views[it.id] } as? NoteEdit
+        if (b == null || b.kind != Block.TEXT || e == null) { focusEnd(); return }
+        val lineH = e.lineHeight.coerceAtLeast(1)
+        val want = (below / lineH).toInt().coerceIn(1, 8)
+        val t = e.text
+        var have = 0
+        while (have < t.length && t[t.length - 1 - have] == '\n') have++
+        if (t.isEmpty()) { put(Focus(b.id, null, 0)); return }
+        if (have < want) t.append("\n".repeat(want - have))
+        padded = b.id
+        put(Focus(b.id, null, t.length))
     }
 
     /** A tap under everything: to the end, as in a paper notebook (after a canvas, a new line of words). */
