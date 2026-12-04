@@ -478,19 +478,30 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private fun buildDock() {
         val dock = page.dock
         // Formatting.
-        val fm = listOf(Span.BOLD to "B", Span.ITALIC to "I", Span.UNDERLINE to "U", Span.H1 to "H1", Span.H2 to "H2")
+        // Bold, italic, underline, struck through, highlighted, code, the two headings, and Clear; it scrolls sideways if it doesn't fit.
+        val fm = listOf(Span.BOLD to "B", Span.ITALIC to "I", Span.UNDERLINE to "U", Span.STRIKE to "S", Span.HIGHLIGHT to "ab",
+            Span.CODE to "<>", Span.H1 to "H1", Span.H2 to "H2")
+        val formats = Ui.hbox(context)
         for ((kind, s) in fm) {
             val t = formatPill(s) { format(kind) }
             when (kind) {
                 Span.BOLD -> t.typeface = Fonts.bodyBold
                 Span.ITALIC -> t.setTypeface(Fonts.body, android.graphics.Typeface.ITALIC)
                 Span.UNDERLINE -> t.paintFlags = t.paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG
+                Span.STRIKE -> t.paintFlags = t.paintFlags or android.graphics.Paint.STRIKE_THRU_TEXT_FLAG
+                Span.HIGHLIGHT -> t.text = android.text.SpannableString(s).apply { setSpan(HighStyle(), 0, s.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+                Span.CODE -> t.typeface = Fonts.mono
                 else -> t.typeface = Fonts.display
             }
+            // Its face, put back each time it's lit (lighting sets the plain one).
+            t.tag = t.typeface to (if (kind == Span.ITALIC) android.graphics.Typeface.ITALIC else android.graphics.Typeface.NORMAL)
             formatButtons[kind] = t
-            formatRow.addView(t, LinearLayout.LayoutParams(0, (40 * d).toInt(), 1f).apply { rightMargin = (6 * d).toInt() })
+            formats.addView(t, LinearLayout.LayoutParams((if (kind == Span.H1 || kind == Span.H2) 50 else 44).let { (it * d).toInt() }, (40 * d).toInt()).apply { rightMargin = (6 * d).toInt() })
         }
-        formatRow.addView(formatPill("Clear") { clearFormat() }, LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()))
+        formats.addView(formatPill("Clear") { clearFormat() }, LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()))
+        val formatScroll = android.widget.HorizontalScrollView(context).apply { isHorizontalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER }
+        formatScroll.addView(formats)
+        formatRow.addView(formatScroll, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
         formatRow.visibility = View.GONE
         dock.addView(formatRow, Ui.lp(bottom = (10 * d).toInt()))
         listRow.addView(formatPill("End list") { editor.endList() }, LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()).apply { rightMargin = (6 * d).toInt() })
@@ -624,7 +635,10 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         if (show) {
             formatting = e
             val on = Format.active(e.text, minOf(a, b), maxOf(a, b))
-            for ((k, t) in formatButtons) Ui.paintPill(t, k in on, Retro.MUSTARD)
+            for ((k, t) in formatButtons) {
+                Ui.paintPill(t, k in on, Retro.MUSTARD)
+                (t.tag as? Pair<*, *>)?.let { (face, style) -> t.setTypeface(face as? android.graphics.Typeface, style as Int) }
+            }
         } else if (formatting !== e && formatting?.hasFocus() == true) return
         if (show == formatShown) return
         formatShown = show
@@ -1645,6 +1659,19 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     fun demoLinkTyping(words: String = "\nRecipe: [[To") {
         val b = note.blocks.firstOrNull { it.kind == Block.TEXT } ?: return
         (editor.viewOf(b) as? NoteEdit)?.let { it.requestFocus(); it.text.append(words); it.setSelection(it.text.length) }
+    }
+    /** For screenshots: words struck through, highlighted and set as code, and some selected (the formatting row showing). */
+    fun demoFormats() {
+        val b = note.blocks.firstOrNull { it.kind == Block.TEXT } ?: return
+        val e = editor.viewOf(b) as? NoteEdit ?: return
+        val t = e.text
+        fun mark(w: String, kind: Int) { val i = t.indexOf(w); if (i >= 0) Format.toggle(t, i, i + w.length, kind) }
+        mark("long walk", Span.HIGHLIGHT)
+        mark("birthday dinner", Span.STRIKE)
+        mark("7 people", Span.CODE)
+        e.requestFocus()
+        val i = t.indexOf("long walk")
+        if (i >= 0) e.setSelection(i, i + 9)
     }
     fun demoSelect() {
         val b = note.blocks.firstOrNull { it.kind == Block.TEXT } ?: return

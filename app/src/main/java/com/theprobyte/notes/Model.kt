@@ -43,7 +43,7 @@ class Attachment(
     }
 }
 
-/** Formatting over part of a text note: bold, italic, underline, or a heading (over whole lines). */
+/** Formatting over part of a text note: bold, italic, underline, struck through, highlighted, code, or a heading (over whole lines). */
 class Span(var start: Int, var end: Int, val kind: Int) {
     companion object {
         const val BOLD = 1
@@ -51,6 +51,9 @@ class Span(var start: Int, var end: Int, val kind: Int) {
         const val UNDERLINE = 3
         const val H1 = 4
         const val H2 = 5
+        const val STRIKE = 6
+        const val HIGHLIGHT = 7
+        const val CODE = 8
     }
 }
 

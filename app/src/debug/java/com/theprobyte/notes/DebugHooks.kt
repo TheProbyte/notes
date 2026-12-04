@@ -74,6 +74,7 @@ object DebugHooks {
             // The cursor on a link to a note: the pill offers to open it.
             "note_link" -> open(a, "Sunday plan") { it.demoLinkTyping("\nShopping first: [[Groceries]]") }
             "list_smart" -> open(a, "Groceries") { it.demoItemLink() }
+            "note_formats" -> open(a, "Sunday plan") { it.demoFormats() }
             "search_open_note" -> { val b = board(a); b.postDelayed({ b.demoSearch("river"); b.postDelayed({ b.firstCard()?.let { b.open(it.note) } }, 600) }, 700) }
             "plus" -> { val b = board(a); b.postDelayed({ b.demoPlus() }, 700) }
             "places" -> { val b = board(a); b.postDelayed({ b.demoPlaces() }, 700) }
