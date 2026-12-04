@@ -8,7 +8,9 @@ import android.text.SpannableStringBuilder
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.widget.EditText
 import android.widget.LinearLayout
 
@@ -48,9 +50,27 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
 
     private val d = resources.displayMetrics.density
     private val views = HashMap<String, View>()
-    /** Under words that link to YouTube videos: their cards (by the words' block). */
-    private val strips = HashMap<String, VideoStrip>()
     private var setting = false
+    // Something carried to another place in the note (see carry): what, how it looks, and where it would land.
+    private var load: Load? = null
+    private var ghost: android.graphics.Bitmap? = null
+    private var grabX = 0f
+    private var grabY = 0f
+    private var fingerX = 0f
+    private var fingerY = 0f
+    private var lastRawX = 0f
+    private var lastRawY = 0f
+    private var slot: Slot? = null
+    private val spot = IntArray(2)
+    private val ghostPaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG).apply { alpha = 230 }
+    private val slotPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = Retro.MUSTARD }
+    private val ringPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.STROKE; strokeWidth = 2 * resources.displayMetrics.density; color = Retro.withAlpha(Retro.MUSTARD, 0.85f)
+    }
+    private val slotRect = android.graphics.RectF()
+    private val carryClock = Motion.Clock()
+    private var scrollRest = 0f
+    private var videoMenu: MenuPop? = null
     /** Where the cursor was last, kept while the keyboard is away (a menu open, say). */
     var last: Focus? = null
         private set
@@ -59,9 +79,15 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         orientation = VERTICAL
         // A picked photo's frame and corners reach a little past its canvas.
         clipChildren = false
-        // A note ending in a list (or a divider, or a heading) opens with a line under it to carry on writing in.
+        // YouTube links written before (or shared in) are videos where they were.
+        if (!readOnly && note.sealed == null) for (b in note.blocks.toList()) if (b.kind == Block.TEXT) split(b, -1, true)?.let { (out, _) ->
+            val i = note.blocks.indexOf(b)
+            note.blocks.removeAt(i)
+            note.blocks.addAll(i, out)
+        }
+        // A note ending in a list (or a divider, a heading or a video) opens with a line under it to carry on writing in.
         if (!readOnly) note.blocks.lastOrNull()?.let { e ->
-            if (e.kind == Block.LIST || e.kind == Block.RULE || (e.kind == Block.TEXT && e.style != Block.PLAIN)) note.blocks.add(Block.text())
+            if (e.kind == Block.LIST || e.kind == Block.RULE || e.kind == Block.VIDEO || (e.kind == Block.TEXT && e.style != Block.PLAIN)) note.blocks.add(Block.text())
         }
         build()
     }
@@ -71,13 +97,9 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
     /** Lays out a view per block, reusing the ones that stay (so the keyboard stays put), then puts the cursor at [focus]. */
     fun build(focus: Focus? = null) {
         val want = ArrayList<View>()
-        for (b in note.blocks) {
-            want.add(views[b.id] ?: make(b).also { views[b.id] = it })
-            videos(b)?.let { want.add(it) }
-        }
+        for (b in note.blocks) want.add(views[b.id] ?: make(b).also { views[b.id] = it })
         val ids = note.blocks.map { it.id }.toHashSet()
-        for (id in views.keys.toList()) if (id !in ids) views.remove(id)?.let { v -> (v as? CanvasView)?.release() }
-        for (id in strips.keys.toList()) if (id !in ids) strips.remove(id)?.release()
+        for (id in views.keys.toList()) if (id !in ids) views.remove(id)?.let { v -> forget(v) }
         for (i in childCount - 1 downTo 0) if (getChildAt(i) !in want) removeViewAt(i)
         for ((i, v) in want.withIndex()) {
             if (getChildAt(i) === v) continue
@@ -87,7 +109,8 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         for ((i, b) in note.blocks.withIndex()) {
             val v = views[b.id] ?: continue
             // Room between parts, but none between words and words.
-            (v.layoutParams as LayoutParams).topMargin = if (i == 0) 0 else ((if (b.kind == Block.CANVAS || note.blocks[i - 1].kind == Block.CANVAS) 14 else 6) * d).toInt()
+            val roomy = b.kind == Block.CANVAS || b.kind == Block.VIDEO || note.blocks[i - 1].kind.let { it == Block.CANVAS || it == Block.VIDEO }
+            (v.layoutParams as LayoutParams).topMargin = if (i == 0) 0 else ((if (roomy) 14 else 6) * d).toInt()
             (v as? ChecklistView)?.let { l -> l.build(); for (e in l.edits()) marks(e) }
             if (v is NoteEdit) {
                 val only = note.blocks.count { it.kind == Block.TEXT || it.kind == Block.LIST } == 1
@@ -102,7 +125,6 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
                 }
                 v.minHeight = if (only && b === note.blocks.lastOrNull { it.kind == Block.TEXT }) (160 * d).toInt() else if (afterList) (48 * d).toInt() else 0
             }
-            strips[b.id]?.let { (it.layoutParams as LayoutParams).apply { topMargin = (10 * d).toInt(); bottomMargin = (4 * d).toInt() } }
         }
         requestLayout()
         if (focus != null) post { put(focus) }
@@ -118,15 +140,24 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
             }
         }
         Block.RULE -> RuleView(context)
+        Block.VIDEO -> VideoHolder(context, b)
         else -> CanvasView(context, note, b, readOnly, this)
+    }
+
+    /** A view going for good: a canvas forgets its photos, a video stops. */
+    private fun forget(v: View) {
+        (v as? CanvasView)?.release()
+        (v as? VideoHolder)?.card?.release()
     }
 
     /** Throws away every view and makes them again (after undo). */
     fun reset(focus: Focus? = null) {
-        // Videos stay where they are (one playing goes on), unless their link went with the undo.
-        for (i in childCount - 1 downTo 0) if (getChildAt(i) !is VideoStrip) removeViewAt(i)
-        for (v in views.values) (v as? CanvasView)?.release()
+        // A video still in the note keeps its card (one playing goes on).
+        val keep = views.filter { (id, v) -> v is VideoHolder && note.blocks.any { it.id == id && it.kind == Block.VIDEO } }
+        for (i in childCount - 1 downTo 0) if (getChildAt(i) !in keep.values) removeViewAt(i)
+        for (v in views.values) if (v !in keep.values) forget(v)
         views.clear()
+        views.putAll(keep)
         build(focus)
     }
 
@@ -145,9 +176,13 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
             if (e.hasFocus()) last = Focus(b.id, null, a)
             events.selection(e, a, z)
         }
-        e.setOnFocusChangeListener { _, has -> if (has) last = Focus(b.id, null, e.selectionStart) }
+        e.setOnFocusChangeListener { _, has ->
+            if (has) last = Focus(b.id, null, e.selectionStart)
+            // Leaving words with a YouTube link in them: it becomes the video.
+            else if (b.text.contains("youtu", ignoreCase = true)) post { lift(b, all = true) }
+        }
         val marker = Runnable { marks(e) }
-        val videoLater = Runnable { videosNow(b) }
+        val liftLater = Runnable { lift(b, all = false) }
         e.addTextChangedListener(object : TextWatcher {
             var at = 0
             var n = 0
@@ -159,9 +194,9 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
                 events.changed()
                 e.removeCallbacks(marker)
                 e.postDelayed(marker, 350)
-                // A pasted link shows its video at once; one typed, once typing pauses (not half-typed).
-                e.removeCallbacks(videoLater)
-                if (n > 1) videosNow(b) else if (strips.containsKey(b.id) || b.text.contains("youtu", ignoreCase = true)) e.postDelayed(videoLater, 350)
+                // A pasted YouTube link becomes the video at once; one typed, once typing moves on from it.
+                e.removeCallbacks(liftLater)
+                if (b.text.contains("youtu", ignoreCase = true)) { if (n > 1) post { lift(b, all = true) } else e.postDelayed(liftLater, 600) }
                 // Typed shortcuts, and Enter out of a heading or a quote: once the field has finished changing.
                 val t = b.text
                 if (n == 1 && b.style == Block.PLAIN) { val end = at + 1; shortcutAt(t, at)?.let { (start, kind) -> post { shortcut(b, start, end, kind) } } }
@@ -313,23 +348,176 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
     // ---- Videos ----
 
     /**
-     * [b]'s videos: a card under its words for each YouTube video they link to (3 at most), made, changed or
-     * taken away to match. Null when there are none. Never for a note still sealed.
+     * [b]'s words cut where they link to YouTube: the words, and a video for each link, in order. [cur]
+     * is the cursor in them (-1: not there); a link it's right at the end of is still being typed and
+     * waits, unless [all]. The first words keep [b] (and its field). Null if there's nothing to cut.
      */
-    private fun videos(b: Block): VideoStrip? {
-        val found = if (b.kind == Block.TEXT && note.sealed == null) YouTube.find(b.text).take(3) else emptyList()
-        if (found.isEmpty()) { strips.remove(b.id)?.let { it.release(); Ui.detach(it) }; return null }
-        return strips.getOrPut(b.id) { VideoStrip(context, host) }.also { it.show(found, b.text) }
+    private fun split(b: Block, cur: Int, all: Boolean): Pair<List<Block>, Focus?>? {
+        if (b.kind != Block.TEXT || note.sealed != null) return null
+        val t = b.text
+        val ps = YouTube.pieces(t) { c -> all || cur != c.range.last + 1 }
+        if (ps.isEmpty()) return null
+        val spans = ArrayList(b.spans)
+        val out = ArrayList<Block>()
+        var focus: Focus? = null
+        var kept = false
+        for (p in ps) when (p) {
+            is YouTube.Piece.Words -> {
+                val words = t.substring(p.start, p.end)
+                val part = cut(spans, p.start, p.end)
+                val nb = if (!kept) b.also { it.text = words; it.spans = part.toMutableList(); kept = true }
+                    else Block.text(words, part).also { it.style = b.style }
+                if (cur in p.start..p.end) focus = Focus(nb.id, null, cur - p.start)
+                out.add(nb)
+            }
+            is YouTube.Piece.Link -> out.add(Block.video(t.substring(p.clip.range.first, p.clip.range.last + 1)))
+        }
+        // The cursor was on a link (or after the last): it carries on in a line under the video.
+        if (cur >= 0 && focus == null) {
+            val end = out.last()
+            focus = if (end.kind == Block.TEXT) Focus(end.id, null, end.text.length) else Block.text().also { out.add(it) }.let { Focus(it.id) }
+        }
+        return out to focus
     }
 
-    /** As the words change: their videos come and go right under them, nothing else moves. */
-    private fun videosNow(b: Block) {
-        if (b !in note.blocks) return
-        val e = views[b.id] ?: return
-        val s = videos(b) ?: return
-        if (s.parent === this) return
-        Ui.detach(s)
-        addView(s, indexOfChild(e) + 1, Ui.lp(top = (10 * d).toInt(), bottom = (4 * d).toInt()))
+    /** [b]'s YouTube links become videos where they are (see [split]). */
+    private fun lift(b: Block, all: Boolean) {
+        if (readOnly || b !in note.blocks || load != null) return
+        val e = views[b.id] as? NoteEdit
+        val cur = if (e != null && e.hasFocus()) e.selectionStart else -1
+        val (out, focus) = split(b, cur, all) ?: return
+        val i = note.blocks.indexOf(b)
+        note.blocks.removeAt(i)
+        note.blocks.addAll(i, out)
+        if (b in out) e?.let { setText(it, b) }
+        Buzz.buzz(this, Buzz.Kind.SOFT)
+        settle(focus)
+        events.changed()
+    }
+
+    /**
+     * A video in the note: its card. Hold it for what you can do with it; hold and move to carry it
+     * somewhere else in the note.
+     */
+    @SuppressLint("ViewConstructor")
+    private inner class VideoHolder(ctx: Context, private val first: Block) : android.widget.FrameLayout(ctx) {
+        private val id = first.id
+        /** Its block as the note has it now (undo puts back copies). */
+        val block: Block get() = note.blocks.firstOrNull { it.id == id } ?: first
+        val card = VideoCard(ctx, host, YouTube.clipOf(first)).apply { upright = first.text.contains("/shorts/", ignoreCase = true) }
+        private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
+        private var downX = 0f
+        private var downY = 0f
+        private var armed = false
+        private var carrying = false
+        private val hold = Runnable {
+            if (readOnly) return@Runnable
+            armed = true
+            parent?.requestDisallowInterceptTouchEvent(true)
+            Buzz.buzz(this, Buzz.Kind.LONG)
+            menuFor(this)
+        }
+
+        init { addView(card, LayoutParams(Ui.MATCH, Ui.WRAP)) }
+
+        override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; armed = false; carrying = false; postDelayed(hold, Motion.HOLD_MS) }
+                MotionEvent.ACTION_MOVE -> if (!armed && kotlin.math.hypot(e.rawX - downX, e.rawY - downY) > slop) removeCallbacks(hold)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> removeCallbacks(hold)
+            }
+            return armed
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_MOVE -> if (armed) {
+                    // Held, then moved: the menu goes and the video is carried.
+                    if (!carrying && kotlin.math.hypot(e.rawX - downX, e.rawY - downY) > slop) {
+                        carrying = true
+                        videoMenu?.close()
+                        getLocationOnScreen(spot)
+                        startCarry(Load(block = block), snapshot(this), e.rawX - spot[0], e.rawY - spot[1], e.rawX, e.rawY)
+                        alpha = 0.35f
+                    }
+                    if (carrying) moveCarry(e.rawX, e.rawY)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    removeCallbacks(hold)
+                    if (carrying) { alpha = 1f; val drop = e.actionMasked == MotionEvent.ACTION_UP; this@BlockEditor.post { endCarry(drop) } }
+                    carrying = false; armed = false
+                }
+            }
+            return true
+        }
+    }
+
+    /** How [v] looks now, to carry. */
+    private fun snapshot(v: View): android.graphics.Bitmap {
+        val out = android.graphics.Bitmap.createBitmap(v.width.coerceAtLeast(1), v.height.coerceAtLeast(1), android.graphics.Bitmap.Config.ARGB_8888)
+        v.draw(android.graphics.Canvas(out))
+        return out
+    }
+
+    /** A held video's menu, beside it: open it in YouTube, copy its link, move it up or down, or (held) take it out. */
+    private fun menuFor(v: VideoHolder) {
+        val screen = screenOf() ?: return
+        videoMenu?.close()
+        val b = v.block
+        val clip = YouTube.clipOf(b)
+        val i = note.blocks.indexOf(b)
+        val rows = ArrayList<MenuPop.Row>()
+        rows.add(MenuPop.Row("Open in YouTube", Glyphs.G.OPEN, Retro.BRICK) {
+            host.launchOutside(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(YouTube.watch(clip))))
+        })
+        rows.add(MenuPop.Row("Copy link", Glyphs.G.COPY) {
+            val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+            cm?.setPrimaryClip(android.content.ClipData.newPlainText("Link", b.text.trim()))
+            host.note("Link copied")
+        })
+        if (i > 0) rows.add(MenuPop.Row("Move up", Glyphs.G.UNDO) { shift(b, -1) })
+        if (i < note.blocks.size - 1 && !(i == note.blocks.size - 2 && note.blocks.last().let { it.kind == Block.TEXT && it.text.isBlank() }))
+            rows.add(MenuPop.Row("Move down", Glyphs.G.REDO) { shift(b, 1) })
+        rows.add(MenuPop.Row("Take it out", Glyphs.G.TRASH, Retro.BRICK, holdMs = 500L) { removeVideo(b) })
+        lateinit var m: MenuPop
+        m = MenuPop(context, v, rows, { host.note(it) }, { if (videoMenu === m) videoMenu = null }, beside = true)
+        videoMenu = m
+        m.open(screen)
+    }
+
+    /** The screen this note is on (menus open over it). */
+    private fun screenOf(): Screen? {
+        var p = parent
+        while (p != null && p !is Screen) p = p.parent
+        return p as? Screen
+    }
+
+    /** [b] swaps places with what's above ([by] -1) or below (1). */
+    private fun shift(b: Block, by: Int) {
+        flush()
+        val i = note.blocks.indexOf(b)
+        val j = i + by
+        if (i < 0 || j !in note.blocks.indices) return
+        java.util.Collections.swap(note.blocks, i, j)
+        Buzz.buzz(this, Buzz.Kind.SOFT)
+        settle(null)
+        events.changed()
+    }
+
+    /** A video taken out; the pill brings it back where it was. */
+    private fun removeVideo(b: Block) {
+        flush()
+        val before = note.blocks.map { it.copy() }
+        note.blocks.remove(b)
+        settle(null)
+        events.changed()
+        host.undo.show("Video taken out") {
+            note.blocks.clear()
+            note.blocks.addAll(before)
+            reset(null)
+            events.changed()
+        }
     }
 
     // ---- Things to act on: links, numbers, places, times ----
@@ -835,13 +1023,266 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
             i++
         }
         if (note.blocks.isEmpty()) note.blocks.add(Block.text())
-        // A list or a divider at the end always has a line under it to carry on writing in.
+        // A list, a divider or a video at the end always has a line under it to carry on writing in.
         val end = note.blocks.last()
-        if (end.kind == Block.LIST || end.kind == Block.RULE || (end.kind == Block.TEXT && end.style != Block.PLAIN)) note.blocks.add(Block.text())
+        if (end.kind == Block.LIST || end.kind == Block.RULE || end.kind == Block.VIDEO || (end.kind == Block.TEXT && end.style != Block.PLAIN)) note.blocks.add(Block.text())
         build(f)
     }
 
+    // ---- A tap on the page ----
+
+    /**
+     * A tap on the page, not on anything ([y] in this view): somewhere to write there. Under everything,
+     * the end; just above some words, their start (or the end of the words above); between two things
+     * that aren't words (a photo and a video, say), a new line between them.
+     */
+    fun tapAt(y: Float) {
+        if (readOnly) return
+        flush()
+        for ((i, b) in note.blocks.withIndex()) {
+            val v = views[b.id] ?: continue
+            if (y > v.bottom) continue
+            val prev = note.blocks.getOrNull(i - 1)
+            when {
+                b.kind == Block.TEXT && y >= v.top -> put(Focus(b.id, null, b.text.length))
+                prev?.kind == Block.TEXT -> put(Focus(prev.id, null, prev.text.length))
+                b.kind == Block.TEXT -> put(Focus(b.id, null, 0))
+                else -> {
+                    val t = Block.text()
+                    note.blocks.add(if (y < (v.top + v.bottom) / 2f) i else i + 1, t)
+                    build(Focus(t.id))
+                    events.changed()
+                }
+            }
+            return
+        }
+        focusEnd()
+    }
+
+    // ---- Carrying a video, or a photo, drawing or words out of a canvas, anywhere in the note ----
+
+    /** What's carried: a video ([block]), or [thing] lifted out of the canvas [from] ([pad] around it in its picture). */
+    private class Load(val block: Block? = null, val from: CanvasView? = null, val thing: Any? = null, val pad: Float = 0f)
+
+    /**
+     * Where it would land: before (or after) [anchor], or in [anchor]'s words cut at [at] (a paragraph's
+     * start); at the end with no anchor. In [canvas], at [ux], [uy] (parts of its width). [y]: the line shown.
+     */
+    private class Slot(val anchor: Block?, val after: Boolean, val at: Int, val y: Float,
+                       val canvas: CanvasView? = null, val ux: Float = 0f, val uy: Float = 0f) {
+        fun same(o: Slot?) = o != null && o.anchor === anchor && o.after == after && o.at == at && o.canvas === canvas
+    }
+
+    private fun startCarry(l: Load, pic: android.graphics.Bitmap, gx: Float, gy: Float, rawX: Float, rawY: Float) {
+        load = l
+        ghost = pic
+        grabX = gx; grabY = gy
+        slot = null
+        host.hideKeyboard()
+        carryClock.rest()
+        scrollRest = 0f
+        moveCarry(rawX, rawY)
+        postOnAnimation(edgeScroll)
+    }
+
+    private fun moveCarry(rawX: Float, rawY: Float) {
+        if (load == null) return
+        lastRawX = rawX; lastRawY = rawY
+        getLocationOnScreen(spot)
+        fingerX = rawX - spot[0]
+        fingerY = rawY - spot[1]
+        val s = slotAt()
+        if (!s.same(slot)) Buzz.buzz(this, Buzz.Kind.TICK)
+        slot = s
+        invalidate()
+    }
+
+    /** Near the top or bottom of the page while carrying: it scrolls, faster nearer the edge. */
+    private val edgeScroll = object : Runnable {
+        override fun run() {
+            if (load == null) return
+            val dt = carryClock.dt().coerceAtMost(0.05f)
+            var p = parent
+            while (p != null && p !is android.widget.ScrollView) p = p.parent
+            val sv = p as? android.widget.ScrollView
+            if (sv != null) {
+                sv.getLocationOnScreen(spot)
+                val top = spot[1].toFloat()
+                val bottom = top + sv.height
+                val edge = 110 * d
+                // The dock floats over the bottom of the page: the edge is above it.
+                val low = bottom - 130 * d
+                val speed = when {
+                    lastRawY < top + edge -> -((top + edge - lastRawY) / edge).coerceIn(0f, 1f)
+                    lastRawY > low - edge -> ((lastRawY - low + edge) / edge).coerceIn(0f, 1f)
+                    else -> 0f
+                }
+                if (speed != 0f) {
+                    scrollRest += speed * speed * Math.signum(speed) * 1300 * d * dt
+                    val px = scrollRest.toInt()
+                    if (px != 0) { sv.scrollBy(0, px); scrollRest -= px; moveCarry(lastRawX, lastRawY) }
+                } else scrollRest = 0f
+            }
+            postOnAnimation(this)
+        }
+    }
+
+    /** Where what's carried would land, from where it's held now. */
+    private fun slotAt(): Slot {
+        val l = load!!
+        val gl = fingerX - grabX + l.pad
+        val gt = fingerY - grabY + l.pad
+        val fy = fingerY
+        for ((i, b) in note.blocks.withIndex()) {
+            val v = views[b.id] ?: continue
+            if (v.parent !== this) continue
+            val top = v.top.toFloat()
+            val bot = v.bottom.toFloat()
+            // A photo, drawing or words over a canvas: into it, where they're held.
+            if (l.thing != null && v is CanvasView && fy in top..bot)
+                return Slot(b, false, -1, 0f, v, (gl - v.left) / v.width, ((gt - top) / v.width).coerceAtLeast(0f))
+            if (fy > bot) continue
+            val gapTop = note.blocks.getOrNull(i - 1)?.let { views[it.id] }?.bottom?.toFloat() ?: top
+            if (fy < top) return Slot(b, false, -1, (gapTop + top) / 2f)
+            // In some words: between their paragraphs.
+            if (b.kind == Block.TEXT && v is NoteEdit && b !== l.block) v.layout?.let { lay ->
+                val t = v.text.toString()
+                val inY = v.totalPaddingTop + top
+                val off = lay.getOffsetForHorizontal(lay.getLineForVertical((fy - inY).toInt()), 0f)
+                val ps = if (off <= 0) 0 else t.lastIndexOf('\n', off - 1) + 1
+                val pe = t.indexOf('\n', off).let { if (it < 0) t.length else it }
+                val pTop = inY + lay.getLineTop(lay.getLineForOffset(ps))
+                val pBot = inY + lay.getLineBottom(lay.getLineForOffset(pe))
+                val after = fy > (pTop + pBot) / 2f
+                val at = if (after) (if (pe >= t.length) t.length else pe + 1) else ps
+                return when {
+                    at <= 0 -> Slot(b, false, -1, top - 3 * d)
+                    at >= t.length -> Slot(b, true, -1, bot + 3 * d)
+                    else -> Slot(b, false, at, if (after) pBot else pTop)
+                }
+            }
+            val after = fy > (top + bot) / 2f
+            return Slot(b, after, -1, if (after) bot + 4 * d else top - 4 * d)
+        }
+        val endY = note.blocks.lastOrNull()?.let { views[it.id] }?.bottom?.toFloat() ?: 0f
+        return Slot(null, true, -1, endY + 6 * d)
+    }
+
+    override fun dispatchDraw(c: android.graphics.Canvas) {
+        super.dispatchDraw(c)
+        if (load == null) return
+        slot?.let { s ->
+            val cv = s.canvas
+            if (cv != null) {
+                slotRect.set(cv.left.toFloat() - 3 * d, cv.top.toFloat() - 3 * d, cv.right.toFloat() + 3 * d, cv.bottom.toFloat() + 3 * d)
+                c.drawRoundRect(slotRect, 14 * d, 14 * d, ringPaint)
+            } else {
+                // Where it will go: a short bright line across the page.
+                slotRect.set(6 * d, s.y - 1.5f * d, width - 6 * d, s.y + 1.5f * d)
+                c.drawRoundRect(slotRect, 1.5f * d, 1.5f * d, slotPaint)
+            }
+        }
+        ghost?.let { g ->
+            c.save()
+            c.translate(fingerX - grabX, fingerY - grabY)
+            c.scale(1.03f, 1.03f, grabX, grabY)
+            c.drawBitmap(g, 0f, 0f, ghostPaint)
+            c.restore()
+        }
+    }
+
+    private fun endCarry(drop: Boolean) {
+        val l = load ?: return
+        val s = slot
+        load = null
+        slot = null
+        removeCallbacks(edgeScroll)
+        val g = ghost
+        ghost = null
+        g?.recycle()
+        invalidate()
+        if (!drop || s == null) { l.from?.landed(); return }
+        flush()
+        val b = l.block
+        if (b != null) {
+            // A video: out of where it was, into its new place.
+            if (s.anchor === b) return
+            note.blocks.remove(b)
+            insertAt(s, b)
+            Buzz.buzz(this, Buzz.Kind.CONFIRM)
+            settle(null)
+            events.changed()
+            return
+        }
+        val from = l.from ?: return
+        val t = l.thing ?: return
+        val wide = CanvasView.widthOf(note, t)
+        var into: Block? = s.canvas?.block
+        var ux = s.ux
+        var uy = s.uy
+        // Just under the canvas it came from: still in it, lower down (the canvas grows to fit).
+        if (into == null && s.at < 0) {
+            val a = s.anchor
+            val end = note.blocks.lastOrNull()
+            val idx = when {
+                a == null -> if (end != null && end.kind == Block.TEXT && end.text.isBlank()) note.blocks.size - 1 else note.blocks.size
+                s.after -> note.blocks.indexOf(a) + 1
+                else -> note.blocks.indexOf(a)
+            }
+            if (note.blocks.getOrNull(idx - 1) === from.block) {
+                into = from.block
+                uy = (fingerY - grabY + l.pad - from.top) / from.width
+            }
+        }
+        CanvasView.take(from.block, t)
+        if (into == null) {
+            // Anywhere else: a new canvas there, just big enough.
+            val c = Block.canvas(0f)
+            insertAt(s, c)
+            into = c
+            ux = (fingerX - grabX + l.pad) / width
+            uy = 0.01f
+        }
+        CanvasView.give(into, t)
+        CanvasView.moveTo(t, ux.coerceIn(0f, (1f - wide).coerceAtLeast(0f)), uy.coerceAtLeast(0f))
+        if (from.block.isBlank && from.block !== into) note.blocks.remove(from.block)
+        from.landed()
+        Buzz.buzz(this, Buzz.Kind.CONFIRM)
+        settle(null)
+        (views[into.id] as? CanvasView)?.let { it.requestLayout(); it.invalidate() }
+        events.changed()
+    }
+
+    /** [nb] put where [s] says: before or after its anchor, or between the paragraphs it's cut at. */
+    private fun insertAt(s: Slot, nb: Block) {
+        val a = s.anchor
+        if (a == null || a !in note.blocks) {
+            // At the end, but above an empty last line (it stays the line to write on).
+            val end = note.blocks.lastOrNull()
+            if (end != null && end.kind == Block.TEXT && end.text.isBlank()) note.blocks.add(note.blocks.size - 1, nb) else note.blocks.add(nb)
+            return
+        }
+        val i = note.blocks.indexOf(a)
+        if (s.at > 0 && a.kind == Block.TEXT && s.at < a.text.length) {
+            val t = a.text
+            val tail = Block.text(t.substring(s.at), cut(a.spans, s.at, t.length)).also { it.style = a.style }
+            val headEnd = s.at - 1
+            a.spans = cut(a.spans, 0, headEnd).toMutableList()
+            a.text = t.substring(0, headEnd)
+            (views[a.id] as? NoteEdit)?.let { setText(it, a) }
+            note.blocks.add(i + 1, nb)
+            note.blocks.add(i + 2, tail)
+        } else note.blocks.add(if (s.after) i + 1 else i, nb)
+    }
+
     // ---- From the canvases ----
+
+    override fun carry(v: CanvasView, t: Any, pic: android.graphics.Bitmap, gx: Float, gy: Float, pad: Float, rawX: Float, rawY: Float) {
+        startCarry(Load(from = v, thing = t, pad = pad), pic, gx, gy, rawX, rawY)
+    }
+    override fun carryTo(rawX: Float, rawY: Float) = moveCarry(rawX, rawY)
+    // Landing moves views about: not while the carried thing's own touch is still being handled.
+    override fun carryEnd(drop: Boolean) { post { endCarry(drop) } }
 
     override fun changed() = events.changed()
 
@@ -861,7 +1302,7 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
 
     fun release() {
         for (o in views.values) (o as? CanvasView)?.release()
-        for (s in strips.values) s.release()
+        for (o in views.values) (o as? VideoHolder)?.card?.release()
     }
 
     private companion object {

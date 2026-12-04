@@ -49,6 +49,15 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
         fun editCaption(v: CanvasView, k: Caption?, x: Float, y: Float)
         /** Part of a drawing was lassoed and lifted out as a drawing of its own (null: nothing was inside). */
         fun lassoed(v: CanvasView, k: Drawing?)
+        /**
+         * [t] was dragged past this canvas's top or bottom: it's carried, to go anywhere in the note. [pic] is
+         * how it looks, the finger [gx], [gy] into it; [pad] is the room around it in [pic].
+         */
+        fun carry(v: CanvasView, t: Any, pic: Bitmap, gx: Float, gy: Float, pad: Float, rawX: Float, rawY: Float)
+        /** The carried thing's finger moved. */
+        fun carryTo(rawX: Float, rawY: Float)
+        /** The finger lifted ([drop]) or the touch was taken away. */
+        fun carryEnd(drop: Boolean)
     }
 
     enum class Tool { PEN, ERASE, LASSO, WORDS }
@@ -76,6 +85,10 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
 
     var selected: Any? = null
         private set
+    /** Carried away (see [Events.carry]): not drawn here until it lands. */
+    private var hidden: Any? = null
+    /** Drawing only this, for the picture that's carried. */
+    private var only: Any? = null
     private val sel = Motion.pop(0f)
     private var selRun: Motion.Runner? = null
     /** 1 while something is held up (moving or sizing): its shadow deepens. */
@@ -204,7 +217,7 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
     // ---- Drawing it ----
 
     override fun onDraw(c: Canvas) {
-        if (drawing || block.isBlank) {
+        if (only == null && (drawing || block.isBlank)) {
             // The area you draw in: a well of glass, a little sunk in.
             r.set(0f, 0f, w, height.toFloat())
             wash.color = Retro.withAlpha(Retro.INK, if (drawing) 0.045f else 0.03f)
@@ -217,9 +230,14 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
             }
         }
         val s = selected
-        for (p in block.pics) drawPic(c, p)
-        for (k in block.drawings) if (k === s) lifted(c, k) else Ink.draw(c, k, w)
-        Ink.drawCaptions(c, block, w)
+        val o = only
+        for (p in block.pics) if (p !== hidden && (o == null || p === o)) drawPic(c, p)
+        for (k in block.drawings) if (k !== hidden && (o == null || k === o)) { if (k === s) lifted(c, k) else Ink.draw(c, k, w) }
+        when {
+            o is Caption -> Ink.drawCaptions(c, Block.canvas().also { it.captions.add(o) }, w)
+            o == null -> Ink.drawCaptions(c, block, w, hidden as? Caption)
+        }
+        if (o != null) return
         if (n >= 2 && tool == Tool.PEN) Ink.drawLive(c, pts, if (pen.kind == Stroke.PEN && shaped == Shapes.NONE) ws else null, n, color, pen.width * w, pen.kind, live)
         if (n >= 2 && tool == Tool.LASSO) {
             lassoPaint.color = Retro.withAlpha(Retro.MUSTARD, 0.9f)
@@ -260,7 +278,7 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
             shadow.setShadowLayer((10 + 14 * k) * d, 0f, (4 + 8 * k) * d, Retro.withAlpha(android.graphics.Color.BLACK, 0.5f))
             c.drawRoundRect(r, radius, radius, shadow)
         }
-        if (Media.animated(a)) {
+        if (only == null && Media.animated(a)) {
             val mv = movies[a.file]
             if (mv == null && asked.add(a.file + "#m")) Media.movie(context, a) { got ->
                 if (got != null) { movies[a.file] = got; got.callback = this; if (isAttachedToWindow) got.start(); invalidate() }
@@ -372,7 +390,7 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
 
     // ---- Touch ----
 
-    private enum class Act { NONE, WAIT, MOVE, SIZE, PINCH, DRAW, ERASE, LASSO, TALL }
+    private enum class Act { NONE, WAIT, MOVE, SIZE, PINCH, DRAW, ERASE, LASSO, TALL, CARRY }
     private var act = Act.NONE
     private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
     private var downX = 0f
@@ -488,6 +506,7 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
         when (act) {
             Act.WAIT -> if (hypot(e.x - downX, e.y - downY) > slop) { removeCallbacks(holdToMove); act = Act.NONE }
             Act.MOVE -> move(e)
+            Act.CARRY -> events.carryTo(e.rawX, e.rawY)
             Act.SIZE -> size(e)
             Act.DRAW -> {
                 if (shaped == Shapes.LINE) {
@@ -517,6 +536,7 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
         val was = act
         act = Act.NONE
         when (was) {
+            Act.CARRY -> events.carryEnd(!cancelled)
             Act.WAIT -> if (!cancelled) {
                 if (drawing && tool == Tool.WORDS) {
                     val hit = block.captions.lastOrNull { it.text.isNotBlank() && frameOf(it, r).apply { inset(-8 * d, -8 * d) }.contains(e.x, e.y) }
@@ -586,11 +606,45 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
         val bottoms = (o.map { it.bottom } + o.map { it.top - g }).toFloatArray()
         val (sy, ly) = snap(y, floatArrayOf(0f, h / 2f, h), listOf(tops, ymids, bottoms))
         y = sy
-        put(t, x.coerceIn(0f, (1f - w0).coerceAtLeast(0f)), y.coerceAtLeast(0f), w0)
+        // Dragged well past the top or the bottom: it's lifted out, to be put anywhere in the note.
+        if (!drawing && (e.y < -36 * d || e.y > height + 36 * d)) { carryOut(t, e); return }
+        put(t, x.coerceIn(0f, (1f - w0).coerceAtLeast(0f)), y.coerceIn(0f, (height / w - h).coerceAtLeast(0f)), w0)
         lines(lx, ly)
-        grow()
         invalidate()
     }
+
+    // ---- Carried out, to anywhere in the note ----
+
+    private fun carryOut(t: Any, e: MotionEvent) {
+        put(t, x0, y0, w0)
+        guideX = Float.NaN; guideY = Float.NaN
+        act = Act.CARRY
+        lift.snap(0f)
+        select(null)
+        val pad = 10 * d
+        val pic = picture(t, pad)
+        frameOf(t, r)
+        hidden = t
+        invalidate()
+        Buzz.buzz(this, Buzz.Kind.SOFT)
+        events.carry(this, t, pic, e.x - (r.left - pad), e.y - (r.top - pad), pad, e.rawX, e.rawY)
+    }
+
+    /** How [t] looks on its own, with [pad] of room around it. */
+    private fun picture(t: Any, pad: Float): Bitmap {
+        val f = frameOf(t, RectF())
+        val bw = (f.width() + 2 * pad).toInt().coerceIn(1, 3000)
+        val bh = (f.height() + 2 * pad).toInt().coerceIn(1, 3000)
+        val out = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        c.translate(pad - f.left, pad - f.top)
+        only = t
+        try { onDraw(c) } finally { only = null }
+        return out
+    }
+
+    /** The carried thing has landed somewhere (or come back): it shows here again if it's still here. */
+    fun landed() { hidden = null; requestLayout(); invalidate() }
 
     /** The usual widths, and the others' widths: a size snaps to them. */
     private fun snapWidth(t: Any, nw: Float): Float {
@@ -806,6 +860,35 @@ class CanvasView(ctx: Context, private val note: Note, val block: Block, private
         val out = frameOf(t, RectF())
         out.offset(at[0].toFloat(), at[1].toFloat())
         return out
+    }
+
+    companion object {
+        /** [t]'s frame put with its top left at [left], [top] (parts of the width), its size kept. */
+        fun moveTo(t: Any, left: Float, top: Float) {
+            when (t) {
+                is Pic -> { t.x = left; t.y = top }
+                is Drawing -> { val b = FloatArray(4); t.bounds(b); t.x += left - b[0]; t.y += top - b[1] }
+                is Caption -> { t.x = left; t.y = top }
+            }
+        }
+
+        /** [t]'s width (a part of the canvas's). */
+        fun widthOf(note: Note, t: Any): Float = when (t) {
+            is Pic -> t.w
+            is Drawing -> { val b = FloatArray(4); t.bounds(b); b[2] - b[0] }
+            is Caption -> Ink.captionWidth(t)
+            else -> 0f
+        }
+
+        fun take(b: Block, t: Any) { b.pics.remove(t); b.drawings.remove(t); b.captions.remove(t) }
+
+        fun give(b: Block, t: Any) {
+            when (t) {
+                is Pic -> b.pics.add(t)
+                is Drawing -> b.drawings.add(t)
+                is Caption -> b.captions.add(t)
+            }
+        }
     }
 
     /** Forgets the photos it read (the note is going away). */

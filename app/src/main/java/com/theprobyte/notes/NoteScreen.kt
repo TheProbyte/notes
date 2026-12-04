@@ -223,8 +223,16 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         col.clipToPadding = false
         col.addView(voices, Ui.lp(top = (14 * d).toInt()))
 
-        // Tapping the empty space under it all goes to the end, as in a paper notebook.
-        col.setOnClickListener { if (!trash) { editor.unpick(); editor.focusEnd() } }
+        // Tapping the page where there's nothing: somewhere to write right there (under it all, the end,
+        // as in a paper notebook; between a photo and a video, a new line between them).
+        var tapY = 0f
+        @Suppress("ClickableViewAccessibility")
+        col.setOnTouchListener { _, e -> if (e.actionMasked == MotionEvent.ACTION_DOWN) tapY = e.y; false }
+        col.setOnClickListener {
+            if (trash) return@setOnClickListener
+            editor.unpick()
+            if (tapY >= editor.top && tapY <= editor.bottom) editor.tapAt(tapY - editor.top) else if (tapY > editor.bottom) editor.focusEnd() else editor.focusStart()
+        }
 
         buildDock()
         titleField.setText(note.title)

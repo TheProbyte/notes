@@ -138,6 +138,8 @@ object Search {
         if (n.locked) return out
         for (b in n.blocks) when (b.kind) {
             Block.TEXT -> if (b.text.isNotBlank()) out.add(Field(WORDS, b.id, null, b.text))
+            // A video's link (its address can be searched for).
+            Block.VIDEO -> out.add(Field(WORDS, b.id, null, b.text))
             Block.LIST -> for (it in b.items) if (it.text.isNotBlank()) out.add(Field(ITEM, b.id, it.id, it.text, it.checked))
             // Words placed on a canvas.
             Block.CANVAS -> for (c in b.captions) if (c.text.isNotBlank()) out.add(Field(CAPTION, b.id, c.id, c.text))

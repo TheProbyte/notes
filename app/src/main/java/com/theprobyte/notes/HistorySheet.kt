@@ -141,6 +141,7 @@ class HistorySheet(private val host: MainActivity, private val note: Note, priva
                 preview.addView(row, Ui.lp(bottom = (6 * d).toInt()).apply { leftMargin = (it.indent * 18 * d).toInt() })
             }
             Block.CANVAS -> if (!b.isBlank) preview.addView(Art(ctx, n, b), Ui.lp(top = (2 * d).toInt(), bottom = (10 * d).toInt()))
+            Block.VIDEO -> preview.addView(Ui.text(ctx, "▶  " + b.text.trim(), 13.5f, Fonts.body, Retro.DIM), Ui.lp(bottom = (8 * d).toInt()))
             Block.RULE -> preview.addView(View(ctx).apply { setBackgroundColor(Retro.withAlpha(Retro.INK, 0.16f)) },
                 Ui.lp(h = maxOf(1, d.roundToInt()), top = (6 * d).toInt(), bottom = (14 * d).toInt()))
         }

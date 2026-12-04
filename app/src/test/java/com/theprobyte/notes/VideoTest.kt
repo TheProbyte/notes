@@ -84,4 +84,26 @@ class VideoTest {
         assertEquals("1:30", YouTube.clock(90))
         assertEquals("1:02:03", YouTube.clock(3723))
     }
+
+    /** What a piece of words is, as text; a link, as "[id]". */
+    private fun cut(t: String, take: (YouTube.Clip) -> Boolean = { true }): List<String> = YouTube.pieces(t, take).map {
+        when (it) {
+            is YouTube.Piece.Words -> t.substring(it.start, it.end)
+            is YouTube.Piece.Link -> "[" + it.clip.id + "]"
+        }
+    }
+
+    @Test fun aLinkBecomesAVideoWhereItIs() {
+        // On a line of its own: the words above and below stay, without the line breaks around it.
+        assertEquals(listOf("Watch this", "[$id]", "Then this"), cut("Watch this\nhttps://youtu.be/$id\nThen this"))
+        // Mid-sentence: the sentence is cut there, the spaces go.
+        assertEquals(listOf("Look", "[$id]", "later."), cut("Look https://youtu.be/$id later."))
+        // Only a link: only a video.
+        assertEquals(listOf("[$id]"), cut("https://youtu.be/$id"))
+        // The same video twice: two videos.
+        assertEquals(listOf("[$id]", "and", "[$id]"), cut("youtu.be/$id and youtu.be/$id"))
+        // No link, or none taken: nothing to cut.
+        assertTrue(cut("Plain words").isEmpty())
+        assertTrue(cut("https://youtu.be/$id") { false }.isEmpty())
+    }
 }

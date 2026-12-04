@@ -32,8 +32,8 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 
 /**
- * YouTube links in a note's words: which video, and from where. The link stays words in the note;
- * this only reads it.
+ * YouTube links: which video, and from where. A link written or pasted into a note's words becomes a
+ * video of its own there ([Block.VIDEO], keeping the link as it was written).
  */
 object YouTube {
     /** A video: its 11-letter id, where to start (seconds), and where its link sits in the words. */
@@ -48,13 +48,13 @@ object YouTube {
     private val HMS = Regex("""(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?""", RegexOption.IGNORE_CASE)
     private const val TRAILING = ".,;:!?)"
 
-    /** Every YouTube video linked in [text], in order, each once. */
-    fun find(text: CharSequence): List<Clip> {
+    /** Every YouTube video linked in [text], in order, each once (or every link, with [once] false). */
+    fun find(text: CharSequence, once: Boolean = true): List<Clip> {
         if (!text.contains("youtu", ignoreCase = true)) return emptyList()
         val out = ArrayList<Clip>()
         for (m in LINK.findAll(text)) {
             val id = m.groupValues[1]
-            if (out.any { it.id == id }) continue
+            if (once && out.any { it.id == id }) continue
             // A link at the end of a sentence doesn't take the full stop with it.
             var end = m.range.last + 1
             while (end > m.groups[1]!!.range.last + 1 && text[end - 1] in TRAILING) end--
@@ -64,8 +64,41 @@ object YouTube {
         return out
     }
 
-    /** Whether any of a note's words link to a video. */
-    fun any(n: Note): Boolean = n.sealed == null && n.blocks.any { it.kind == Block.TEXT && find(it.text).isNotEmpty() }
+    /** Whether a note has a video (or words that link to one, not yet made into one). */
+    fun any(n: Note): Boolean = n.sealed == null && n.blocks.any { it.kind == Block.VIDEO || (it.kind == Block.TEXT && find(it.text).isNotEmpty()) }
+
+    /** Where [text] is cut for its videos: the words between links, and each link ([Link]) on its own. */
+    sealed class Piece {
+        class Words(val start: Int, val end: Int) : Piece()
+        class Link(val clip: Clip) : Piece()
+    }
+
+    /**
+     * [text] cut at its YouTube links (those [take] agrees to): the words before a link stay before it, what
+     * follows goes after it, and the spaces and one line break on each side go with the link. Empty if
+     * there's no link to take.
+     */
+    fun pieces(text: String, take: (Clip) -> Boolean = { true }): List<Piece> {
+        val out = ArrayList<Piece>()
+        var pos = 0
+        for (c in find(text, once = false)) {
+            if (c.range.first < pos || !take(c)) continue
+            var a = c.range.first
+            while (a > pos && (text[a - 1] == ' ' || text[a - 1] == '\t')) a--
+            if (a > pos && text[a - 1] == '\n') a--
+            if (a > pos) out.add(Piece.Words(pos, a))
+            out.add(Piece.Link(c))
+            var z = c.range.last + 1
+            while (z < text.length && (text[z] == ' ' || text[z] == '\t')) z++
+            if (z < text.length && text[z] == '\n') z++
+            pos = z
+        }
+        if (out.isNotEmpty() && pos < text.length) out.add(Piece.Words(pos, text.length))
+        return out
+    }
+
+    /** The video a [Block.VIDEO] shows. */
+    fun clipOf(b: Block): Clip = find(b.text).firstOrNull() ?: Clip("", 0, 0 until 0)
 
     /** "90", "90s", "1m30s", "1h2m3s" as seconds (0 if it isn't a time). */
     fun seconds(s: String): Int {
@@ -86,32 +119,6 @@ object YouTube {
 
     /** The video on YouTube itself (the app, if it's there). */
     fun watch(c: Clip): String = "https://www.youtube.com/watch?v=${c.id}" + (if (c.startSec > 0) "&t=${c.startSec}s" else "")
-}
-
-/** Under some words: a card per video they link to, kept while the links stay (so one playing goes on playing). */
-class VideoStrip(ctx: Context, private val host: MainActivity) : LinearLayout(ctx) {
-    private val d = resources.displayMetrics.density
-    private val cards = LinkedHashMap<String, VideoCard>()
-
-    init { orientation = VERTICAL }
-
-    /** Shows [clips] (linked in [text]): new links get a card, gone ones lose theirs, the rest are left alone. */
-    fun show(clips: List<YouTube.Clip>, text: String) {
-        val ids = clips.map { it.id }
-        for (c in clips) cards[c.id]?.let { it.clip = c; it.upright = upright(c, text) }
-        if (ids == cards.keys.toList()) return
-        for (id in cards.keys.toList()) if (id !in ids) cards.remove(id)?.let { it.release(); removeView(it) }
-        for ((i, c) in clips.withIndex()) {
-            val v = cards[c.id] ?: VideoCard(context, host, c).also { it.upright = upright(c, text); cards[c.id] = it }
-            if (getChildAt(i) !== v) { Ui.detach(v); addView(v, i, Ui.lp(top = if (i == 0) 0 else (10 * d).toInt())) }
-            (v.layoutParams as LayoutParams).topMargin = if (i == 0) 0 else (10 * d).toInt()
-        }
-    }
-
-    private fun upright(c: YouTube.Clip, text: String) =
-        c.range.last < text.length && text.substring(c.range.first, c.range.last + 1).contains("/shorts/", ignoreCase = true)
-
-    fun release() { for (c in cards.values) c.release() }
 }
 
 /**

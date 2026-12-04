@@ -274,6 +274,7 @@ class Block(val id: String = newId(), val kind: Int) {
         TEXT -> text.isBlank()
         LIST -> items.all { it.text.isBlank() }
         RULE -> true
+        VIDEO -> text.isBlank()
         else -> pics.isEmpty() && !inked && captions.all { it.text.isBlank() }
     }
 
@@ -286,6 +287,8 @@ class Block(val id: String = newId(), val kind: Int) {
                 if (spans.isNotEmpty()) o.put("spans", JSONArray().apply { for (s in spans) put(JSONArray().put(s.start).put(s.end).put(s.kind)) })
             }
             RULE -> o.put("t", "rule")
+            // A YouTube video: its link, as it was written.
+            VIDEO -> o.put("t", "video").put("url", text)
             LIST -> {
                 o.put("t", "list")
                 if (numbered) o.put("n", true)
@@ -309,6 +312,7 @@ class Block(val id: String = newId(), val kind: Int) {
         const val LIST = 1
         const val CANVAS = 2
         const val RULE = 3
+        const val VIDEO = 4
 
         const val PLAIN = 0
         const val H1 = 1
@@ -319,6 +323,7 @@ class Block(val id: String = newId(), val kind: Int) {
         fun list(items: List<Item> = listOf(Item())) = Block(kind = LIST).also { it.items = items.toMutableList() }
         fun canvas(tall: Float = 0.6f) = Block(kind = CANVAS).also { it.tall = tall }
         fun rule() = Block(kind = RULE)
+        fun video(link: String) = Block(kind = VIDEO).also { it.text = link }
         fun styled(style: Int, s: String = "") = Block(kind = TEXT).also { it.style = style; it.text = s }
 
         private fun q(v: Float) = (v * 10000).roundToInt() / 10000.0
@@ -349,6 +354,7 @@ class Block(val id: String = newId(), val kind: Int) {
                     o.optJSONArray("captions")?.let { a -> for (i in 0 until a.length()) b.captions.add(Caption.fromJson(a.getJSONObject(i))) }
                 }
                 "rule" -> Block(id, RULE)
+                "video" -> Block(id, VIDEO).also { it.text = o.optString("url") }
                 else -> Block(id, TEXT).also { b ->
                     b.text = o.optString("body")
                     b.style = o.optInt("s").coerceIn(PLAIN, QUOTE)
@@ -458,6 +464,7 @@ class Note(
                 else -> ""
             } + b.text.trimEnd())
             Block.RULE -> parts.add("———")
+            Block.VIDEO -> parts.add(b.text)
             Block.LIST -> parts.add(b.items.withIndex().joinToString("\n") { (i, it) -> (if (it.indent > 0) "    " else "") + (if (b.numbered) b.numberOf(i) + " " else if (it.checked) "☑ " else "☐ ") + it.text })
         }
         return parts.joinToString("\n")

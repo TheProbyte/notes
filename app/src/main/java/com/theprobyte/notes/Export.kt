@@ -79,6 +79,8 @@ object Export {
                 if (items.isNotEmpty()) parts.add(items.joinToString("\n") { (if (it.indent > 0) "  " else "") + (if (it.checked) "- [x] " else "- [ ] ") + escape(it.text.trim().replace('\n', ' ')) })
             }
             Block.RULE -> parts.add("---")
+            // A video, as its link on a line of its own (read back in, it's a video again).
+            Block.VIDEO -> parts.add(b.text.trim())
             Block.CANVAS -> {
                 val lines = ArrayList<String>()
                 for (p in b.pics) n.attachment(p.id)?.let { lines.add("![photo]($dir${it.file})") }
@@ -338,6 +340,7 @@ object Export {
                     y += 16f
                 }
                 Block.CANVAS -> if (!b.isBlank) art(n, b)
+                Block.VIDEO -> { text("Video: " + b.text.trim(), body, MARGIN, width); y += 9f }
             }
         }
 

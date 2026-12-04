@@ -90,6 +90,7 @@ class WidgetService : RemoteViewsService() {
                 when (b.kind) {
                     Block.TEXT -> b.text.trim().lines().filter { it.isNotBlank() }
                     Block.LIST -> b.items.filter { !it.checked }.map { "○  " + it.text }
+                    Block.VIDEO -> listOf("▶  Video")
                     else -> emptyList()
                 }
             }.take(4).joinToString("\n")
