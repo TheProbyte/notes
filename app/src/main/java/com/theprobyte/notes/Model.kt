@@ -515,6 +515,9 @@ class Note(
     /** What another version of Notes wrote that this one doesn't know: kept, and written back as it was. */
     var extra: JSONObject? = null
 
+    /** Its colour was settled when it was made (a new note's own, or None picked before it was first kept); not saved. */
+    var colourSet = false
+
     /** Goes up each time it's kept, so a card knows to redraw (not saved). */
     var rev = 0
     val inTrash get() = trashed > 0L
@@ -849,6 +852,16 @@ object NoteColor {
         0xFF8A8F98.toInt(), // slate
     )
     val NAMES = listOf("None", "Orange", "Mustard", "Avocado", "Teal", "Sky", "Periwinkle", "Mauve", "Rose", "Brick", "Tan", "Sand", "Slate")
+
+    /** A colour at random, not one of [avoid] (the notes made just before), so neighbours differ. */
+    fun pick(avoid: Collection<Int> = emptyList(), random: java.util.Random = java.util.Random()): Int {
+        val choice = (1 until ALL.size).filter { it !in avoid }.ifEmpty { (1 until ALL.size).toList() }
+        return choice[random.nextInt(choice.size)]
+    }
+
+    /** A colour for a new note when Colourful notes is on: unlike the 2 made just before it. */
+    fun forNew(ctx: android.content.Context): Int =
+        if (!Prefs(ctx).colourful) 0 else pick(Store.all().sortedByDescending { it.created }.take(2).map { it.color })
 
     /** Keep's colour names, matched to the nearest of ours. */
     fun fromKeep(name: String?): Int = when (name?.uppercase()) {

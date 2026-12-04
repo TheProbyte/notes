@@ -391,6 +391,21 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
 
     // ---- Look ----
 
+    /** Colourful notes turned on: every note with no colour gets one, neighbours on the board unlike; the pill takes them off again. */
+    private fun colourAll() {
+        val plain = Store.all().filter { it.color == 0 && it.sealed == null }.sortedWith(compareByDescending<Note> { it.pinned }.thenByDescending { it.edited })
+        if (plain.isEmpty()) { host.note("Every note has a colour already"); return }
+        val recent = ArrayDeque<Int>()
+        for (n in plain) {
+            n.color = NoteColor.pick(recent)
+            recent.addLast(n.color); if (recent.size > 2) recent.removeFirst()
+            Store.put(context, n, touch = false)
+        }
+        host.undo.show(if (plain.size == 1) "Coloured 1 note" else "Coloured ${plain.size} notes", forMs = 8000L) {
+            for (n in plain) { n.color = 0; Store.put(context, n, touch = false) }
+        }
+    }
+
     private fun look() {
         group(keep("wall", padded(Ui.pillsRow(context, "Colours", listOf("Bloom's", "Wallpaper"), if (prefs.wallColors) 1 else 0) { v ->
             val on = v == 1
@@ -418,6 +433,8 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
             keep("previews", padded(Ui.pillsRow(context, "Cards show", Preview.NAMES, prefs.cardPreview) { i -> prefs.cardPreview = i })),
             keep("titles", Ui.row(context, "Short titles", "A note with no title gets a short one on its card, from its first words",
                 Toggle(context, prefs.madeTitles) { v -> prefs.madeTitles = v })),
+            keep("colourful", Ui.row(context, "Colourful notes", "Each new note gets a colour of its own. Turning it on colours every note that has none",
+                Toggle(context, prefs.colourful) { v -> prefs.colourful = v; if (v) colourAll() })),
             keep("black", Ui.row(context, "Pure black", "The darkest look. Notes redraws itself to switch",
                 Toggle(context, prefs.pureBlack) { v -> prefs.pureBlack = v; Retro.pureBlack(v); host.recreateToSettings(SettingsPage.LOOK) })),
             keep("frost", Ui.row(context, "Frosted dock", "Notes scroll under the bottom bar, softly blurred",

@@ -29,6 +29,11 @@ class Prefs(ctx: Context) {
         get() = int("appFont", 0)
         set(v) = put("appFont", v)
 
+    /** Every new note gets a colour of its own, picked at random (Settings › Look › Colourful notes). */
+    var colourful: Boolean
+        get() = bool("colourful", false)
+        set(v) = put("colourful", v)
+
     /** Colours from a photo you picked (Settings › Look), instead of Bloom's. */
     var wallColors: Boolean
         get() = bool("wallColors", false)

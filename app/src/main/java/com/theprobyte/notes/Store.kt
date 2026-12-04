@@ -186,6 +186,8 @@ object Store {
 
     /** Keeps [n] (new or changed). [touch]: it counts as an edit (its "Edited" time moves). */
     fun put(ctx: Context, n: Note, touch: Boolean = true) {
+        // A new note (made, shared in, imported) with no colour gets one when Colourful notes is on.
+        if (n.color == 0 && !n.colourSet && !n.inTrash && n.id !in notes && loaded) n.color = NoteColor.forNew(ctx)
         if (touch) n.edited = System.currentTimeMillis()
         n.rev++
         notes[n.id] = n
