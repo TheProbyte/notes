@@ -1247,6 +1247,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
                     clearSelection()
                     for (n in list) copyOf(n)
                 })
+                if (chosen.any { !it.locked && it.sealed == null }) more.add(MenuPop.Row("Clean up", Glyphs.G.BRUSH) { cleanUp() })
                 more.add(MenuPop.Row("Move to the trash", Glyphs.G.TRASH, Retro.BRICK, holdMs = 600L) { trashSelected() })
             }
             lateinit var menuButton: RoundButton
@@ -1336,6 +1337,37 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             val before = list.map { it.color }
             for (n in list) { n.color = c; Store.put(context, n, touch = false) }
             host.undo.show("Colour changed") { list.forEachIndexed { i, n -> n.color = before[i]; Store.put(context, n, touch = false) } }
+        }
+    }
+
+    /**
+     * Clean up for what's chosen: capitals where sentences start, a lone "i" as "I", tidy spaces ([Tidy]),
+     * then spelling the phone's own spell checker is sure of. Locked notes are left as they are. With many
+     * notes the pill shows how far it's got; one Undo puts every note back.
+     */
+    private fun cleanUp() {
+        val all = chosen()
+        clearSelection()
+        val list = all.filter { !it.locked && it.sealed == null }
+        if (list.isEmpty()) { host.undo.note("Locked notes are left as they are"); return }
+        val before = list.map { it.title to it.blocks.map { b -> b.copy() } }
+        val changed = BooleanArray(list.size) { Tidy.note(list[it]) }
+        val flat = list.flatMapIndexed { i, n -> Tidy.pieces(n).map { i to it } }
+        val texts = flat.map { (_, p) -> p.get() to p.kept() }
+        val many = list.size > 2
+        if (many) host.undo.progress("Cleaning up 1 of ${list.size}…", 0f)
+        Tidy.Speller(context).check(texts, { k ->
+            if (many && k > 0) host.undo.progress("Cleaning up ${flat[k - 1].first + 1} of ${list.size}…", k.toFloat() / texts.size)
+        }) { fixes ->
+            fixes.forEachIndexed { j, f -> if (f.isNotEmpty()) { val (i, p) = flat[j]; p.set(p.get(), f); changed[i] = true } }
+            val done = list.indices.filter { changed[it] }
+            if (done.isEmpty()) { host.undo.note(if (list.size == 1) "Already tidy" else "All ${list.size} already tidy"); return@check }
+            for (i in done) Store.put(context, list[i], touch = false)
+            val left = all.size - list.size
+            val msg = (if (done.size == 1) "Cleaned up 1 note" else "Cleaned up ${done.size} notes") + if (left > 0) ", $left locked left alone" else ""
+            host.undo.show(msg, forMs = 8000L) {
+                for (i in done) { val n = list[i]; n.title = before[i].first; n.blocks = before[i].second.map { it.copy() }.toMutableList(); Store.put(context, n, touch = false) }
+            }
         }
     }
 
@@ -1479,6 +1511,17 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         filter = filter.copy(kinds = setOf(Filter.Kind.WEEK), color = 5)
         syncPills()
         refresh()
+    }
+    /** A messy note put on the board, chosen with 3 others, and cleaned up (the pill says how it went). */
+    fun demoCleanUp() {
+        val n = Note(title = "trip ideas", body = "we could go to the coast  in june .i think teh weather is better then,maybe camp.\nask sam about the tent")
+        Store.put(context, n)
+        refresh()
+        postDelayed({
+            selected.clear(); selected.add(n.id)
+            selected.addAll(Store.all().filter { it.id != n.id && !it.inTrash && !it.locked }.take(3).map { it.id })
+            cleanUp()
+        }, 400)
     }
     fun demoPlaces() { openPlaces() }
     fun demoSort() { openSort() }

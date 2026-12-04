@@ -217,6 +217,7 @@ object DebugHooks {
             }
             "pdf_android" -> pdfIn(a) { androidPdf(a) }
             "pdf_progress" -> { board(a); a.undo.progress("Reading 12 of 50…", 0.24f) }
+            "clean_up" -> board(a).let { b -> b.postDelayed({ b.demoCleanUp() }, 600) }
             // Settings › Storage: room taken, the biggest notes, clearing old history.
             "storage" -> { board(a); a.push(SettingsScreen(a)); a.push(SettingsPageScreen(a, SettingsPage.STORAGE)) }
             "pill" -> { val b = board(a); b.postDelayed({ a.undo.show("Archived") {} }, 700) }
