@@ -109,7 +109,7 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         for ((i, b) in note.blocks.withIndex()) {
             val v = views[b.id] ?: continue
             // Room between parts, but none between words and words.
-            val roomy = b.kind == Block.CANVAS || b.kind == Block.VIDEO || note.blocks[i - 1].kind.let { it == Block.CANVAS || it == Block.VIDEO }
+            val roomy = b.kind == Block.CANVAS || b.kind == Block.VIDEO || i > 0 && note.blocks[i - 1].kind.let { it == Block.CANVAS || it == Block.VIDEO }
             (v.layoutParams as LayoutParams).topMargin = if (i == 0) 0 else ((if (roomy) 14 else 6) * d).toInt()
             (v as? ChecklistView)?.let { l -> l.build(); for (e in l.edits()) marks(e) }
             if (v is NoteEdit) {
@@ -456,7 +456,8 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
     /** How [v] looks now, to carry. */
     private fun snapshot(v: View): android.graphics.Bitmap {
         val out = android.graphics.Bitmap.createBitmap(v.width.coerceAtLeast(1), v.height.coerceAtLeast(1), android.graphics.Bitmap.Config.ARGB_8888)
-        v.draw(android.graphics.Canvas(out))
+        // If it can't be drawn off the screen, a plain dark card is carried instead.
+        try { v.draw(android.graphics.Canvas(out)) } catch (e: RuntimeException) { out.eraseColor(Retro.withAlpha(android.graphics.Color.BLACK, 0.6f)) }
         return out
     }
 
