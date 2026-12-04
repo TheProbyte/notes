@@ -21,11 +21,14 @@ wake() {
 }
 wake
 "$A" logcat -c
+# The log as it happens (kept even if the emulator dies part way).
+"$A" logcat -v time > "$OUT/live.txt" 2>&1 &
 
 # The emulator gone (it sometimes dies): say where, and stop rather than wait for it forever.
 alive() {
   if [ "$(timeout 15 "$A" get-state 2>/dev/null)" != "device" ]; then
     echo "::error::The emulator stopped answering before $1."
+    tail -60 "$OUT/live.txt"
     exit 1
   fi
 }
