@@ -116,7 +116,11 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private var suggestShown = false
     private var pastItems: List<String> = emptyList()
     private var listShown = false
-    private val focusWatch = android.view.ViewTreeObserver.OnGlobalFocusChangeListener { _, now -> listFocus(now); if (now !is NoteEdit) { showSmart(null); offerTitles(null, 0) } }
+    private val focusWatch = android.view.ViewTreeObserver.OnGlobalFocusChangeListener { _, now ->
+        // Tapping into words lets go of a picked photo, drawing or words on a canvas.
+        if (now is android.widget.EditText && picked != null) editor.unpick()
+        listFocus(now); if (now !is NoteEdit) { showSmart(null); offerTitles(null, 0) }
+    }
     // With the cursor on a link, a number, a place or a time: open it, call it, or set a reminder for it.
     private val smartRow = Ui.hbox(context)
     private var smartPill: TextView? = null
@@ -927,14 +931,14 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     /** The dock's tools for what's picked: done, a hint, then what suits it, and hold the bin to take it away. */
     private fun fillPickRow(thing: Any) {
         photoRow.removeAllViews()
-        photoRow.addView(RoundButton(context, Glyphs.G.CHECK, filled = true) { editor.unpick() }.apply { size = 52 })
+        // No Done button: tapping anywhere off it lets it go.
         val hint = when (thing) {
-            is Drawing -> "Drag to move, corners to size, tap to draw on it"
-            is Caption -> "Drag to move, corners to size, tap to change"
-            else -> "Drag to move, corners to size"
+            is Drawing -> "Drag to move, corners to size, tap to draw on it. Tap off it when you're done"
+            is Caption -> "Drag to move, corners to size, tap to change. Tap off it when you're done"
+            else -> "Drag to move, corners to size. Tap off it when you're done"
         }
         photoRow.addView(Ui.text(context, hint, 12.5f, Fonts.body, Retro.DIM).apply { maxLines = 3 },
-            LinearLayout.LayoutParams(0, Ui.WRAP, 1f).apply { leftMargin = (12 * d).toInt(); rightMargin = (8 * d).toInt() })
+            LinearLayout.LayoutParams(0, Ui.WRAP, 1f).apply { leftMargin = (6 * d).toInt(); rightMargin = (8 * d).toInt() })
         fun gap() = LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { leftMargin = (6 * d).toInt() }
         fun add(v: View) = photoRow.addView(v, gap())
         when (thing) {
@@ -953,6 +957,34 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         }
         val what = when (thing) { is Drawing -> "this drawing"; is Caption -> "these words"; else -> "this photo" }
         add(HoldRound(context, Glyphs.G.TRASH, Retro.BRICK, 500L, { host.note("Hold to take $what away") }) { removePicked() }.apply { size = 48 })
+    }
+
+    // A tap anywhere off a picked photo, drawing or words lets it go (the dock's tools for it don't).
+    private var offFrom: CanvasView? = null
+    private var offX = 0f
+    private var offY = 0f
+    private val spot = IntArray(2)
+
+    override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+            val c = picked
+            offFrom = if (c != null && drawingOn == null && !over(c, e) && !over(page.dock, e)) c else null
+            offX = e.rawX; offY = e.rawY
+        }
+        val r = super.dispatchTouchEvent(e)
+        if (e.actionMasked == MotionEvent.ACTION_UP) {
+            val tap = kotlin.math.hypot(e.rawX - offX, e.rawY - offY) < android.view.ViewConfiguration.get(context).scaledTouchSlop
+            // Only if nothing else was picked by the same tap.
+            if (tap && offFrom != null && picked === offFrom) editor.unpick()
+            offFrom = null
+        }
+        if (e.actionMasked == MotionEvent.ACTION_CANCEL) offFrom = null
+        return r
+    }
+
+    private fun over(v: View, e: MotionEvent): Boolean {
+        v.getLocationOnScreen(spot)
+        return e.rawX >= spot[0] && e.rawX < spot[0] + v.width && e.rawY >= spot[1] && e.rawY < spot[1] + v.height
     }
 
     private fun removePicked() {
