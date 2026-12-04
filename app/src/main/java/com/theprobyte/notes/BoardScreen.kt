@@ -1243,6 +1243,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
                 tool(if (allPinned) Glyphs.G.PIN_FILLED else Glyphs.G.PIN, Retro.ORANGE, if (allPinned) "Unpin" else "Pin") { pinSelected(!allPinned) }
                 tool(Glyphs.G.PALETTE, Retro.MUSTARD, "Colour") { colourSelected() }
                 tool(Glyphs.G.LABEL, Retro.TEAL, "Labels") { labelSelected() }
+                // Clean up, in sight: capitals, spaces and spelling across every note chosen.
+                if (chosen.any { !it.locked && it.sealed == null }) tool(Glyphs.G.SPARKLE, Retro.MUSTARD, "Clean up") { cleanUp() }
                 tool(if (allArchived) Glyphs.G.UNARCHIVE else Glyphs.G.ARCHIVE, Retro.AVOCADO, if (allArchived) "Unarchive" else "Archive") { archiveSelected(!allArchived) }
                 if (chosen.size == 1 && chosen[0].sealed == null) more.add(MenuPop.Row("Rename", Glyphs.G.EDIT) { val n = chosen[0]; clearSelection(); post { rename(n) } })
                 if (chosen.size == 1 && chosen[0].sealed == null) more.add(MenuPop.Row("Send", Glyphs.G.SHARE) { val n = chosen[0]; clearSelection(); post { Send.choose(host, this, plus, n) } })
@@ -1251,7 +1253,6 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
                     clearSelection()
                     for (n in list) copyOf(n)
                 })
-                if (chosen.any { !it.locked && it.sealed == null }) more.add(MenuPop.Row("Clean up", Glyphs.G.BRUSH) { cleanUp() })
                 more.add(MenuPop.Row("Move to the trash", Glyphs.G.TRASH, Retro.BRICK, holdMs = 600L) { trashSelected() })
             }
             lateinit var menuButton: RoundButton
