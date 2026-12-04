@@ -1444,6 +1444,9 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         clearSelection()
         if (filter.place == Filter.Place.LABEL) filter.label?.let { l -> if (n.labels.none { it.equals(l, true) }) n.labels.add(l) }
         if (filter.place == Filter.Place.ARCHIVE) n.archived = false
+        // Colourful notes: its colour is picked now, so it opens in it.
+        if (n.color == 0 && !n.colourSet) n.color = NoteColor.forNew(context)
+        n.colourSet = true
         // Sorted by hand, a new note goes at the top.
         if (sort == Sort.HAND) n.order = Order.top(Store.all())
         val r = if (plus.isShown) rectOf(plus) else null
