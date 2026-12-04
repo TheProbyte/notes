@@ -165,6 +165,7 @@ object DebugHooks {
             // A note's Send: as words, as a PDF, with its voice notes.
             "send" -> open(a, "Song idea") { it.demoSend() }
             "new" -> { val b = board(a); b.postDelayed({ b.newNote("text") }, 700) }
+            "new_colour" -> { Prefs(a).colourful = true; val b = board(a); b.postDelayed({ b.newNote("text") }, 700) }
             "image" -> open(a, "Coast walk") { n -> a.push(ImageScreen(a, n.note, n.note.images.first(), false)) }
             "settings" -> { board(a); a.push(SettingsScreen(a)) }
             "settings_updates" -> { board(a); a.push(SettingsScreen(a)); a.push(SettingsPageScreen(a, SettingsPage.UPDATES)) }
