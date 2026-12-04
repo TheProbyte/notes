@@ -39,11 +39,18 @@ class NotePanel(ctx: Context, private val note: Note, private val does: Does, on
 
     init {
         val inner = Ui.vbox(ctx)
-        // The colours, the current one ringed.
-        inner.addView(Sheets.swatches(ctx, note.color) { c ->
+        // The colours in one row that slides sideways, the current one ringed (and scrolled into view).
+        val dots = Sheets.swatches(ctx, note.color, oneRow = true) { c ->
             does.colour(c)
             postDelayed({ close() }, 220)
-        }, Ui.lp(top = (2 * d).toInt(), bottom = (18 * d).toInt()))
+        }
+        val strip = android.widget.HorizontalScrollView(ctx).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(dots)
+        }
+        strip.post { (dots as? android.view.ViewGroup)?.getChildAt(note.color)?.let { strip.scrollTo((it.left - strip.width / 2 + it.width / 2).coerceAtLeast(0), 0) } }
+        inner.addView(strip, Ui.lp(top = (2 * d).toInt(), bottom = (18 * d).toInt()))
 
         // The four things most often changed, each saying how it is now.
         val remind = if (note.remindAt > 0) Reminders.describe(note) else "Not set"

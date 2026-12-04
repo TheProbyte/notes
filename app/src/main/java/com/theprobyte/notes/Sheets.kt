@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import java.text.SimpleDateFormat
@@ -39,10 +40,10 @@ object Sheets {
         return show(screen, s)
     }
 
-    /** The note colours as round swatches, flowing onto as many rows as they need; the current one ringed. */
-    fun swatches(ctx: Context, current: Int, pick: (Int) -> Unit): View {
+    /** The note colours as round swatches, flowing onto as many rows as they need (or in [oneRow]); the current one ringed. */
+    fun swatches(ctx: Context, current: Int, oneRow: Boolean = false, pick: (Int) -> Unit): View {
         val d = ctx.resources.displayMetrics.density
-        val grid = Flow(ctx, (12 * d).toInt(), (12 * d).toInt())
+        val grid: ViewGroup = if (oneRow) Ui.hbox(ctx) else Flow(ctx, (12 * d).toInt(), (12 * d).toInt())
         val all = ArrayList<Swatch>()
         for (i in NoteColor.ALL.indices) {
             val sw = Swatch(ctx, NoteColor.ALL[i], i == current)
@@ -54,7 +55,8 @@ object Sheets {
             }
             Ui.pressable(sw, 0.9f)
             all.add(sw)
-            grid.addView(sw)
+            if (oneRow) grid.addView(sw, android.widget.LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { if (i > 0) leftMargin = (8 * d).toInt() })
+            else grid.addView(sw)
         }
         return grid
     }
