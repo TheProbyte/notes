@@ -41,6 +41,17 @@ class UndoPill(ctx: Context) : TextView(ctx) {
 
     override fun onDraw(c: android.graphics.Canvas) {
         super.onDraw(c)
+        if (progressK >= 0f) {
+            // Something under way: a faint track, filled as far as it's got.
+            val inset = 22 * d
+            val y = height - 3.5f * d
+            drainPaint.strokeWidth = 2f * d
+            drainPaint.color = Retro.withAlpha(Retro.INK, 0.12f)
+            c.drawLine(inset, y, width - inset, y, drainPaint)
+            drainPaint.color = Retro.TEAL
+            c.drawLine(inset, y, inset + (width - 2 * inset) * progressShown.value.coerceIn(0f, 1f), y, drainPaint)
+            return
+        }
         if (onUndo == null || drainMs <= 0L) return
         val k = if (drainHeld) 1f else (1f - (android.os.SystemClock.uptimeMillis() - drainFrom).toFloat() / drainMs).coerceIn(0f, 1f)
         if (k <= 0f) return
@@ -78,7 +89,31 @@ class UndoPill(ctx: Context) : TextView(ctx) {
         }
     }
 
+    private var progressK = -1f
+    private var progressAway = false
+    private val progressShown = Motion.settle(0f)
+    private var progressRun: Motion.Runner? = null
+
+    /**
+     * Something under way (bringing in 50 PDFs): [message] and a line along the bottom that fills to [k],
+     * 0 to 1, gliding there. It stays up until something else is shown; an undo on show isn't covered.
+     */
+    fun progress(message: String, k: Float) {
+        if (onUndo != null && visibility == VISIBLE) return
+        // Flicked away: it carries on quietly, and says when it's done.
+        if (progressAway) return
+        val fresh = progressK < 0f || visibility != VISIBLE
+        progressK = k.coerceIn(0f, 1f)
+        if (fresh) { progressShown.snap(progressK); appear(message, 60 * 60_000L) }
+        else { text = message; removeCallbacks(hideLater); postDelayed(hideLater, 60 * 60_000L) }
+        progressShown.to(progressK)
+        progressRun?.cancel()
+        progressRun = Motion.run(this, progressShown, { invalidate() }, { progressRun = null })
+    }
+
     fun show(message: String, action: String = "UNDO", color: Int = Retro.MUSTARD, forMs: Long = HIDE_MS, undo: () -> Unit) {
+        progressK = -1f
+        progressAway = false
         onUndo = undo
         val s = SpannableStringBuilder(message).append("    ")
         val start = s.length
@@ -89,6 +124,7 @@ class UndoPill(ctx: Context) : TextView(ctx) {
 
     /** A note with nothing to undo. */
     fun note(message: String, forMs: Long = 2200L) {
+        progressK = -1f
         onUndo = null
         appear(message, forMs)
     }
@@ -189,6 +225,8 @@ class UndoPill(ctx: Context) : TextView(ctx) {
 
     /** Off the side it was flicked to ([dir] -1 or 1), or down (0), then gone; nothing is undone. */
     private fun flyOff(dir: Int) {
+        if (progressK >= 0f) progressAway = true
+        progressK = -1f
         onUndo = null
         Buzz.buzz(this, Buzz.Kind.SOFT)
         val x0 = translationX; val y0 = translationY; val a0 = alpha
@@ -220,6 +258,7 @@ class UndoPill(ctx: Context) : TextView(ctx) {
     fun dismiss() {
         removeCallbacks(hideLater)
         onUndo = null
+        progressK = -1f
         if (visibility != VISIBLE) return
         slide(0f) { visibility = GONE }
     }

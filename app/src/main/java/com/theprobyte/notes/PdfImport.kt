@@ -241,29 +241,81 @@ object PdfImport {
         }
     }
 
-    /** PDFs shared to Notes: each a new note; one is opened. */
-    fun share(host: MainActivity, uris: List<Uri>) {
-        host.note(if (uris.size == 1) "Reading the PDF…" else "Reading ${uris.size} PDFs…")
+    // ---- Bringing in many: one after another, each kept as soon as it's read ----
+
+    private val queue = java.util.ArrayDeque<Uri>()
+    private var running = false
+    private var total = 0
+    private var done = 0
+    private val brought = ArrayList<Note>()
+    private var skipped = 0
+    private var unreadable = 0
+
+    /**
+     * Brings [uris] in one by one, in the background: the pill says how far it's got, each note is kept the
+     * moment it's read (so nothing read is lost if Notes is closed; picking them again skips those), and
+     * it carries on whatever screen you go to. More picked meanwhile join the end. [opened]: one PDF on its own opens.
+     */
+    fun bringIn(host: MainActivity, uris: List<Uri>, open: Boolean = false) {
+        if (uris.isEmpty()) return
+        synchronized(queue) { queue.addAll(uris) }
+        total += uris.size
+        progress(host)
+        if (running) return
+        running = true
         val app = host.applicationContext
+        val openOne = open && uris.size == 1
         Thread {
-            val r = try { read(app, uris) } catch (e: Throwable) { null }
-            host.runOnUiThread {
-                if (r == null || r.notes.isEmpty()) {
-                    host.note(when {
-                        r != null && r.skipped > 0 -> if (r.skipped == 1) "That one is here already" else "Those are here already"
-                        else -> if (uris.size == 1) "Couldn't read that PDF" else "Couldn't read those PDFs"
-                    })
-                    return@runOnUiThread
-                }
-                Store.putAll(host, r.notes)
-                if (r.notes.size == 1) {
-                    val n = r.notes[0]
-                    host.openNote(n.id)
-                    host.undo.show("Kept as a new note", "PUT IN…", forMs = 8000L) { PutIn.open(host, n.id) }
-                } else {
-                    host.undo.show("Brought in ${r.notes.size} notes", forMs = 7000L) { for (x in r.notes) Store.deleteForever(host, x) }
+            val seen = Store.all().map { MarkdownImport.fingerprint(it) }.toHashSet()
+            while (true) {
+                val u = synchronized(queue) { queue.pollFirst() } ?: break
+                val n = try { one(app, u, seen) } catch (e: Throwable) { null }
+                host.runOnUiThread {
+                    when {
+                        n == null -> unreadable++
+                        n === SKIP -> skipped++
+                        else -> { Store.put(app, n); brought.add(n) }
+                    }
+                    done++
+                    progress(host)
                 }
             }
+            host.runOnUiThread { finish(host, openOne) }
         }.start()
     }
+
+    private fun progress(host: MainActivity) {
+        if (total <= 1) { if (done == 0) host.undo.progress("Reading the PDF…", 0.1f); return }
+        host.undo.progress("Reading ${minOf(done + 1, total)} of $total…", done / total.toFloat())
+    }
+
+    private fun finish(host: MainActivity, open: Boolean) {
+        val got = ArrayList(brought)
+        val skip = skipped
+        val bad = unreadable
+        running = false; total = 0; done = 0; brought.clear(); skipped = 0; unreadable = 0
+        val extra = listOfNotNull(
+            if (skip > 0) "$skip here already" else null,
+            if (bad > 0) "$bad couldn't be read" else null,
+        ).joinToString(", ").let { if (it.isEmpty()) "" else " ($it)" }
+        if (got.isEmpty()) {
+            host.undo.note(when {
+                bad == 0 && skip == 1 -> "That one is here already"
+                bad == 0 && skip > 1 -> "All $skip are here already"
+                bad == 1 && skip == 0 -> "Couldn't read that PDF"
+                else -> "Nothing new brought in$extra"
+            }, 4000L)
+            return
+        }
+        if (open && got.size == 1) {
+            val n = got[0]
+            host.openNote(n.id)
+            host.undo.show("Kept as a new note", "PUT IN…", forMs = 8000L) { PutIn.open(host, n.id) }
+            return
+        }
+        host.undo.show("Brought in ${got.size} ${if (got.size == 1) "note" else "notes"}$extra", forMs = 9000L) { for (x in got) Store.deleteForever(host, x) }
+    }
+
+    /** PDFs shared to Notes: each a new note; one is opened. */
+    fun share(host: MainActivity, uris: List<Uri>) = bringIn(host, uris, open = true)
 }

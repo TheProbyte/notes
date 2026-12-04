@@ -815,14 +815,8 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
     }
 
     private fun importPdfs() {
-        host.openFiles(arrayOf("application/pdf")) { uris ->
-            if (uris.isEmpty()) return@openFiles
-            host.note(if (uris.size == 1) "Reading the PDF…" else "Reading ${uris.size} PDFs…")
-            Thread {
-                val r = try { PdfImport.read(context, uris) } catch (e: Throwable) { null }
-                main.post { broughtIn(r) }
-            }.start()
-        }
+        // They come in one by one, the pill counting; it carries on wherever you go.
+        host.openFiles(arrayOf("application/pdf")) { uris -> PdfImport.bringIn(host, uris) }
     }
 
     private fun importMarkdown() {
