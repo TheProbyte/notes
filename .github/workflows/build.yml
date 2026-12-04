@@ -9,11 +9,18 @@ name: Build APK
 on:
   push:
   workflow_dispatch:
+    inputs:
+      shots:
+        description: "Only these screens (their names in .github/screens.sh, with spaces between); empty for every one"
+        required: false
+        default: ""
 
 permissions: {}
 
 jobs:
   build:
+    # A run started by hand is only for screenshots (the push already tested and built the same code).
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -59,10 +66,10 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  # Every screen, photographed on an emulator over made-up notes. Debug build only; no secrets here.
-  # Paused on pushes (it's the slow part): run it by hand from the Actions tab when a check is wanted.
+  # Every screen (or just the ones named), photographed on an emulator over made-up notes. Debug build
+  # only; no secrets here. Paused on pushes: run it by hand from the Actions tab when a check is wanted.
+  # The emulator starts first and boots while the debug build is made beside it.
   screens:
-    needs: build
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     # Pictures for checking; a problem here never holds back a release.
@@ -75,9 +82,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
-          name: debug
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
 
       - name: Let the emulator use the processor's virtualisation
         run: |
@@ -85,7 +94,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Start an emulator (Pixel 6 shape, Android 14)
+      - name: Start an emulator (Pixel 6 shape, Android 14), booting in the background
         run: |
           ls -l /dev/kvm || true
           # One place for the virtual phone, for both tools (they otherwise look in different homes).
@@ -98,6 +107,16 @@ jobs:
           "$ANDROID_HOME/emulator/emulator" -accel-check || true
           nohup "$ANDROID_HOME/emulator/emulator" -avd ci -no-window -no-audio -no-boot-anim -no-metrics -gpu swiftshader_indirect \
             -no-snapshot -camera-back none -camera-front none > emulator.log 2>&1 &
+
+      - name: Build the debug app (while the emulator boots)
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" > /dev/null
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug || { sleep 30; ./gradlew --no-daemon assembleDebug; }
+          cp app/build/outputs/apk/debug/app-debug.apk app-debug.apk
+
+      - name: Wait for the emulator
+        run: |
           ok=0
           for i in $(seq 1 90); do
             if [ "$("$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then ok=1; break; fi
@@ -108,7 +127,9 @@ jobs:
           [ "$ok" = "1" ] || { echo "::error::The emulator didn't finish starting."; exit 1; }
           sleep 8
 
-      - name: Photograph every screen
+      - name: Photograph the screens
+        env:
+          SHOTS: ${{ inputs.shots }}
         run: bash .github/screens.sh app-debug.apk screens
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -120,7 +141,8 @@ jobs:
 
   release:
     needs: build
-    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    # Pushes only: a run started by hand for screenshots never publishes a second copy.
+    if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-24.04
     permissions:
       contents: write

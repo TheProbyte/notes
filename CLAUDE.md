@@ -17,7 +17,7 @@ code habits. Read this before changing anything.
   regenerate it: `./gradlew --write-verification-metadata sha256 testReleaseUnitTest assembleRelease assembleDebug`.
 - Fonts (Fraunces, Outfit, Space Mono, Righteous, Space Grotesk; all OFL) live in `app/src/main/assets/fonts/`.
 - CI can boot an emulator and screenshot every screen over made-up notes (job `screens`, artifact `screens`,
-  plus `crashes.txt` and `frames.txt`). It's paused on pushes: it runs only when started by hand (workflow_dispatch). The hooks live only in `app/src/debug` (`DebugHooks`); release builds
+  plus `crashes.txt` and `frames.txt`). It's paused on pushes: it runs only when started by hand (workflow_dispatch), with no build job or release (the push did those); its emulator boots while it builds the debug app. Give it `shots` (names from screens.sh, `swipe_video` for a recorded card swipe) to photograph only those: about 4 minutes instead of 12. The hooks live only in `app/src/debug` (`DebugHooks`); release builds
   get the no-op in `app/src/release`. Add new screens to `.github/screens.sh`.
 - Local check (if an Android SDK is around): `./gradlew testReleaseUnitTest assembleRelease`.
 

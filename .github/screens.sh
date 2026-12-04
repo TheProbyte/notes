@@ -30,8 +30,44 @@ shot() {
   echo "shot $1"
 }
 
+# What went wrong, if anything did.
+crashes() {
+  "$A" logcat -d -b crash > "$OUT/crashes.txt" || true
+  "$A" logcat -d | grep -E "AndroidRuntime|FATAL|$P" | tail -300 > "$OUT/log.txt" || true
+  "$A" shell run-as $P cat files/crash.txt >> "$OUT/crashes.txt" 2>/dev/null || true
+  cat "$OUT/crashes.txt"
+}
+start() { wake; "$A" shell am start -n $P/.MainActivity --es shot "$1" > /dev/null; sleep "${2:-3}"; }
+speed() { for k in window_animation_scale transition_animation_scale animator_duration_scale; do "$A" shell settings put global "$k" "$1"; done; }
+
+# A card swiped off the board, slowly then let go, recorded at normal speed (to look at frame by frame).
+swipe_video() {
+  speed 1
+  start board 3
+  "$A" shell screenrecord --time-limit 5 --bit-rate 12000000 /sdcard/swipe.mp4 &
+  local rec=$!
+  sleep 1
+  "$A" shell input swipe 200 1700 760 1700 1400
+  wait $rec || true
+  sleep 1
+  "$A" pull /sdcard/swipe.mp4 "$OUT/swipe.mp4" || true
+  speed 0
+}
+
 "$A" shell am start -n $P/.MainActivity > /dev/null
 sleep 6
+
+# Only the screens asked for (SHOTS="tap_off photo_top"), each given the longest wait any needs.
+if [ -n "${SHOTS:-}" ]; then
+  for s in $SHOTS; do
+    case "$s" in
+      swipe_video) swipe_video ;;
+      *) shot "$s" 6 ;;
+    esac
+  done
+  crashes
+  exit 0
+fi
 for s in board board_one select search plus places ring_places label reminders archive trash note note_format list photo voice recording reminder typing smart find mixed suggest sum pick pick_drawing draw colour more add new image crop pill settings settings_look settings_backup settings_updates settings_search search_open wall wall_look plain gif_trim video_gif photo_zoom transcript board_sort places_smart board_compact drag_card merge card_menu labels_colour locked; do
   shot "$s"
 done
@@ -84,27 +120,14 @@ measure() {
     "$A" shell dumpsys gfxinfo $P | grep -E "Total frames rendered|Janky frames|percentile" | head -8
   } >> "$OUT/frames.txt"
 }
-start() { wake; "$A" shell am start -n $P/.MainActivity --es shot "$1" > /dev/null; sleep "${2:-3}"; }
 scroll_board() {
   for i in 1 2 3; do "$A" shell input swipe 540 1600 540 600 220; sleep 0.9; done
   for i in 1 2 3; do "$A" shell input swipe 540 600 540 1600 220; sleep 0.9; done
 }
 start board 3; measure board_scroll scroll_board
 measure note_open_close start motion_open 9
-# A card swiped off the board, slowly then let go, recorded at normal speed (to look at frame by frame).
-start board 3
-"$A" shell screenrecord --time-limit 5 --bit-rate 12000000 /sdcard/swipe.mp4 &
-rec=$!
-sleep 1
-"$A" shell input swipe 200 1700 760 1700 1400
-wait $rec || true
-sleep 1
-"$A" pull /sdcard/swipe.mp4 "$OUT/swipe.mp4" || true
+swipe_video
 for k in window_animation_scale transition_animation_scale animator_duration_scale; do "$A" shell settings put global "$k" 0; done
 cat "$OUT/frames.txt"
 
-# What went wrong, if anything did.
-"$A" logcat -d -b crash > "$OUT/crashes.txt" || true
-"$A" logcat -d | grep -E "AndroidRuntime|FATAL|$P" | tail -300 > "$OUT/log.txt" || true
-"$A" shell run-as $P cat files/crash.txt >> "$OUT/crashes.txt" 2>/dev/null || true
-cat "$OUT/crashes.txt"
+crashes
