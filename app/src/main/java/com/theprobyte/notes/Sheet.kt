@@ -737,8 +737,8 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
             for (t in tiles) strip.addView(Tile(ctx, t) { close(); t.run() }, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
             card.addView(strip, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
             lines.add(strip)
-            val rule = View(ctx).apply { setBackgroundColor(Retro.withAlpha(Retro.INK, 0.08f)) }
-            card.addView(rule, LinearLayout.LayoutParams(Ui.MATCH, d.toInt().coerceAtLeast(1)).apply {
+            // A rule under the tiles only when rows follow.
+            if (rows.isNotEmpty()) card.addView(View(ctx).apply { setBackgroundColor(Retro.withAlpha(Retro.INK, 0.08f)) }, LinearLayout.LayoutParams(Ui.MATCH, d.toInt().coerceAtLeast(1)).apply {
                 topMargin = (4 * d).toInt(); bottomMargin = (4 * d).toInt(); leftMargin = (14 * d).toInt(); rightMargin = (14 * d).toInt()
             })
         }

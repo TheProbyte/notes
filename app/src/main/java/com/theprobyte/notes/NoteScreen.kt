@@ -73,8 +73,8 @@ fun noteField(e: EditText, hint: String, sp: Float, multiline: Boolean) {
  * frosts behind it) and shrinks back into it when you leave; a new note grows out of the + button.
  *
  * The title, then its words, lists and canvases ([BlockEditor]) fill the page. The dock at the bottom
- * holds undo and redo, when it was last edited, and the options button: tap it for everything you
- * can add or do, or hold it and slide to one. Select some words and the formatting row slides in;
+ * holds undo and redo, a grab bar over when it was last edited (tap it or pull it up for everything about
+ * the note: [NotePanel]), and the + (tap it for what you can add, or hold it and slide to one). Select some words and the formatting row slides in;
  * pick a photo and the dock holds what you can do to it; draw, and it holds the pens.
  * Changes keep themselves as you type. Swipe back (or the faint arrow at the top) to leave.
  */
@@ -155,7 +155,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private val undoTool = GlyphTap(context, Glyphs.G.UNDO) { undo() }
     private val redoTool = GlyphTap(context, Glyphs.G.REDO) { redo() }
     private val edited = Ui.text(context, "", 12.5f, Fonts.body, Retro.FAINT)
-    private val options = RoundButton(context, Glyphs.G.MORE, filled = true) { options(it) }.apply { size = 58 }
+    private val plus = RoundButton(context, Glyphs.G.PLUS, filled = true) { addMenu(it) }.apply { size = 58 }
     private val pens = ArrayList<PenChip>()
     private val dots = ArrayList<PenChip>()
     private val drawUndo = GlyphTap(context, Glyphs.G.UNDO) { undo() }
@@ -586,7 +586,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             return
         }
 
-        // The usual row: undo and redo on the left, when it was edited in the middle, the options on the right.
+        // The usual row: undo and redo on the left, the grab bar (over when it was edited) in the middle, the + on the right.
         undoPill.background = Glass(22 * d, d, null, Glass.Depth.WELL)
         undoPill.setPadding((4 * d).toInt(), (2 * d).toInt(), (4 * d).toInt(), (2 * d).toInt())
         undoPill.addView(undoTool, LinearLayout.LayoutParams((42 * d).toInt(), (40 * d).toInt()))
@@ -594,11 +594,11 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         val mid = Gravity.CENTER_VERTICAL
         toolsRow.addView(undoPill, FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.START or mid))
         edited.gravity = Gravity.CENTER
-        toolsRow.addView(edited, FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.CENTER))
-        toolsRow.addView(options, FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.END or mid))
+        toolsRow.addView(Grab(context, edited) { openPanel() }, FrameLayout.LayoutParams((150 * d).toInt(), (58 * d).toInt(), Gravity.CENTER))
+        toolsRow.addView(plus, FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.END or mid))
         toolsRow.minimumHeight = (58 * d).toInt()
         dock.addView(toolsRow, Ui.lp())
-        Hold.attach(options) { x, y -> openRing(x, y) }
+        Hold.attach(plus) { x, y -> openRing(x, y) }
 
         // Something picked on a canvas: its tools (see fillPickRow).
         photoRow.gravity = Gravity.CENTER_VERTICAL
@@ -713,10 +713,10 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         f.requestLayout()
     }
 
-    // ---- The options button: tap for the menu, hold for the ring ----
+    // ---- The +: tap for what you can add, hold for the ring; the grab bar for the panel ----
 
-    private fun options(anchor: View) {
-        editor.current()
+    private fun addMenu(anchor: View) {
+        if (menu != null) return
         host.hideKeyboard()
         val inList = editor.current()?.let { f -> note.blocks.firstOrNull { it.id == f.block }?.kind == Block.LIST } == true
         val tiles = listOf(
@@ -726,24 +726,34 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             MenuPop.Row("Draw", Glyphs.G.BRUSH, 0xFFC98BB0.toInt()) { draw() },
             MenuPop.Row("Voice", Glyphs.G.MIC, Retro.AVOCADO) { record() },
         )
-        val rows = ArrayList<MenuPop.Row>()
-        rows.add(MenuPop.Row(if (note.remindAt > 0) "Change the reminder" else "Remind me", Glyphs.G.BELL) { reminder() })
-        rows.add(MenuPop.Row("Colour", Glyphs.G.PALETTE) { colour() })
-        rows.add(MenuPop.Row("Labels", Glyphs.G.LABEL) { labels() })
-        rows.add(MenuPop.Row(if (note.pinned) "Unpin" else "Pin", if (note.pinned) Glyphs.G.PIN_FILLED else Glyphs.G.PIN) { pin(!note.pinned) })
-        rows.add(MenuPop.Row(if (note.archived) "Unarchive" else "Archive", if (note.archived) Glyphs.G.UNARCHIVE else Glyphs.G.ARCHIVE) { archive(!note.archived) })
-        rows.add(MenuPop.Row("Make a copy", Glyphs.G.COPY) { copyNote() })
-        rows.add(MenuPop.Row("Send", Glyphs.G.SHARE) { share() })
-        rows.add(MenuPop.Row("Find in note", Glyphs.G.FIND) { openFind() })
-        // A long note with headings: a list of them to jump to.
-        if (headings().size >= 2) rows.add(MenuPop.Row("Jump to", Glyphs.G.HEADING) { post { jumpMenu() } })
-        rows.add(MenuPop.Row(if (note.locked) "Take the lock off" else "Lock", if (note.locked) Glyphs.G.LOCK_OPEN else Glyphs.G.LOCK) { saveNow(); Locks.setLocked(host, note, !note.locked) })
-        rows.add(MenuPop.Row("History", Glyphs.G.HISTORY) { history() })
-        rows.add(MenuPop.Row("Save as PDF", Glyphs.G.DOWNLOAD) { saveOut(pdf = true) })
-        rows.add(MenuPop.Row("Save as Markdown", Glyphs.G.DOWNLOAD) { saveOut(pdf = false) })
-        rows.add(MenuPop.Row("Move to trash", Glyphs.G.TRASH, Retro.BRICK, holdMs = 600L) { toTrash() })
-        menu = MenuPop(context, anchor, rows, { host.note(it) }, { menu = null }, tiles)
+        menu = MenuPop(context, anchor, emptyList(), { host.note(it) }, { menu = null }, tiles)
         menu?.open(this)
+    }
+
+    /** Everything about the note, pulled up from the dock. */
+    private fun openPanel() {
+        if (sheet?.parent != null || menu != null) return
+        editor.current()
+        host.hideKeyboard()
+        val p = NotePanel(context, note, object : NotePanel.Does {
+            override fun colour(c: Int) { setColour(c) }
+            override fun reminder() = this@NoteScreen.reminder()
+            override fun labels() = this@NoteScreen.labels()
+            override fun pin(on: Boolean) = this@NoteScreen.pin(on)
+            override fun archive(on: Boolean) = this@NoteScreen.archive(on)
+            override fun send() = share()
+            override fun find() = openFind()
+            override fun copy() = copyNote()
+            override fun lock(on: Boolean) { saveNow(); Locks.setLocked(host, note, on) }
+            override fun history() = this@NoteScreen.history()
+            override fun jumpTo() = jumpMenu()
+            override fun saveOut(pdf: Boolean) = this@NoteScreen.saveOut(pdf)
+            override fun trash() = toTrash()
+            override fun say(s: String) = host.note(s)
+        }) { }
+        sheet = p
+        addView(p, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
+        p.open()
     }
 
     private fun openRing(x: Float, y: Float): ThumbRing {
@@ -751,12 +761,10 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         r = ThumbRing(context, "Add", listOf(
             ThumbRing.Action("List", Glyphs.G.CHECKLIST, Retro.TEAL) { editor.toggleList() },
             ThumbRing.Action("Photo", Glyphs.G.IMAGE, Retro.ORANGE) { choosePhotos() },
+            ThumbRing.Action("Camera", Glyphs.G.CAMERA, Retro.MUSTARD) { takePhoto() },
             ThumbRing.Action("Draw", Glyphs.G.BRUSH, 0xFFC98BB0.toInt()) { draw() },
             ThumbRing.Action("Voice note", Glyphs.G.MIC, Retro.AVOCADO) { record() },
-            ThumbRing.Action("Remind me", Glyphs.G.BELL, Retro.MUSTARD) { reminder() },
-            ThumbRing.Action("Colour", Glyphs.G.PALETTE, Retro.BRICK) { colour() },
-        ) + (if (headings().size >= 2) listOf(ThumbRing.Action("Jump to", Glyphs.G.HEADING, Retro.TEAL) { post { jumpMenu() } }) else emptyList())
-        ) { if (ring === r) { ring = null; Motion.blurBehind(page, false) } }
+        )) { if (ring === r) { ring = null; Motion.blurBehind(page, false) } }
         ring?.close()
         editor.current()
         host.hideKeyboard()
@@ -773,7 +781,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     /** The note's headings (big and small), in order. */
     private fun headings(): List<Block> = note.blocks.filter { it.kind == Block.TEXT && (it.style == Block.H1 || it.style == Block.H2) && it.text.isNotBlank() }
 
-    /** The headings in a list over the options button; tap one and the note scrolls it to near the top. */
+    /** The headings in a list over the + button; tap one and the note scrolls it to near the top. */
     private fun jumpMenu() {
         if (menu != null) return
         editor.flush()
@@ -783,7 +791,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         }
         if (rows.isEmpty()) return
         host.hideKeyboard()
-        menu = MenuPop(context, options, rows, { host.note(it) }, { menu = null })
+        menu = MenuPop(context, plus, rows, { host.note(it) }, { menu = null })
         menu?.open(this)
     }
 
@@ -1126,13 +1134,15 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
 
     private fun colour() {
         host.hideKeyboard()
-        sheet = Sheets.colour(host, this, note.color) { c ->
-            note.color = c
-            glow.color = NoteColor.ALL.getOrElse(c) { 0 }
-            page.invalidate()
-            invalidate()
-            keepMeta()
-        }
+        sheet = Sheets.colour(host, this, note.color) { c -> setColour(c) }
+    }
+
+    private fun setColour(c: Int) {
+        note.color = c
+        glow.color = NoteColor.ALL.getOrElse(c) { 0 }
+        page.invalidate()
+        invalidate()
+        keepMeta()
     }
 
     private fun labels() {
@@ -1168,14 +1178,14 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         host.undo.show("Copied") { Store.deleteForever(context, c) }
     }
 
-    /** Send: as words, as a PDF, or with its voice notes (a small menu from the options button; see [Send]). */
+    /** Send: as words, as a PDF, or with its voice notes (a small menu from the + button; see [Send]). */
     private fun share() {
         saveNow()
-        Send.choose(host, this, options, note)
+        Send.choose(host, this, plus, note)
     }
 
     /** The Send menu, open (for screenshots). */
-    fun demoSend() = Send.menu(host, this, options, note)
+    fun demoSend() = Send.menu(host, this, plus, note)
 
     private fun toTrash() {
         saveNow()
@@ -1895,14 +1905,15 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         showRow(recRow)
     }
     fun demoReminder() = reminder()
-    fun demoMore() = options(options)
+    fun demoMore() = openPanel()
+    fun demoAdd() = addMenu(plus)
     /** For screenshots: a long note's headings, to jump to. */
     fun demoJump() = jumpMenu()
     fun demoColour() = colour()
     fun demoRing() {
         val a = IntArray(2)
-        options.getLocationOnScreen(a)
-        val r = openRing(a[0] + options.width / 2f, a[1] + options.height / 2f)
+        plus.getLocationOnScreen(a)
+        val r = openRing(a[0] + plus.width / 2f, a[1] + plus.height / 2f)
         r.postDelayed({ r.demoHover(2) }, 500)
     }
     /** For screenshots: the first photo picked, its frame and corners showing. */
