@@ -184,6 +184,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private var stale = false
     private val listen: () -> Unit = { if (host.top() === this) refreshSoon() else stale = true }
     private var landingId: String? = null
+    private val searchLater = Runnable { refresh() }
 
     override val way: Way get() = Way.FADE
 
@@ -254,7 +255,9 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 filter = filter.copy(query = s?.toString().orEmpty())
-                refresh()
+                // Typing quickly, the board waits for a pause (80 ms) before it looks again.
+                removeCallbacks(searchLater)
+                postDelayed(searchLater, 80)
             }
         })
         searchField.setOnFocusChangeListener { _, has -> if (has && !searchOpen) openSearch(); showKinds(has || filter.searching) }

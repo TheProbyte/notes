@@ -137,6 +137,8 @@ object Search {
         for (b in n.blocks) when (b.kind) {
             Block.TEXT -> if (b.text.isNotBlank()) out.add(Field(WORDS, b.id, null, b.text))
             Block.LIST -> for (it in b.items) if (it.text.isNotBlank()) out.add(Field(ITEM, b.id, it.id, it.text, it.checked))
+            // Words placed on a canvas.
+            Block.CANVAS -> for (c in b.captions) if (c.text.isNotBlank()) out.add(Field(CAPTION, b.id, c.id, c.text))
         }
         for (l in n.labels) out.add(Field(LABEL, null, null, l))
         // What its voice notes say.
@@ -150,32 +152,118 @@ object Search {
         while (i >= 0) { out.add(intArrayOf(i, i + w.length)); i = f.folded.indexOf(w, i + w.length) }
     }
 
+    /** A note's words, folded once and kept until the note changes; and the last search's answer for it. */
+    private class Folded(val note: Note, val rev: Int, val locked: Boolean, val fields: List<Field>) {
+        var query: String? = null
+        var match: Match? = null
+    }
+    private val folded = HashMap<String, Folded>()
+
+    /** [n]'s pieces of words, from what was kept for it unless it has changed since. */
+    private fun folded(n: Note): Folded {
+        val f = folded[n.id]
+        if (f != null && f.note === n && f.rev == n.rev && f.locked == n.locked) return f
+        return Folded(n, n.rev, n.locked, fields(n)).also { folded[n.id] = it }
+    }
+
+    /** Forgets what was kept for notes no longer here. */
+    fun forget(keep: Collection<Note>) {
+        if (folded.size <= keep.size + 50) return
+        val ids = keep.map { it.id }.toHashSet()
+        folded.keys.retainAll(ids)
+    }
+
+    /** Only words this long are found with a letter wrong, missing or extra. */
+    const val FORGIVE = 5
+
     /**
-     * Every word of [query] appears somewhere in the note (title, text, list items, labels or what its voice
-     * notes say), in any order; null if not. A locked note is found by its title only: what's in it stays out of search.
+     * Where [w] is in [t] with exactly one letter wrong, missing or extra (start and end pairs, in [t],
+     * none overlapping). Found by the usual way of matching inside longer text, one column at a time.
+     */
+    fun near(t: String, w: String, out: MutableList<IntArray>) {
+        val m = w.length
+        if (m < FORGIVE || t.length < m - 1) return
+        // One change leaves one half of the word as it was: no use looking where neither half is.
+        if (!t.contains(w.substring(0, m / 2)) && !t.contains(w.substring(m / 2))) return
+        var cost = IntArray(m + 1) { it }
+        var from = IntArray(m + 1)
+        var nc = IntArray(m + 1)
+        var nf = IntArray(m + 1)
+        var best = -1
+        var bestCost = 9
+        var bestStart = 0
+        for (j in 1..t.length) {
+            nc[0] = 0; nf[0] = j
+            val c = t[j - 1]
+            for (i in 1..m) {
+                val sub = cost[i - 1] + if (w[i - 1] == c) 0 else 1
+                val del = cost[i] + 1
+                val ins = nc[i - 1] + 1
+                if (sub <= del && sub <= ins) { nc[i] = sub; nf[i] = from[i - 1] }
+                else if (ins <= del) { nc[i] = ins; nf[i] = nf[i - 1] }
+                else { nc[i] = del; nf[i] = from[i] }
+            }
+            val k = nc[m]
+            // A run of ends next to each other is one place: keep its best.
+            if (k <= 1) {
+                if (best >= 0 && nf[m] < best) {
+                    if (k < bestCost || (k == bestCost && j - nf[m] == m)) { best = j; bestCost = k; bestStart = nf[m] }
+                } else {
+                    if (best >= 0 && bestCost == 1) out.add(intArrayOf(bestStart, best))
+                    best = j; bestCost = k; bestStart = nf[m]
+                }
+            }
+            var x = cost; cost = nc; nc = x
+            x = from; from = nf; nf = x
+        }
+        if (best >= 0 && bestCost == 1) out.add(intArrayOf(bestStart, best))
+        // A word found with a letter forgiven is lit whole.
+        for (p in out) {
+            while (p[0] > 0 && t[p[0] - 1].isLetterOrDigit()) p[0]--
+            while (p[1] < t.length && t[p[1]].isLetterOrDigit()) p[1]++
+        }
+    }
+
+    /**
+     * Every word of [query] appears somewhere in the note (title, words, list items, words on a canvas, labels
+     * or what its voice notes say), in any order; null if not. A word of 5 letters or more is also found with
+     * one letter wrong, missing or extra, if it isn't there as typed. A locked note is found by its title
+     * only: what's in it stays out of search.
      */
     fun match(n: Note, query: String): Match? {
-        val words = words(query)
-        val fields = fields(n)
+        val kept = folded(n)
+        if (kept.query == query) return kept.match
+        val m = find(kept.fields, words(query))
+        kept.query = query
+        kept.match = m
+        return m
+    }
+
+    private fun find(fields: List<Field>, words: List<String>): Match? {
         if (words.isEmpty()) return Match(fields, emptyList(), 0, 0)
         val hits = ArrayList<Hit>()
         var titled = 0
+        var fuzzy = 0
         val tmp = ArrayList<IntArray>()
         for (w in words) {
             var found = false
-            for (f in fields) {
-                tmp.clear()
-                spots(f, w, tmp)
-                if (tmp.isEmpty()) continue
-                if (!found && f.where == TITLE) titled++
-                found = true
-                for (s in tmp) hits.add(Hit(f, f.start(s[0]), f.end(s[1])))
+            for (pass in 0..1) {
+                if (pass == 1 && (found || w.length < FORGIVE)) break
+                for (f in fields) {
+                    tmp.clear()
+                    if (pass == 0) spots(f, w, tmp) else near(f.folded, w, tmp)
+                    if (tmp.isEmpty()) continue
+                    if (!found && f.where == TITLE) titled++
+                    found = true
+                    for (s in tmp) hits.add(Hit(f, f.start(s[0]), f.end(s[1])))
+                }
+                if (pass == 1 && found) fuzzy++
             }
             if (!found) return null
         }
         val order = fields.withIndex().associate { it.value to it.index }
         hits.sortWith(compareBy<Hit> { order[it.field] }.thenBy { it.start })
-        return Match(fields, hits, 0, titled)
+        return Match(fields, hits, fuzzy, titled)
     }
 
     fun matches(n: Note, query: String): Boolean = words(query).isEmpty() || match(n, query) != null
@@ -216,6 +304,7 @@ object Search {
         val phrase = fold(query.trim()).replace(Regex("\\s+"), " ")
         spots(f, phrase, out)
         if (out.isEmpty() && words.size > 1) for (w in words) spots(f, w, out)
+        if (out.isEmpty()) for (w in words) near(f.folded, w, out)
         return out.map { intArrayOf(f.start(it[0]), f.end(it[1])) }.sortedBy { it[0] }
             .fold(ArrayList<IntArray>()) { acc, s -> if (acc.isNotEmpty() && s[0] < acc.last()[1]) acc.last()[1] = maxOf(acc.last()[1], s[1]) else acc.add(s); acc }
     }
@@ -262,6 +351,11 @@ object Search {
      */
     fun board(all: Collection<Note>, f: Filter, sort: Int = Sort.EDITED): List<Note> {
         val list = all.filter { shows(it, f) }
+        forget(all)
+        // Searching for words: notes with every word as typed first, then those with words in their titles.
+        if (words(f.query).isNotEmpty()) return list.sortedWith(compareBy<Note> { match(it, f.query)?.fuzzy ?: 9 }
+            .thenByDescending { match(it, f.query)?.titled ?: 0 }
+            .thenByDescending { it.pinned && !it.archived }.then(Sort.by(sort)))
         return when (f.place) {
             Filter.Place.REMINDERS -> list.sortedBy { it.remindAt }
             Filter.Place.TRASH -> list.sortedByDescending { it.trashed }
