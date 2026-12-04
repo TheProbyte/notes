@@ -53,8 +53,13 @@ object Export {
 
     // ---- Markdown ----
 
-    /** [n] as Markdown: the title as `# `, headings below it, quotes, dividers, `- [ ]` lists, bold and italic, photos as `![photo](name)`. */
-    fun markdown(n: Note): String {
+    /**
+     * [n] as Markdown: the title as `# `, headings below it, quotes, dividers, `- [ ]` lists, bold and
+     * italic, photos as `![photo](name)`. With [media] (a folder beside it), photos point into it and
+     * each voice note is linked there too, its words under it.
+     */
+    fun markdown(n: Note, media: String? = null): String {
+        val dir = if (media == null) "" else "$media/"
         val parts = ArrayList<String>()
         if (n.title.isNotBlank()) parts.add("# " + n.title.trim().replace('\n', ' '))
         for (b in n.blocks) when (b.kind) {
@@ -76,13 +81,79 @@ object Export {
             Block.RULE -> parts.add("---")
             Block.CANVAS -> {
                 val lines = ArrayList<String>()
-                for (p in b.pics) n.attachment(p.id)?.let { lines.add("![photo](${it.file})") }
+                for (p in b.pics) n.attachment(p.id)?.let { lines.add("![photo]($dir${it.file})") }
                 for (c in b.captions) if (c.text.isNotBlank()) lines.add(escape(c.text.trim()).replace("\n", "  \n"))
                 if (lines.isNotEmpty()) parts.add(lines.joinToString("\n\n"))
             }
         }
-        for (v in n.voices) if (v.transcript.isNotBlank()) parts.add("*Voice note:* " + escape(v.transcript.trim()))
+        for (v in n.voices) {
+            if (media != null) parts.add("[Voice note, ${clock(v.ms)}]($dir${v.file})")
+            if (v.transcript.isNotBlank()) parts.add("*Voice note:* " + escape(v.transcript.trim()))
+        }
         return parts.joinToString("\n\n") + "\n"
+    }
+
+    private fun clock(ms: Long): String { val s = ms / 1000; return "${s / 60}:${(s % 60).toString().padStart(2, '0')}" }
+
+    // ---- Every note as Markdown, into a folder ----
+
+    /**
+     * Settings › Backups › Save everything as Markdown: a folder you pick gets one .md file per note
+     * (the trash left out) and a media folder beside them with their photos and voice notes, linked from
+     * each file. Locked notes go too only if you unlock with your fingerprint as it starts.
+     */
+    fun saveAll(host: MainActivity) {
+        host.openFolder { tree ->
+            if (tree == null || tree == Uri.EMPTY) return@openFolder
+            val anyLocked = Store.all().any { it.locked && !it.inTrash && it.sealed == null }
+            if (!anyLocked) { writeAll(host, tree, false); return@openFolder }
+            Locks.unlock(host, "Include locked notes?", cancelled = { writeAll(host, tree, false) }) { writeAll(host, tree, true) }
+        }
+    }
+
+    private fun writeAll(host: MainActivity, tree: Uri, withLocked: Boolean) {
+        val notes = Store.all().filter { !it.inTrash && it.sealed == null && (withLocked || !it.locked) }.map { it.copy() }
+        val left = Store.all().count { !it.inTrash && it.locked && !withLocked }
+        val app = host.applicationContext
+        host.note("Saving…")
+        Thread {
+            var saved = 0
+            val ok = try {
+                val root = Docs.root(tree)
+                val there = Docs.list(app, tree, root)
+                val media = Docs.dir(app, tree, root, Backup.MEDIA)
+                val mediaThere = Docs.list(app, tree, media)
+                val have = mediaThere.map { it.name }.toHashSet()
+                val names = HashSet<String>()
+                for (n in notes) {
+                    val name = uniqueName(fileName(n), names) + ".md"
+                    val md = markdown(n, Backup.MEDIA)
+                    Docs.write(app, root, name, "text/markdown", there) { it.write(md.toByteArray()) }
+                    for (a in n.attachments) {
+                        if (!BackupFormat.safeName(a.file) || !have.add(a.file)) continue
+                        val f = Media.file(app, a.file)
+                        if (f.exists()) Docs.write(app, media, a.file, Media.mime(a.file), mediaThere) { o -> f.inputStream().use { it.copyTo(o) } }
+                    }
+                    saved++
+                }
+                true
+            } catch (e: Exception) { false }
+            host.runOnUiThread {
+                host.undo.note(when {
+                    !ok && saved == 0 -> "Couldn't write to that folder"
+                    !ok -> "Saved $saved notes, then the folder stopped taking them"
+                    else -> "Saved $saved ${if (saved == 1) "note" else "notes"} as Markdown" + if (left > 0) " ($left locked left out)" else ""
+                }, 4000L)
+            }
+        }.start()
+    }
+
+    /** [base], or "[base] 2", "[base] 3"… if it's been used already. */
+    fun uniqueName(base: String, used: MutableSet<String>): String {
+        var name = base
+        var k = 2
+        while (!used.add(name.lowercase())) name = "$base ${k++}"
+        return name
     }
 
     /** Lines an older note made into headings with a heading span get Markdown's heading marks. */

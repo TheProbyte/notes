@@ -44,6 +44,7 @@ object SettingsIndex {
         Entry(SettingsPage.LABELS, "labels", "Labels", "labels tags rename delete new"),
         Entry(SettingsPage.BACKUP, "auto", "Daily backups", "backup automatic folder daily syncthing"),
         Entry(SettingsPage.BACKUP, "last", "Last backup", "backup last result stopped failed worked error"),
+        Entry(SettingsPage.BACKUP, "markdown", "Save everything as Markdown", "markdown md export folder files text obsidian all"),
         Entry(SettingsPage.BACKUP, "password", "Backup password", "backup password lock locked encrypt seal secret key"),
         Entry(SettingsPage.BACKUP, "save", "Save a backup", "backup save export zip file"),
         Entry(SettingsPage.BACKUP, "restore", "Restore from a backup", "restore import backup zip"),
@@ -543,7 +544,8 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
             keep("save", SettingsUi.link(context, "Save a backup…", "One zip with every note, photo, setting and the last 7 days of history, wherever you pick") { saveCopy() }),
             keep("restore", SettingsUi.link(context, "Restore from a backup…", "Adds what's missing; a note in both keeps the newer copy. Your settings come back too") { restore() }),
         )
-        gap()
+        group(keep("markdown", SettingsUi.link(context, "Save everything as Markdown…", "One .md file per note in a folder you pick, photos and voice notes beside them") { Export.saveAll(host) }))
+        list.addView(note("Readable by any notes app, for keeping or moving elsewhere. Locked notes go too only if you unlock with your fingerprint as it starts."), Ui.lp())
         // The backup password: locked notes go into backups sealed with it.
         val has = Backup.hasPassword(context)
         val waiting = Backup.waiting().size

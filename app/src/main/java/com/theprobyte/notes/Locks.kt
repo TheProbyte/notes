@@ -26,8 +26,8 @@ object Locks {
     fun canAsk(a: Activity): Boolean =
         a.getSystemService(BiometricManager::class.java)?.canAuthenticate(ALLOWED) == BiometricManager.BIOMETRIC_SUCCESS
 
-    /** Asks for your fingerprint (or the phone's PIN, pattern or password); [done] only if it's you. */
-    fun unlock(activity: Activity, title: String, done: () -> Unit) {
+    /** Asks for your fingerprint (or the phone's PIN, pattern or password); [done] only if it's you, [cancelled] if not. */
+    fun unlock(activity: Activity, title: String, cancelled: () -> Unit = {}, done: () -> Unit) {
         if (asking) return
         if (!canAsk(activity)) {
             // A phone with no screen lock has nothing to ask for: the note opens rather than being lost behind it.
@@ -51,6 +51,7 @@ object Locks {
 
                 override fun onAuthenticationError(code: Int, message: CharSequence?) {
                     asking = false
+                    cancelled()
                     // Closed by you: nothing to say.
                     if (code == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED || code == BiometricPrompt.BIOMETRIC_ERROR_CANCELED) return
                     (activity as? MainActivity)?.note(message?.toString()?.takeIf { it.isNotBlank() } ?: "Couldn't unlock it")
@@ -59,6 +60,7 @@ object Locks {
         } catch (e: RuntimeException) {
             asking = false
             (activity as? MainActivity)?.note("Couldn't ask for your fingerprint")
+            cancelled()
         }
     }
 
