@@ -142,6 +142,11 @@ object DebugHooks {
             "find" -> open(a, "Sunday plan") { it.demoFind("the") }
             "mixed" -> open(a, "Weekend away")
             "pick" -> open(a, "Coast walk") { it.demoPick() }
+            // The page: a photo on the right with the words beside it; a video framed beside words; Crop straight to cropping; a line far down.
+            "page_side" -> open(a, "Coast walk") { it.demoSide() }
+            "page_video" -> open(a, "Sunday plan") { it.demoVideo() }
+            "crop_straight" -> open(a, "Coast walk") { it.demoCropStraight() }
+            "tap_below" -> open(a, "Sunday plan") { it.demoTapBelow() }
             "draw" -> open(a, "Weekend away") { it.demoDraw() }
             "pick_drawing" -> open(a, "Weekend away") { it.demoPickDrawing() }
             "gif_trim" -> open(a, "Little wave") { n -> val i = ImageScreen(a, n.note, n.note.images.first(), false); a.push(i); i.postDelayed({ i.demoTrim() }, 900) }
