@@ -227,7 +227,9 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         morePhotos = (pics.size - 1).coerceAtLeast(0)
         photoH = cover?.let { a -> (w * Arrange.aspect(a)).coerceIn(w * 0.62f, w * 0.95f).toInt() }
             ?: art?.let { b -> (w * Arrange.bottom(b, n).coerceIn(0.3f, 1.3f)).toInt() } ?: 0
-        title = n.title.takeIf { it.isNotBlank() }?.let { sl(titleText(it), titlePaint, inner, 3, 1.05f) }
+        // A card with a photo stays about square: a shorter title and fewer lines under the photo.
+        val photo = cover != null
+        title = n.title.takeIf { it.isNotBlank() }?.let { sl(titleText(it), titlePaint, inner, if (photo) 2 else 3, 1.05f) }
         rows.clear()
         // Searching: the line the words were found on, lit, instead of the note's words.
         val snip = found?.let { Search.snippet(it) }
@@ -242,7 +244,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         }
         // Words and lists in the order they come, until the card is full.
         val ticked = NotesApp.prefs(context).tickedToBottom
-        var lines = maxBodyLines
+        var lines = if (photo) minOf(maxBodyLines, 2) else maxBodyLines
         var shownItems = 0
         for (b in n.blocks) {
             if (lines <= 0 || snip != null) break
@@ -348,13 +350,15 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         if (compact) { setMeasuredDimension(w, (54 * d).toInt()); return }
         var h = 0f
         val bodyish = title != null || rows.isNotEmpty() || voiced() || meta.isNotEmpty()
-        h += photoH
         if (bodyish) h += pad - (if (photoH > 0) 2 * d else 0f)
         title?.let { h += it.height + (if (rows.isNotEmpty()) 7 * d else 0f) }
         for (r in rows) h += r.gap + rowHeight(r)
         if (voiced()) h += 10 * d + 30 * d
         if (meta.isNotEmpty()) h += 10 * d + 26 * d
         if (bodyish) h += pad
+        // A photo card is square: the photo takes what the words leave (and all of it with no words).
+        if (cover != null) photoH = if (bodyish) maxOf(w - h, w * 0.42f).toInt() else w
+        h += photoH
         if (photoH > 0 && !bodyish) h = photoH.toFloat()
         // A note that's empty but for colour still shows as a small card.
         setMeasuredDimension(w, maxOf(h.toInt(), (54 * d).toInt()))
