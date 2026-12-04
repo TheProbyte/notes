@@ -74,21 +74,23 @@ object Store {
             var rows = 0
             // Locked notes kept readable (from before they were sealed, or while the key couldn't be had): sealed now.
             val reseal = ArrayList<Note>()
+            // Not every row could even be counted: photos are then never swept (they'd look unused).
+            var broken = false
             try {
-                d.readableDatabase.rawQuery("SELECT id, json FROM notes", null).use { c ->
-                    while (c.moveToNext()) {
-                        rows++
-                        try {
-                            val stored = org.json.JSONObject(c.getString(1))
-                            val n = Note.fromJson(unseal(stored))
-                            read.add(n)
-                            if (n.locked && !Seal.isSealed(stored)) reseal.add(n)
-                        } catch (e: Exception) {
-                            // Kept in the file just as it is (nothing here writes over it), and said so.
-                            lost.add(c.getString(0) ?: "")
-                        }
+                for ((id, json) in storedRows(d.readableDatabase)) {
+                    rows++
+                    try {
+                        val stored = org.json.JSONObject(json ?: throw IllegalStateException())
+                        val n = Note.fromJson(unseal(stored))
+                        read.add(n)
+                        if (n.locked && !Seal.isSealed(stored)) reseal.add(n)
+                    } catch (e: Exception) {
+                        // Kept in the file just as it is (nothing here writes over it), and said so.
+                        lost.add(id)
                     }
                 }
+            } catch (e: Exception) { broken = true }
+            try {
                 d.readableDatabase.rawQuery("SELECT value FROM meta WHERE key = 'labels'", null).use { c ->
                     if (c.moveToFirst()) JSONArray(c.getString(0)).let { a -> for (i in 0 until a.length()) names.add(a.getString(i)) }
                 }
@@ -114,7 +116,7 @@ object Store {
                 version++
                 purgeTrash(app)
                 // Only when every note was read: a note that couldn't be would look as if its photos were unused.
-                if (rows == read.size) sweepMedia(app)
+                if (!broken && rows == read.size) sweepMedia(app)
                 val w = ArrayList(waiting)
                 waiting.clear()
                 for (f in w) f()
@@ -128,6 +130,33 @@ object Store {
         private set
 
     /**
+     * Every note's row as stored (its id, and its JSON, or null if even that couldn't be read). One very large
+     * note (a long drawing) can be too big for a single read, which used to stop every note after it from
+     * loading: then each note is read on its own, a big one in pieces.
+     */
+    private fun storedRows(w: SQLiteDatabase): List<Pair<String, String?>> {
+        try {
+            val out = ArrayList<Pair<String, String?>>()
+            w.rawQuery("SELECT id, json FROM notes", null).use { c -> while (c.moveToNext()) out.add((c.getString(0) ?: "") to c.getString(1)) }
+            return out
+        } catch (e: Exception) { }
+        val ids = ArrayList<Pair<String, Long>>()
+        w.rawQuery("SELECT id, length(json) FROM notes", null).use { c -> while (c.moveToNext()) ids.add((c.getString(0) ?: "") to c.getLong(1)) }
+        val step = 200_000L
+        return ids.map { (id, len) ->
+            id to try {
+                val sb = StringBuilder()
+                var at = 1L
+                while (at <= len) {
+                    w.rawQuery("SELECT substr(json, ?, ?) FROM notes WHERE id = ?", arrayOf(at.toString(), step.toString(), id)).use { c -> if (c.moveToFirst()) sb.append(c.getString(0)) }
+                    at += step
+                }
+                sb.toString()
+            } catch (e: Exception) { null }
+        }
+    }
+
+    /**
      * On the writer, before anything is read: the first time a new version of Notes opens, a copy of every
      * note just as it was kept ([Safety]). If it can't be written, nothing is marked, so the next start tries again.
      */
@@ -138,8 +167,7 @@ object Store {
             fun meta(k: String): String? = w.rawQuery("SELECT value FROM meta WHERE key = ?", arrayOf(k)).use { c -> if (c.moveToFirst()) c.getString(0) else null }
             val was = meta("app")?.toLongOrNull()
             if (was == now) return
-            val rows = ArrayList<String>()
-            w.rawQuery("SELECT json FROM notes", null).use { c -> while (c.moveToNext()) rows.add(c.getString(0)) }
+            val rows = storedRows(w).mapNotNull { it.second }
             if (rows.isNotEmpty()) {
                 // A locked note still readable in the file (from before sealing) goes into the copy sealed, or not at all.
                 val safe = rows.mapNotNull { r ->
@@ -694,7 +722,18 @@ object Store {
     /** Set by the screen: a write didn't make it (a full phone, say). */
     var onWriteFailed: (() -> Unit)? = null
 
-    private class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 1) {
+    /**
+     * If SQLite ever finds notes.db damaged, Android's own way is to delete it. Here it's moved aside whole
+     * (with its journal), so nothing is thrown away and it can still be got back from.
+     */
+    private val keepAside = android.database.DatabaseErrorHandler { db ->
+        val path = db.path
+        try { db.close() } catch (e: Exception) { }
+        val stamp = System.currentTimeMillis()
+        for (end in listOf("", "-wal", "-shm", "-journal")) File(path + end).let { f -> if (f.exists()) f.renameTo(File("$path.damaged-$stamp$end")) }
+    }
+
+    private class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 1, keepAside) {
         init { setWriteAheadLoggingEnabled(true) }
         override fun onOpen(db: SQLiteDatabase) {
             // Each note's earlier versions (see History): made here, so an older database gets it too.
