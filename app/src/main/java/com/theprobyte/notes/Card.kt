@@ -278,6 +278,8 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         if (items > 0) meta.add(Meta(null, "$ticks of $items", ticks.toFloat() / items))
         // Gone off and not dealt with: in brick, like everything past.
         if (n.remindAt > 0) meta.add(Meta(Glyphs.G.BELL, Reminders.describe(n).substringBefore(" ·"), tint = if (Reminders.overdue(n)) Reminders.PAST else 0))
+        // A YouTube link in it: says so (nothing is loaded on the board).
+        if (YouTube.any(n)) meta.add(Meta(Glyphs.G.PLAY, "Video"))
         for (l in n.labels.take(2)) meta.add(Meta(null, l, tint = Store.labelTint(l)))
         if (n.labels.size > 2) meta.add(Meta(null, "+${n.labels.size - 2}"))
     }
@@ -328,7 +330,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         c.drawArc(arc, -90f, 360f * k.coerceAtMost(1f), false, ink)
     }
 
-    /** The compact line: what it's called, and small marks for a list, photos, a drawing, a voice note and a reminder. */
+    /** The compact line: what it's called, and small marks for a list, photos, a drawing, a voice note, a video and a reminder. */
     private fun layLine() {
         val n = note
         lineTitled = n.title.isNotBlank()
@@ -341,6 +343,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         if (n.images.isNotEmpty()) marks.add(Glyphs.G.IMAGE)
         if (n.drawn) marks.add(Glyphs.G.BRUSH)
         if (n.voices.isNotEmpty()) marks.add(Glyphs.G.MIC)
+        if (YouTube.any(n)) marks.add(Glyphs.G.PLAY)
         if (n.remindAt > 0) marks.add(Glyphs.G.BELL)
     }
 
