@@ -606,6 +606,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         val cellLp = { LinearLayout.LayoutParams(0, (40 * d).toInt(), 1f) }
         for ((kind, s) in listOf(Span.BOLD to "B", Span.ITALIC to "I", Span.UNDERLINE to "U", Span.STRIKE to "S", Span.HIGHLIGHT to "ab", Span.CODE to "<>")) {
             val t = formatCell(s) { format(kind) }
+            t.contentDescription = when (kind) { Span.BOLD -> "Bold"; Span.ITALIC -> "Italic"; Span.UNDERLINE -> "Underline"; Span.STRIKE -> "Struck through"; Span.HIGHLIGHT -> "Highlight"; else -> "Code" }
             when (kind) {
                 Span.BOLD -> t.typeface = Fonts.bodyBold
                 Span.ITALIC -> t.setTypeface(Fonts.body, android.graphics.Typeface.ITALIC)
@@ -657,6 +658,9 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             isHorizontalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
             clipToPadding = false
+            // More off to the side: the edge fades rather than cutting a pill in half.
+            isHorizontalFadingEdgeEnabled = true
+            setFadingEdgeLength((28 * d).toInt())
             addView(listRow)
             visibility = View.GONE
         }
@@ -669,19 +673,22 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             it.setPadding((6 * d).toInt(), 0, (10 * d).toInt(), 0)
             rowsRow.addView(it, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP))
         }
+        rowsRow.addView(formatPill("Done") { rowsList?.clearPicked() }.apply { setTextColor(Retro.DIM) }, pillLp())
         rowsRow.addView(formatPill("Copy") { copyRows(cut = false) }, pillLp())
         rowsRow.addView(formatPill("Cut") { copyRows(cut = true) }, pillLp())
-        rowsTick = formatPill("Tick") { rowsDo { l -> val on = !l.pickedItems().all { it.checked }; l.tickPicked(); if (on) "Ticked" else "Unticked" } }
+        rowsTick = formatPill("Tick") { rowsDo { l -> val on = !l.pickedItems().all { it.checked }; l.tickPicked(); val n = l.pickedItems().size; (if (n == 1) "1 item " else "$n items ") + (if (on) "ticked" else "unticked") } }
         rowsRow.addView(rowsTick, pillLp())
         rowsRow.addView(formatPill("Clean up") { cleanRows() }, pillLp())
         rowsRow.addView(HoldPill(context, "Remove", Retro.BRICK, 600L, { host.note(it) }) {
+            Buzz.buzz(this, Buzz.Kind.CONFIRM)
             rowsDo { l -> val n = l.pickedItems().size; l.removePicked(); if (n == 1) "1 item taken out" else "$n items taken out" }
         }.also { it.setPadding(it.paddingLeft, 0, it.paddingRight, 0) }, pillLp())
-        rowsRow.addView(formatPill("Done") { rowsList?.clearPicked() }.apply { setTextColor(Retro.DIM) }, pillLp())
         val rowsScroll = android.widget.HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
             clipToPadding = false
+            isHorizontalFadingEdgeEnabled = true
+            setFadingEdgeLength((28 * d).toInt())
             addView(rowsRow)
             visibility = View.GONE
         }
@@ -951,12 +958,12 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         val sp = Tidy.Speller(context)
         val before = e.toString()
         val done = { spelled: Int, heard: Boolean ->
-            val words = if (spelled == 1) "1 word" else "$spelled words"
             if (any || spelled > 0) {
                 commit()
                 changed()
-                host.undo.show(if (spelled > 0) "Cleaned up, $words spelled right" else "Cleaned up") { undo() }
-            } else host.note(if (heard) "Already tidy" else "Already tidy. For spelling, turn on Spell checker in the phone's Settings › System › Keyboard")
+                Buzz.buzz(this, Buzz.Kind.CONFIRM)
+                host.undo.show(Tidy.said(spelled)) { undo() }
+            } else host.note(Tidy.already(heard))
         }
         if (!sp.there) { done(0, false); return }
         sp.check(listOf(e.substring(a, b) to kept()), {}) { all ->
@@ -1021,6 +1028,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             override fun send() = share()
             override fun find() = openFind()
             override fun copy() = copyNote()
+            override fun cleanUp() = cleanNote()
             override fun lock(on: Boolean) { saveNow(); Locks.setLocked(host, note, on) }
             override fun history() = this@NoteScreen.history()
             override fun jumpTo() = jumpMenu()
@@ -1248,7 +1256,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
                 editor.unpick()
                 c.requestLayout()
                 canvasChanged()
-                host.undo.show("Drawing taken away") {
+                host.undo.show("Drawing taken out") {
                     c.block.drawings.add(at.coerceIn(0, c.block.drawings.size), t)
                     c.requestLayout(); c.invalidate()
                     canvasChanged()
@@ -1379,7 +1387,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private fun record() {
         if (Voice.recording) return
         host.ask(android.Manifest.permission.RECORD_AUDIO) { ok ->
-            if (!ok) { host.note("Notes needs the microphone to record. Allow it in Android's settings"); return@ask }
+            if (!ok) { host.note("Notes needs the microphone to record. Allow it in the phone's Settings"); return@ask }
             Voice.stopPlaying()
             if (!Voice.start(context, note)) { host.note("The microphone is busy. Try again in a moment"); return@ask }
             Buzz.buzz(this, Buzz.Kind.CONFIRM)
@@ -1456,7 +1464,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         refreshVoices()
         dirty = true
         saveNow()
-        host.undo.show("Voice note removed") {
+        host.undo.show("Voice note taken out") {
             note.attachments.add(at.coerceIn(0, note.attachments.size), a)
             note.blocks.clear()
             note.blocks.addAll(before)
@@ -1479,7 +1487,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private fun reminder() {
         host.hideKeyboard()
         host.ask(android.Manifest.permission.POST_NOTIFICATIONS) { ok ->
-            if (!ok) host.note("Reminders need notifications. Allow them in Android's settings")
+            if (!ok) host.note("Reminders need notifications. Allow them in the phone's Settings")
             sheet = Sheets.reminder(host, this, note) {
                 Reminders.cancel(context, note)
                 if (note.remindAt > 0) Reminders.schedule(context, note)
@@ -1533,7 +1541,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         c.clearReminder()
         Store.put(context, c)
         host.pop()
-        host.undo.show("Copied") { Store.deleteForever(context, c) }
+        host.undo.show("Copy made") { Store.deleteForever(context, c) }
     }
 
     /** Send: as words, as a PDF, or with its voice notes (a small menu over the dock; see [Send]). */
@@ -1560,7 +1568,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         Store.put(context, note, touch = false)
         Reminders.schedule(context, note)
         host.pop()
-        host.undo.show("Restored") { note.trashed = System.currentTimeMillis(); Store.put(context, note, touch = false) }
+        host.undo.show("Brought back") { note.trashed = System.currentTimeMillis(); Store.put(context, note, touch = false) }
     }
 
     private fun deleteForever() {
@@ -1948,7 +1956,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     /** A reminder at [at], from a time in the words, coming round again as [repeat] says ("every monday 8am": weekly). */
     private fun remindAt(at: Long, repeat: Int = Repeat.NONE) {
         host.ask(android.Manifest.permission.POST_NOTIFICATIONS) { ok ->
-            if (!ok) host.note("Reminders need notifications. Allow them in Android's settings")
+            if (!ok) host.note("Reminders need notifications. Allow them in the phone's Settings")
             val was = note.reminder()
             note.clearReminder()
             note.remindAt = at
@@ -2128,7 +2136,46 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         val was = editor.removeTicked(l) ?: return
         val n = was.count { it.checked }
         syncListRow()
-        host.undo.show(if (n == 1) "1 ticked item taken out" else "Ticked items taken out") { editor.restoreItems(l, was); syncListRow() }
+        host.undo.show(if (n == 1) "1 ticked item taken out" else "$n ticked items taken out") { editor.restoreItems(l, was); syncListRow() }
+    }
+
+    /**
+     * Clean up for the whole note (the panel's tile): the title, words and list items, as on the board,
+     * then spelling. One step back with undo.
+     */
+    private fun cleanNote() {
+        if (trash || note.sealed != null) return
+        commit()
+        val was = snap()
+        val work = Note(title = titleField.text.toString())
+        work.blocks = note.blocks.map { Block.fromJson(it.toJson()) }.toMutableList()
+        val ruled = Tidy.note(work)
+        val pieces = Tidy.pieces(work)
+        val sp = Tidy.Speller(context)
+        val finish = { spelled: Int, heard: Boolean ->
+            if (!ruled && spelled == 0) host.note(Tidy.already(heard))
+            // Only onto the note as it was when this started (nothing typed meanwhile).
+            else if (isAttachedToWindow && snap().json == was.json) {
+                val o = org.json.JSONObject(was.json)
+                o.put("title", work.title)
+                o.put("blocks", org.json.JSONArray().apply { for (b in work.blocks) put(b.toJson()) })
+                undos.add(was)
+                redos.clear()
+                put(Snap(o.toString(), null, false, 0))
+                syncUndo()
+                Buzz.buzz(this, Buzz.Kind.CONFIRM)
+                host.undo.show(Tidy.said(spelled)) { undo() }
+            }
+        }
+        if (!sp.there) { finish(0, false); return }
+        sp.check(pieces.map { it.get() to it.kept() }, {}) { all ->
+            var n = 0
+            for ((i, p) in pieces.withIndex()) {
+                val f = all.getOrNull(i).orEmpty()
+                if (f.isNotEmpty()) { p.set(p.get(), f); n += f.size }
+            }
+            finish(n, sp.answered)
+        }
     }
 
     // ---- Rows picked in a list ----
@@ -2175,12 +2222,13 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         val items = l.pickedItems()
         val tidied = items.associate { it.id to Tidy.tidy(it.text) }
         val sp = Tidy.Speller(context)
-        val finish = { fixed: Map<String, String>, spelled: Int ->
+        val finish = { fixed: Map<String, String>, spelled: Int, heard: Boolean ->
             val changedAny = items.any { fixed[it.id] != it.text }
-            if (!changedAny) { l.clearPicked(); host.note("Already tidy") }
-            else rowsDo { it.setTexts(fixed); if (spelled > 0) "Cleaned up, " + (if (spelled == 1) "1 word" else "$spelled words") + " spelled right" else "Cleaned up" }
+            // Nothing to change: the rows stay picked, to do something else with them.
+            if (!changedAny) host.note(Tidy.already(heard))
+            else { Buzz.buzz(this, Buzz.Kind.CONFIRM); rowsDo { it.setTexts(fixed); Tidy.said(spelled) } }
         }
-        if (!sp.there) { finish(tidied, 0); return }
+        if (!sp.there) { finish(tidied, 0, false); return }
         sp.check(items.map { tidied.getValue(it.id).let { t -> t to Tidy.kept(t) } }, {}) { all ->
             if (rowsList !== l) return@check
             var spelled = 0
@@ -2189,7 +2237,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
                 spelled += f.size
                 it.id to Tidy.apply(tidied.getValue(it.id), f)
             }
-            finish(fixed, spelled)
+            finish(fixed, spelled, sp.answered)
         }
     }
 

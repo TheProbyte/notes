@@ -25,6 +25,8 @@ class NotePanel(ctx: Context, private val note: Note, edited: String, private va
         fun send()
         fun find()
         fun copy()
+        /** Capitals, spaces and spelling, across the whole note. */
+        fun cleanUp()
         fun lock(on: Boolean)
         fun history()
         fun jumpTo()
@@ -72,6 +74,7 @@ class NotePanel(ctx: Context, private val note: Note, edited: String, private va
         round.addView(roundTile(Glyphs.G.SHARE, "Send") { does.send() }, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
         round.addView(roundTile(Glyphs.G.FIND, "Find") { does.find() }, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
         round.addView(roundTile(Glyphs.G.COPY, "Copy") { does.copy() }, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+        if (note.sealed == null) round.addView(roundTile(Glyphs.G.SPARKLE, "Clean up") { does.cleanUp() }, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
         round.addView(roundTile(if (note.locked) Glyphs.G.LOCK_OPEN else Glyphs.G.LOCK, if (note.locked) "Unlock" else "Lock") { does.lock(!note.locked) },
             LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
         round.addView(roundTile(Glyphs.G.HISTORY, "History") { does.history() }, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))

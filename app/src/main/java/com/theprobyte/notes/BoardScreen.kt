@@ -428,7 +428,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
                 if (i == Preview.TITLE) Glyphs.G.HEADING else Glyphs.G.TEXT, Retro.MUSTARD, on = i == prefs.cardPreview) { setPreview(i) }
         } + MenuPop.Row("Short titles", Glyphs.G.EDIT, Retro.TEAL, detail = if (prefs.madeTitles) "On" else "Off", on = prefs.madeTitles, gap = true) {
             prefs.madeTitles = !prefs.madeTitles
-            host.note(if (prefs.madeTitles) "Notes with no title get a short one from their words" else "Short titles off")
+            host.note(if (prefs.madeTitles) "Notes with no title get a short one from their words" else "Notes with no title show their first words")
             restyle()
         }
         pop(rows, tiles = tiles)
@@ -501,6 +501,9 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private fun kindPills(): HorizontalScrollView {
         val hs = HorizontalScrollView(context)
         hs.isHorizontalScrollBarEnabled = false
+        // More pills off to the side (Links, This week): the edge fades so they're clearly there.
+        hs.isHorizontalFadingEdgeEnabled = true
+        hs.setFadingEdgeLength((28 * d).toInt())
         hs.overScrollMode = View.OVER_SCROLL_NEVER
         val col = Ui.vbox(context)
         val row = Ui.hbox(context)
@@ -536,7 +539,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             }
             dot.contentDescription = NoteColor.NAMES[i]
             colourDots.add(dot)
-            dots.addView(dot, LinearLayout.LayoutParams((34 * d).toInt(), (34 * d).toInt()).apply { rightMargin = (2 * d).toInt() })
+            dots.addView(dot, LinearLayout.LayoutParams((40 * d).toInt(), (40 * d).toInt()))
         }
         col.addView(dots, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { topMargin = (6 * d).toInt() })
         hs.addView(col)
@@ -764,8 +767,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         empty.text = when {
             filter.searching -> "Nothing matches that"
             filter.place == Filter.Place.TRASH -> "Nothing in the trash. What you delete rests here for 7 days"
-            filter.place == Filter.Place.ARCHIVE -> "Nothing archived. Slide a card sideways to archive it"
-            filter.place == Filter.Place.REMINDERS -> "No reminders. Open a note and tap the bell"
+            filter.place == Filter.Place.ARCHIVE -> "Nothing archived. Swipe a card sideways to archive it"
+            filter.place == Filter.Place.REMINDERS -> "No reminders. In a note, open the panel and tap Remind me"
             filter.place == Filter.Place.LABEL -> "Nothing labelled ${filter.label} yet"
             filter.place == Filter.Place.PHOTOS -> "No photos yet. Hold + for a photo note"
             filter.place == Filter.Place.DRAWINGS -> "No drawings yet. Hold + for a drawing"
@@ -939,7 +942,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         c.pinned = false
         c.clearReminder()
         Store.put(context, c)
-        host.undo.show("Copied") { Store.deleteForever(context, c) }
+        host.undo.show("Copy made") { Store.deleteForever(context, c) }
     }
 
     // ---- Moving a card by hand: hold it, then move ----
@@ -1203,7 +1206,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         val n = c.note
         val f = filter.place
         when {
-            n.inTrash -> { n.trashed = 0; Store.put(context, n, touch = false); host.undo.show("Restored") { n.trashed = System.currentTimeMillis(); Store.put(context, n, touch = false) } }
+            n.inTrash -> { n.trashed = 0; Store.put(context, n, touch = false); host.undo.show("Brought back") { n.trashed = System.currentTimeMillis(); Store.put(context, n, touch = false) } }
             n.archived -> { n.archived = false; Store.put(context, n, touch = false); host.undo.show("Back from the archive") { n.archived = true; Store.put(context, n, touch = false) } }
             else -> {
                 n.archived = true
@@ -1320,7 +1323,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         val list = chosen()
         for (n in list) { n.trashed = 0; Store.put(context, n, touch = false); Reminders.schedule(context, n) }
         clearSelection()
-        host.undo.show(if (list.size == 1) "Restored" else "Restored ${list.size}") { for (n in list) { n.trashed = System.currentTimeMillis(); Store.put(context, n, touch = false) } }
+        host.undo.show(if (list.size == 1) "Brought back" else "${list.size} brought back") { for (n in list) { n.trashed = System.currentTimeMillis(); Store.put(context, n, touch = false) } }
     }
 
     private fun deleteSelected() {
@@ -1361,16 +1364,19 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         val texts = flat.map { (_, p) -> p.get() to p.kept() }
         val many = list.size > 2
         if (many) host.undo.progress("Cleaning up 1 of ${list.size}…", 0f)
-        Tidy.Speller(context).check(texts, { k ->
+        val sp = Tidy.Speller(context)
+        sp.check(texts, { k ->
             if (many && k > 0) host.undo.progress("Cleaning up ${flat[k - 1].first + 1} of ${list.size}…", k.toFloat() / texts.size)
         }) { fixes ->
-            fixes.forEachIndexed { j, f -> if (f.isNotEmpty()) { val (i, p) = flat[j]; p.set(p.get(), f); changed[i] = true } }
+            var spelled = 0
+            fixes.forEachIndexed { j, f -> if (f.isNotEmpty()) { val (i, p) = flat[j]; p.set(p.get(), f); changed[i] = true; spelled += f.size } }
             val done = list.indices.filter { changed[it] }
-            if (done.isEmpty()) { host.undo.note(if (list.size == 1) "Already tidy" else "All ${list.size} already tidy"); return@check }
+            if (done.isEmpty()) { host.undo.note(Tidy.already(sp.answered, list.size)); return@check }
             for (i in done) Store.put(context, list[i], touch = false)
             val left = all.size - list.size
-            val msg = (if (done.size == 1) "Cleaned up 1 note" else "Cleaned up ${done.size} notes") + if (left > 0) ", $left locked left alone" else ""
-            host.undo.show(msg, forMs = 8000L) {
+            val msg = Tidy.said(spelled, done.size) + if (left > 0) ", $left locked left alone" else ""
+            Buzz.buzz(this, Buzz.Kind.CONFIRM)
+            host.undo.show(msg) {
                 for (i in done) { val n = list[i]; n.title = before[i].first; n.blocks = before[i].second.map { it.copy() }.toMutableList(); Store.put(context, n, touch = false) }
             }
         }

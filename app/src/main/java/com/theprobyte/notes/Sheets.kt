@@ -408,7 +408,7 @@ object Sheets {
                 note.clearReminder()
                 done()
                 s.close()
-                host.undo.show("Reminder removed") { note.putReminder(was); done() }
+                host.undo.show("Reminder taken off") { note.putReminder(was); done() }
             }, LinearLayout.LayoutParams(0, (52 * d).toInt(), 1f).apply { rightMargin = (10 * d).toInt() })
         }
         row.addView(Ui.button(ctx, "Save", filled = true, glyph = Glyphs.G.BELL) {

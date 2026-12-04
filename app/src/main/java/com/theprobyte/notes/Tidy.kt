@@ -142,6 +142,18 @@ object Tidy {
         return now
     }
 
+    /** What Clean up says it did: how many [notes] (0: the one in front of you) and [spelled] words. */
+    fun said(spelled: Int, notes: Int = 0): String {
+        val what = when { notes == 1 -> "Cleaned up 1 note"; notes > 1 -> "Cleaned up $notes notes"; else -> "Cleaned up" }
+        return if (spelled <= 0) what else what + ", " + (if (spelled == 1) "1 word" else "$spelled words") + " spelled right"
+    }
+
+    /** What Clean up says when there was nothing to change; [heard]: the spell checker answered (so it's on). */
+    fun already(heard: Boolean, notes: Int = 1): String {
+        val what = if (notes > 1) "All $notes already tidy" else "Already tidy"
+        return if (heard) what else "$what. For spelling, turn on Spell checker in the phone's Settings › System › Keyboard"
+    }
+
     /** [n]'s words tidied by the rules (no spelling). True if anything changed. */
     fun note(n: Note): Boolean {
         var changed = false

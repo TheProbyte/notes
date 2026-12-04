@@ -328,7 +328,7 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
         block.items.removeAt(at)
         build()
         onChange()
-        host.undo.show("Item removed") { block.items.add(at.coerceIn(0, block.items.size), item); build(); onChange() }
+        host.undo.show("Item taken out") { block.items.add(at.coerceIn(0, block.items.size), item); build(); onChange() }
     }
 
     // ---- Picking rows ----
