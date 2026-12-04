@@ -406,6 +406,7 @@ object Export {
                 r.set(x0 + p.x * w, y0 + p.y * w, x0 + (p.x + p.w) * w, y0 + (p.y + p.w * Arrange.aspect(a)) * w)
                 val bmp = photo(a, (r.width() * 3f).toInt())
                 c.save()
+                if (p.r != 0f) c.rotate(p.r, r.centerX(), r.centerY())
                 clip.reset(); clip.addRoundRect(r, 6f, 6f, Path.Direction.CW); c.clipPath(clip)
                 if (bmp == null) { fill.color = Color.rgb(0xEE, 0xEA, 0xE4); c.drawRect(r, fill) }
                 else {
@@ -419,6 +420,7 @@ object Export {
             for (k in b.drawings) {
                 if (k.strokes.isEmpty()) continue
                 c.save()
+                if (k.r != 0f) { val bb = k.bounds(); c.rotate(k.r, x0 + (bb[0] + bb[2]) / 2f * w, y0 + (bb[1] + bb[3]) / 2f * w) }
                 c.translate(x0 + k.x * w, y0 + k.y * w)
                 c.scale(k.s * w, k.s * w)
                 for (pass in 0..1) for (st in k.strokes) {
@@ -437,8 +439,11 @@ object Export {
                 if (k.text.isBlank()) continue
                 words.textSize = k.size * w
                 words.color = onPaper(k.color)
+                c.save()
+                if (k.r != 0f) c.rotate(k.r, x0 + (k.x + Ink.captionWidth(k) / 2f) * w, y0 + (k.y + k.bottom) / 2f * w)
                 var ty = y0 + k.y * w - words.ascent()
                 for (s in k.text.split('\n')) { c.drawText(s, x0 + k.x * w, ty, words); ty += k.size * w * 1.35f }
+                c.restore()
             }
             y += h + 12f
         }

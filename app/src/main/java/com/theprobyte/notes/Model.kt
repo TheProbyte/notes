@@ -147,8 +147,15 @@ object Repeat {
  * A photo, GIF or sticker set on a canvas: where it sits and how wide it is, as parts of the canvas's
  * width (so it looks the same on any screen). Its height comes from its own shape. [id] is its attachment's.
  */
-class Pic(val id: String, var x: Float, var y: Float, var w: Float) {
-    fun copy() = Pic(id, x, y, w)
+class Pic(val id: String, var x: Float, var y: Float, var w: Float, var r: Float = 0f) {
+    /** [r]: how far it's turned, in degrees clockwise, about its own middle. */
+    fun copy() = Pic(id, x, y, w, r)
+}
+
+/** Turns kept between 0 and 360, rounded to a tenth of a degree for saving. */
+object Turn {
+    fun norm(r: Float): Float { val v = r % 360f; return if (v < 0f) v + 360f else v }
+    fun q(r: Float): Double = (norm(r) * 10f).roundToInt() / 10.0
 }
 
 /**
@@ -170,7 +177,7 @@ class Stroke(val color: Int, val width: Float, val pen: Int, val pts: FloatArray
  * own space; it sits at [x], [y] at [s] times that size (all as parts of the canvas's width).
  */
 class Drawing(val id: String = newId(), var x: Float = 0f, var y: Float = 0f, var s: Float = 1f,
-              val strokes: MutableList<Stroke> = ArrayList()) {
+              val strokes: MutableList<Stroke> = ArrayList(), var r: Float = 0f) {
     /** Where it reaches on its canvas: left, top, right, bottom, as parts of the width (all 0 if it's empty). */
     fun bounds(out: FloatArray = FloatArray(4)): FloatArray {
         if (strokes.isEmpty()) { out.fill(0f); return out }
@@ -199,7 +206,7 @@ class Drawing(val id: String = newId(), var x: Float = 0f, var y: Float = 0f, va
         for (k in strokes) put(JSONObject().put("c", k.color).put("w", q(k.width)).put("k", k.pen)
             .put("p", JSONArray().apply { for (v in k.pts) put((v * 10000).roundToInt()) })
             .also { j -> k.ws?.let { w -> j.put("v", JSONArray().apply { for (v in w) put((v * 100).roundToInt()) }) } })
-    })
+    }).also { if (Turn.q(r) != 0.0) it.put("r", Turn.q(r)) }
 
     fun copy(): Drawing = fromJson(toJson())
 
@@ -220,22 +227,23 @@ class Drawing(val id: String = newId(), var x: Float = 0f, var y: Float = 0f, va
         }
 
         fun fromJson(o: JSONObject) = Drawing(o.optString("id").ifEmpty { newId() }, o.optDouble("x").toFloat(), o.optDouble("y").toFloat(),
-            o.optDouble("s", 1.0).toFloat().coerceIn(0.02f, 50f), strokesOf(o.optJSONArray("k")))
+            o.optDouble("s", 1.0).toFloat().coerceIn(0.02f, 50f), strokesOf(o.optJSONArray("k")), Turn.norm(o.optDouble("r", 0.0).toFloat()))
     }
 }
 
 /** Words set anywhere on a canvas (a label on a drawing or a photo): [size] is the letters' height as a part of the width. */
 class Caption(val id: String = newId(), var x: Float = 0f, var y: Float = 0f, var size: Float = 0.055f,
-              var color: Int = 0, var text: String = "") {
+              var color: Int = 0, var text: String = "", var r: Float = 0f) {
     fun toJson(): JSONObject = JSONObject().put("id", id).put("x", (x * 10000).roundToInt() / 10000.0).put("y", (y * 10000).roundToInt() / 10000.0)
         .put("z", (size * 10000).roundToInt() / 10000.0).put("c", color).put("t", text)
-    fun copy() = Caption(id, x, y, size, color, text)
+        .also { if (Turn.q(r) != 0.0) it.put("r", Turn.q(r)) }
+    fun copy() = Caption(id, x, y, size, color, text, r)
     /** About how far down it reaches (lines of text at its size). */
     val bottom: Float get() = y + size * 1.35f * (text.count { it == '\n' } + 1)
 
     companion object {
         fun fromJson(o: JSONObject) = Caption(o.optString("id").ifEmpty { newId() }, o.optDouble("x").toFloat(), o.optDouble("y").toFloat(),
-            o.optDouble("z", 0.055).toFloat().coerceIn(0.015f, 0.4f), o.optInt("c"), o.optString("t"))
+            o.optDouble("z", 0.055).toFloat().coerceIn(0.015f, 0.4f), o.optInt("c"), o.optString("t"), Turn.norm(o.optDouble("r", 0.0).toFloat()))
     }
 }
 
@@ -296,7 +304,7 @@ class Block(val id: String = newId(), val kind: Int) {
             }
             else -> {
                 o.put("t", "canvas").put("tall", q(tall))
-                if (pics.isNotEmpty()) o.put("pics", JSONArray().apply { for (p in pics) put(JSONObject().put("id", p.id).put("x", q(p.x)).put("y", q(p.y)).put("w", q(p.w))) })
+                if (pics.isNotEmpty()) o.put("pics", JSONArray().apply { for (p in pics) put(JSONObject().put("id", p.id).put("x", q(p.x)).put("y", q(p.y)).put("w", q(p.w)).also { if (Turn.q(p.r) != 0.0) it.put("r", Turn.q(p.r)) }) })
                 val drawn = drawings.filter { it.strokes.isNotEmpty() }
                 if (drawn.isNotEmpty()) o.put("drawings", JSONArray().apply { for (k in drawn) put(k.toJson()) })
                 if (captions.isNotEmpty()) o.put("captions", JSONArray().apply { for (c in captions) if (c.text.isNotBlank()) put(c.toJson()) })
@@ -345,7 +353,8 @@ class Block(val id: String = newId(), val kind: Int) {
                     o.optJSONArray("pics")?.let { a ->
                         for (i in 0 until a.length()) {
                             val j = a.getJSONObject(i)
-                            b.pics.add(Pic(j.getString("id"), j.optDouble("x").toFloat(), j.optDouble("y").toFloat(), j.optDouble("w", 1.0).toFloat().coerceIn(0.05f, 1f)))
+                            b.pics.add(Pic(j.getString("id"), j.optDouble("x").toFloat(), j.optDouble("y").toFloat(), j.optDouble("w", 1.0).toFloat().coerceIn(0.05f, 1f),
+                                Turn.norm(j.optDouble("r", 0.0).toFloat())))
                         }
                     }
                     o.optJSONArray("drawings")?.let { a -> for (i in 0 until a.length()) b.drawings.add(Drawing.fromJson(a.getJSONObject(i))) }
@@ -605,11 +614,24 @@ object Arrange {
     /** How far down [b]'s photos and drawing reach, as a part of its width. */
     fun bottom(b: Block, n: Note): Float {
         var y = 0f
-        for (p in b.pics) y = maxOf(y, p.y + p.w * aspect(n.attachment(p.id)))
+        for (p in b.pics) y = maxOf(y, turnedBottom(p.x, p.y, p.x + p.w, p.y + p.w * aspect(n.attachment(p.id)), p.r))
         val r = FloatArray(4)
-        for (k in b.drawings) if (k.strokes.isNotEmpty()) y = maxOf(y, k.bounds(r)[3])
-        for (c in b.captions) if (c.text.isNotBlank()) y = maxOf(y, c.bottom)
+        for (k in b.drawings) if (k.strokes.isNotEmpty()) { k.bounds(r); y = maxOf(y, turnedBottom(r[0], r[1], r[2], r[3], k.r)) }
+        for (c in b.captions) if (c.text.isNotBlank()) {
+            // About as wide as its longest line (a turned caption reaches lower by its width).
+            val wide = c.size * 0.55f * (c.text.split('\n').maxOf { it.length }).coerceAtLeast(1)
+            y = maxOf(y, turnedBottom(c.x, c.y, c.x + wide, c.bottom, c.r))
+        }
         return y
+    }
+
+    /** How low the box [l], [t], [r], [b] reaches when turned [deg] degrees about its middle. */
+    fun turnedBottom(l: Float, t: Float, r: Float, b: Float, deg: Float): Float {
+        if (deg == 0f) return b
+        val a = Math.toRadians(deg.toDouble())
+        val hw = (r - l) / 2f
+        val hh = (b - t) / 2f
+        return (t + b) / 2f + (kotlin.math.abs(hw * kotlin.math.sin(a)) + kotlin.math.abs(hh * kotlin.math.cos(a))).toFloat()
     }
 
     /** Adds [a] to [b]: the first fills the width; later ones go two to a row, below what's there. */

@@ -121,13 +121,16 @@ object Ink {
         return (most / 1000f).coerceAtLeast(k.size)
     }
 
-    /** Every caption on [b] where it sits (all but [skip]). */
+    /** Every caption on [b] where it sits, turned as it's turned (all but [skip]). */
     fun drawCaptions(c: Canvas, b: Block, w: Float, skip: Caption? = null) {
         for (k in b.captions) {
             if (k === skip || k.text.isBlank()) continue
+            c.save()
+            if (k.r != 0f) c.rotate(k.r, (k.x + captionWidth(k) / 2f) * w, (k.y + k.bottom) / 2f * w)
             val p = captionPaint(k, w)
             var y = k.y * w + k.size * w
             for (line in k.text.split('\n')) { c.drawText(line, k.x * w, y, p); y += k.size * w * 1.35f }
+            c.restore()
         }
     }
 
@@ -148,10 +151,13 @@ object Ink {
         for (k in b.drawings) if (k !== skip) draw(c, k, w)
     }
 
-    /** One drawing where it sits, at its size; its highlighter first, under its ink. */
+    private val reach = FloatArray(4)
+
+    /** One drawing where it sits, at its size, turned about its middle; its highlighter first, under its ink. */
     fun draw(c: Canvas, k: Drawing, w: Float) {
         if (k.strokes.isEmpty()) return
         c.save()
+        if (k.r != 0f) { k.bounds(reach); c.rotate(k.r, (reach[0] + reach[2]) / 2f * w, (reach[1] + reach[3]) / 2f * w) }
         c.translate(k.x * w, k.y * w)
         c.scale(k.s * w, k.s * w)
         for (pass in 0..1) for (st in k.strokes) {
@@ -215,8 +221,9 @@ class CanvasArt(private val ctx: android.content.Context, private val ready: () 
             val a = n.attachment(p.id) ?: continue
             r.set(p.x * w, p.y * w, (p.x + p.w) * w, (p.y + p.w * Arrange.aspect(a)) * w)
             val bmp = got[a.file] ?: Media.thumb(ctx, a, r.width().toInt()) { x -> if (x != null) { got[a.file] = x; ready() } }?.also { got[a.file] = it }
-            val full = p.x < 0.005f && p.w > 0.995f
+            val full = p.x < 0.005f && p.w > 0.995f && p.r == 0f
             c.save()
+            if (p.r != 0f) c.rotate(p.r, r.centerX(), r.centerY())
             if (!full) { clip.reset(); clip.addRoundRect(r, radius, radius, Path.Direction.CW); c.clipPath(clip) }
             if (bmp == null) c.drawRect(r, wash)
             else {

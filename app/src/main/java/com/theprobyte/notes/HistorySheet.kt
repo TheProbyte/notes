@@ -195,8 +195,11 @@ class HistorySheet(private val host: MainActivity, private val note: Note, priva
                 if (k.text.isBlank()) continue
                 words.textSize = k.size * w
                 words.color = if (k.color == 0) Retro.INK else k.color
+                c.save()
+                if (k.r != 0f) c.rotate(k.r, (k.x + Ink.captionWidth(k) / 2f) * w, (k.y + k.bottom) / 2f * w)
                 var y = k.y * w - words.ascent()
                 for (line in k.text.split('\n')) { c.drawText(line, k.x * w, y, words); y += k.size * w * 1.35f }
+                c.restore()
             }
         }
     }
