@@ -151,12 +151,14 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
                 e.postDelayed(marker, 350)
                 // Typed shortcuts, and Enter out of a heading or a quote: once the field has finished changing.
                 val t = b.text
-                if (n == 1 && b.style == Block.PLAIN) shortcutAt(t, at)?.let { (start, kind) -> post { shortcut(b, start, at + 1, kind) } }
+                if (n == 1 && b.style == Block.PLAIN) { val end = at + 1; shortcutAt(t, at)?.let { (start, kind) -> post { shortcut(b, start, end, kind) } } }
                 // A line ending in "=" works itself out: "12.50 + 8 =" gets " 20.50".
                 if (n == 1 && at in t.indices && t[at] == '=' && (at == t.length - 1 || t[at + 1] == '\n')) {
                     val ls = if (at == 0) 0 else t.lastIndexOf('\n', at - 1) + 1
-                    Calc.answer(t.substring(ls, at))?.let { ans ->
-                        post { if (e.text.toString() == t) { e.text.insert(at + 1, " $ans"); e.setSelection(at + 2 + ans.length); Buzz.buzz(e, Buzz.Kind.SOFT) } }
+                    // [at] is the watcher's, and the insert below moves it: the place is kept first.
+                    val eq = at
+                    Calc.answer(t.substring(ls, eq))?.let { ans ->
+                        post { if (e.text.toString() == t) { e.text.insert(eq + 1, " $ans"); e.setSelection((eq + 2 + ans.length).coerceAtMost(e.text.length)); Buzz.buzz(e, Buzz.Kind.SOFT) } }
                     }
                 }
                 if (n >= 1 && b.style != Block.PLAIN) { val nl = t.indexOf('\n', at); if (nl in at until at + n) post { enterIn(b, nl) } }
