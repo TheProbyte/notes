@@ -370,20 +370,24 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             if (f.smart && n == 0 && f.key() != filter.key()) return@mapNotNull null
             MenuPop.Row(if (f.place == Filter.Place.ALL) "All notes" else name, glyphOf(f), colourOf(f),
                 detail = if (n == 0) null else "$n", on = f.key() == filter.key()) { go(f) }
-        } + MenuPop.Row("Sort", Glyphs.G.SORT, detail = Sort.NAMES[sort], gap = true) { post { openSort() } } +
-            MenuPop.Row("Cards", if (compact) Glyphs.G.TEXT else if (prefs.columns == 1) Glyphs.G.ROWS else Glyphs.G.GRID, detail = lookName()) { post { openLook() } } +
-            MenuPop.Row("Settings", Glyphs.G.GEAR) { host.push(SettingsScreen(host)) }
-        return pop(rows)
+        }
+        // Two places to a line, and Sort, Cards and Settings as round buttons across the top: half as tall as a list.
+        val tiles = listOf(
+            MenuPop.Row("Sort", Glyphs.G.SORT, Retro.MUSTARD) { post { openSort() } },
+            MenuPop.Row("Cards", if (compact) Glyphs.G.TEXT else if (prefs.columns == 1) Glyphs.G.ROWS else Glyphs.G.GRID, Retro.TEAL) { post { openLook() } },
+            MenuPop.Row("Settings", Glyphs.G.GEAR, Retro.ORANGE) { host.push(SettingsScreen(host)) },
+        )
+        return pop(rows, tiles = tiles, grid = true)
     }
 
     /** A small menu over the board from a dock button (the place button unless said); the board softens behind it. */
-    private fun pop(rows: List<MenuPop.Row>, anchor: View = placeButton, tiles: List<MenuPop.Row> = emptyList()): MenuPop {
+    private fun pop(rows: List<MenuPop.Row>, anchor: View = placeButton, tiles: List<MenuPop.Row> = emptyList(), grid: Boolean = false): MenuPop {
         placesMenu?.close()
         host.hideKeyboard()
         lateinit var m: MenuPop
         m = MenuPop(context, anchor, rows, { host.note(it) }, {
             if (placesMenu === m) { placesMenu = null; Motion.blurBehind(page, false) }
-        }, tiles)
+        }, tiles, grid = grid)
         placesMenu = m
         // The board softens behind the list, so the places read clearly over it.
         Motion.blurBehind(page, true)

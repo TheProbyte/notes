@@ -809,7 +809,7 @@ object Hold {
  */
 class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private val note: (String) -> Unit,
               private val onClosed: () -> Unit = {}, tiles: List<Row> = emptyList(),
-              private val beside: Boolean = false) : FrameLayout(ctx), Held {
+              private val beside: Boolean = false, private val grid: Boolean = false) : FrameLayout(ctx), Held {
     /** [detail] is said quietly on the right (a count); [on] is where you are now; [gap] draws a rule above it. */
     class Row(val label: String, val glyph: Glyphs.G, val color: Int = Retro.INK, val holdMs: Long = 0L,
               val detail: String? = null, val on: Boolean = false, val gap: Boolean = false, val run: () -> Unit)
@@ -855,16 +855,28 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
         // A long list (many labels) scrolls inside the card instead of running off the top: as many rows
         // show as the screen has room for above the dock.
         val room = ((resources.displayMetrics.heightPixels / d - 240f) / 50f).toInt().coerceAtLeast(9)
-        val many = rows.size > room
+        val many = (if (grid) (rows.size + 1) / 2 else rows.size) > room
         val into = if (many) Ui.vbox(ctx) else card
-        for (r in rows) {
+        // [grid]: two to a line, half as tall (the places).
+        if (grid) for (pair in rows.chunked(2)) {
+            val line = Ui.hbox(ctx)
+            for (r in pair) {
+                val v = MenuRow(ctx, r, note, compact = true) { close(); r.run() }
+                line.addView(v, LinearLayout.LayoutParams(0, (44 * d).toInt(), 1f))
+                if (r.holdMs == 0L) targets.add(v to r)
+            }
+            if (pair.size == 1) line.addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
+            into.addView(line, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
+            if (!many) lines.add(line)
+        }
+        else for (r in rows) {
             if ((r.holdMs > 0 || r.gap) && into.childCount > 0) {
                 val rule = View(ctx).apply { setBackgroundColor(Retro.withAlpha(Retro.INK, 0.08f)) }
                 into.addView(rule, LinearLayout.LayoutParams(Ui.MATCH, d.toInt().coerceAtLeast(1)).apply {
                     topMargin = (4 * d).toInt(); bottomMargin = (4 * d).toInt(); leftMargin = (14 * d).toInt(); rightMargin = (14 * d).toInt()
                 })
             }
-            val v = MenuRow(ctx, r, note) { close(); r.run() }
+            val v = MenuRow(ctx, r, note, false) { close(); r.run() }
             into.addView(v, LinearLayout.LayoutParams(Ui.MATCH, ((if (tiles.isEmpty()) 50 else 46) * d).toInt()))
             if (!many) lines.add(v)
             if (r.holdMs == 0L) targets.add(v to r)
@@ -874,11 +886,11 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
             sv.isVerticalScrollBarEnabled = false
             sv.overScrollMode = View.OVER_SCROLL_NEVER
             sv.addView(into)
-            card.addView(sv, LinearLayout.LayoutParams(Ui.MATCH, (room * 50 * d).toInt()))
+            card.addView(sv, LinearLayout.LayoutParams(Ui.MATCH, (room * (if (grid) 44 else 50) * d).toInt()))
             lines.add(sv)
         }
         card.alpha = 0f
-        addView(card, LayoutParams(((if (tiles.isEmpty()) 232 else 292) * d).toInt(), Ui.WRAP))
+        addView(card, LayoutParams(((if (grid) 320 else if (tiles.isEmpty()) 232 else 292) * d).toInt(), Ui.WRAP))
     }
 
     /** Opens over [parent] (a full-screen layer), springing out of the anchor. */
@@ -991,11 +1003,16 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
     }
 
     /** One row: a coloured line drawing and words; held rows fill with their colour as you hold. */
-    private class MenuRow(ctx: Context, private val row: Row, private val note: (String) -> Unit, private val picked: () -> Unit) : View(ctx) {
+    private class MenuRow(ctx: Context, private val row: Row, private val note: (String) -> Unit, private val compact: Boolean = false,
+                          private val picked: () -> Unit) : View(ctx) {
         private val d = resources.displayMetrics.density
         private val text = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = Fonts.body; textSize = 15.5f * d; color = Retro.INK
+            typeface = Fonts.body; textSize = (if (compact) 14.5f else 15.5f) * d; color = Retro.INK
         }
+        // Half-width rows: the drawing, words and count closer together.
+        private val glyphX get() = (if (compact) 20 else 26) * d
+        private val textX get() = (if (compact) 40 else 50) * d
+        private val endPad get() = (if (compact) 12 else 18) * d
         private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = row.color; strokeWidth = 1.9f * d }
         private val wash = Paint(Paint.ANTI_ALIAS_FLAG)
         private val rf = RectF()
@@ -1037,18 +1054,21 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
                 c.restore()
             }
             val cy = height / 2f
-            Glyphs.draw(c, row.glyph, 26 * d, cy, 18 * d, ink)
+            Glyphs.draw(c, row.glyph, glyphX, cy, (if (compact) 16 else 18) * d, ink)
             text.color = if (row.holdMs > 0) Retro.blend(Retro.INK, row.color, 0.35f) else Retro.INK
-            val words = if (row.holdMs > 0 && k > 0.02f && !done) "Keep holding" else row.label
-            c.drawText(words, 50 * d, cy + 5.5f * d, text)
+            val said = if (row.holdMs > 0 && k > 0.02f && !done) "Keep holding" else row.label
+            // A count keeps its room; a long name ends in "…" before it.
+            val count = row.detail?.let { text.measureText(it) + 8 * d } ?: 0f
+            val words = android.text.TextUtils.ellipsize(said, text, (width - endPad - textX - count).coerceAtLeast(0f), android.text.TextUtils.TruncateAt.END).toString()
+            c.drawText(words, textX, cy + 5.5f * d, text)
             row.detail?.let { full ->
                 // Never over the words: what doesn't fit ends in "…".
-                val room = width - 18 * d - (50 * d + text.measureText(words) + 14 * d)
-                if (room < 20 * d) return@let
+                val room = width - endPad - (textX + text.measureText(words) + 8 * d)
+                if (room < 14 * d) return@let
                 val t = android.text.TextUtils.ellipsize(full, text, room, android.text.TextUtils.TruncateAt.END).toString()
                 val was = text.color
                 text.color = Retro.DIM
-                c.drawText(t, width - 18 * d - text.measureText(t), cy + 5.5f * d, text)
+                c.drawText(t, width - endPad - text.measureText(t), cy + 5.5f * d, text)
                 text.color = was
             }
         }
