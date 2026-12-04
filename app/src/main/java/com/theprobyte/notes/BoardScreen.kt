@@ -584,7 +584,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         val views = ArrayList<View>()
         sectioned = !filter.searching && (filter.place == Filter.Place.ALL || filter.place == Filter.Place.LABEL || filter.smart)
         val pinned = if (sectioned) list.filter { it.pinned } else emptyList()
-        if (pinned.isNotEmpty()) {
+        if (filter.place == Filter.Place.REMINDERS && !filter.searching) remindersIn(list, views)
+        else if (pinned.isNotEmpty()) {
             views.add(header("Pinned"))
             for (n in pinned) views.add(card(n))
             if (list.size > pinned.size) views.add(header("Others"))
@@ -635,6 +636,22 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         }
     }
 
+    /** Reminders under Overdue (in brick), Today and Later, soonest first in each. */
+    private fun remindersIn(list: List<Note>, views: ArrayList<View>) {
+        val now = System.currentTimeMillis()
+        val end = java.util.Calendar.getInstance().apply {
+            timeInMillis = now; add(java.util.Calendar.DAY_OF_YEAR, 1)
+            set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val (late, rest) = list.partition { Reminders.overdue(it, now) }
+        val (today, later) = rest.partition { it.remindAt < end }
+        for ((name, part) in listOf("Overdue" to late, "Today" to today, "Later" to later)) {
+            if (part.isEmpty()) continue
+            views.add(header(name).apply { setTextColor(if (name == "Overdue") Reminders.PAST else Retro.DIM) })
+            for (n in part) views.add(card(n))
+        }
+    }
+
     private fun placeTitle(): String = when {
         filter.query.isNotBlank() || filter.kinds.isNotEmpty() -> "Search"
         filter.place == Filter.Place.LABEL -> filter.label ?: "Label"
@@ -655,7 +672,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         val c = cards.getOrPut(n.id) { NoteCard(context, n, this) }
         val lines = if (grid.columns == 1) 6 else 9
         c.compact = compact
-        val rev = (n.rev.toLong() shl 32) or Store.labelRev.toLong()
+        // An overdue reminder turns its chip brick without the note changing.
+        val rev = ((n.rev.toLong() shl 32) or Store.labelRev.toLong()) xor (if (Reminders.overdue(n)) Long.MIN_VALUE else 0L)
         if (c.note !== n || bound[n.id] != rev || c.maxBodyLines != lines) {
             c.maxBodyLines = lines
             c.bind(n)

@@ -242,6 +242,8 @@ class ReminderReceiver : BroadcastReceiver() {
                                 Store.put(ctx, n, touch = false)
                             }
                             Reminders.notify(ctx, n)
+                            // A one-off that's gone off shows as overdue on the board until it's dealt with.
+                            if (n.repeat == Repeat.NONE) Store.put(ctx, n, touch = false)
                             if (n.repeat != Repeat.NONE) {
                                 n.remindAt = n.nextReminder(System.currentTimeMillis())
                                 Store.put(ctx, n, touch = false)

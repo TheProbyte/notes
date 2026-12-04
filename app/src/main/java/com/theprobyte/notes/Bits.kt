@@ -61,9 +61,9 @@ class Chip(ctx: Context, words: String, private val glyph: Glyphs.G?, private va
     private val ink = Paint(Paint.ANTI_ALIAS_FLAG)
     var words: String = words
         set(v) { field = v; requestLayout(); invalidate() }
-    /** Struck through (a reminder that's passed). */
+    /** A time gone by (an overdue reminder): words and drawing in brick ([Reminders.PAST]). */
     var past = false
-        set(v) { field = v; text.isStrikeThruText = v; invalidate() }
+        set(v) { field = v; text.color = if (v) Reminders.PAST else Retro.withAlpha(Retro.INK, 0.86f); invalidate() }
 
     init {
         if (onTap != null) {
@@ -82,7 +82,7 @@ class Chip(ctx: Context, words: String, private val glyph: Glyphs.G?, private va
         lens.draw(c)
         val cy = height / 2f
         if (glyph != null) {
-            ink.color = if (dot != 0) dot else Retro.withAlpha(Retro.INK, 0.8f)
+            ink.color = if (dot != 0) dot else if (past) Reminders.PAST else Retro.withAlpha(Retro.INK, 0.8f)
             ink.strokeWidth = 1.7f * d
             Glyphs.draw(c, glyph, 12 * d + 8 * d, cy, 15 * d, ink)
         } else if (dot != 0) {

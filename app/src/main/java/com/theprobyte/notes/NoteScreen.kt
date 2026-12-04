@@ -111,6 +111,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private var smartPill: TextView? = null
     private var smartFound: Smart.Found? = null
     private var smartShown = false
+    // An overdue reminder: Done or Tomorrow, right above the dock.
+    private val dueRow = Ui.hbox(context)
     // Finding words in the note.
     private val findRow = Ui.hbox(context)
     private val findField = Ui.input(context, "Find in this note")
@@ -398,7 +400,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         if (note.pinned) chips.addView(Chip(context, "Pinned", Glyphs.G.PIN_FILLED) { pin(false) })
         if (note.remindAt > 0) {
             val c = Chip(context, Reminders.describe(note), Glyphs.G.BELL) { reminder() }
-            c.past = note.repeat == Repeat.NONE && note.remindAt < System.currentTimeMillis()
+            c.past = Reminders.overdue(note)
             chips.addView(c)
         }
         for (l in note.labels) chips.addView(Chip(context, l, Glyphs.G.LABEL, Store.labelTint(l)) { labels() })
@@ -494,6 +496,10 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         smartRow.addView(smartPill, LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()))
         smartRow.visibility = View.GONE
         dock.addView(smartRow, Ui.lp(bottom = (10 * d).toInt()))
+        dueRow.addView(formatPill("Done") { dueDone(false) }, LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()).apply { rightMargin = (6 * d).toInt() })
+        dueRow.addView(formatPill("Tomorrow") { dueDone(true) }, LinearLayout.LayoutParams(Ui.WRAP, (40 * d).toInt()))
+        dueRow.visibility = if (!trash && Reminders.overdue(note)) View.VISIBLE else View.GONE
+        dock.addView(dueRow, Ui.lp(bottom = (10 * d).toInt()))
         buildFind(dock)
 
         // Recording.
@@ -1007,6 +1013,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
                 Reminders.cancel(context, note)
                 if (note.remindAt > 0) Reminders.schedule(context, note)
                 keepMeta()
+                if (!Reminders.overdue(note) && dueRow.visibility == View.VISIBLE) Motion.show(dueRow, false, 12f)
             }
         }
     }
@@ -1398,6 +1405,24 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         }
         val i = android.content.Intent(if (f.kind == Smart.PHONE) android.content.Intent.ACTION_DIAL else if (f.kind == Smart.MAIL) android.content.Intent.ACTION_SENDTO else android.content.Intent.ACTION_VIEW, uri)
         try { host.startActivity(i) } catch (_: android.content.ActivityNotFoundException) { host.note("Nothing on the phone opens that") }
+    }
+
+    /** The overdue reminder dealt with: done (it goes), or [tomorrow] at the same time. The pill can put it back. */
+    private fun dueDone(tomorrow: Boolean) {
+        val was = note.reminder()
+        if (tomorrow) note.remindAt = Reminders.tomorrow(note.remindAt, System.currentTimeMillis()) else note.clearReminder()
+        Reminders.cancel(context, note)
+        if (note.remindAt > 0) Reminders.schedule(context, note)
+        keepMeta()
+        Buzz.buzz(this, Buzz.Kind.CONFIRM)
+        Motion.show(dueRow, false, 12f)
+        host.undo.show(if (tomorrow) "Reminder " + Reminders.describe(note) else "Reminder done") {
+            note.putReminder(was)
+            Reminders.cancel(context, note)
+            if (note.remindAt > 0) Reminders.schedule(context, note)
+            keepMeta()
+            if (Reminders.overdue(note)) Motion.show(dueRow, true, 12f)
+        }
     }
 
     /** A reminder at [at], from a time in the words. */
