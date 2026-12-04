@@ -243,6 +243,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         // Hold + and the ring blooms around your thumb: a list, a photo, a voice note; slide to one and let go.
         Hold.attach(plus) { x, y -> openNewRing(x, y) }
         Hold.attach(placeButton) { x, y -> openPlaceRing(x, y) }
+        // Hold the search circle: the last 5 notes you opened, around your thumb.
+        Hold.attach(searchButton) { x, y -> openRecentRing(x, y) }
         placesHolder.visibility = View.GONE
 
         // Selecting: what you can do to the chosen notes.
@@ -590,6 +592,34 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             ThumbRing.Action("Voice note", Glyphs.G.MIC, Retro.AVOCADO) { newNote("voice") },
         )) { ringClosed(r) }
         ring?.close()
+        host.hideKeyboard()
+        Buzz.buzz(this, Buzz.Kind.LONG)
+        ring = r
+        addView(r)
+        Motion.blurBehind(page, true)
+        r.openAt(x, y)
+        return r
+    }
+
+    /** The last 5 notes you opened (a locked one by its title only); slide to one and let go to open it. */
+    private fun openRecentRing(x: Float, y: Float): ThumbRing {
+        val notes = prefs.recentNotes.mapNotNull { Store.get(it) }.filter { !it.inTrash && !it.isEmpty }.take(5)
+        val pick = notes.map { n ->
+            val name = (if (n.locked) Locks.name(n) else Sort.name(n).ifEmpty { "Untitled" }).let { if (it.length > 22) it.take(21).trimEnd() + "…" else it }
+            val glyph = when {
+                n.locked -> Glyphs.G.LOCK
+                n.isList -> Glyphs.G.CHECKLIST
+                n.images.isNotEmpty() -> Glyphs.G.IMAGE
+                n.drawn -> Glyphs.G.BRUSH
+                n.voices.isNotEmpty() -> Glyphs.G.MIC
+                else -> Glyphs.G.NOTE
+            }
+            ThumbRing.Action(name, glyph, NoteColor.ALL[n.color].takeIf { it != 0 } ?: Retro.MUSTARD) { open(n) }
+        }.ifEmpty { listOf(ThumbRing.Action("Search", Glyphs.G.SEARCH) { openSearch() }) }
+        lateinit var r: ThumbRing
+        r = ThumbRing(context, if (notes.isEmpty()) "Notes you open show here" else "Opened lately", pick) { ringClosed(r) }
+        ring?.close()
+        placesMenu?.close()
         host.hideKeyboard()
         Buzz.buzz(this, Buzz.Kind.LONG)
         ring = r
@@ -1228,6 +1258,12 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         placeButton.getLocationOnScreen(a)
         val r = openPlaceRing(a[0] + placeButton.width / 2f, a[1] + placeButton.height / 2f)
         r.postDelayed({ r.demoHover(2) }, 500)
+    }
+    fun demoRecentRing() {
+        val a = IntArray(2)
+        searchButton.getLocationOnScreen(a)
+        val r = openRecentRing(a[0] + searchButton.width / 2f, a[1] + searchButton.height / 2f)
+        r.postDelayed({ r.demoHover(1) }, 500)
     }
     fun demoSelect(count: Int) { for (c in cards.values.take(count)) toggle(c) }
     fun demoSearch(q: String) { openSearch(); searchField.setText(q); searchField.setSelection(q.length); host.hideKeyboard() }

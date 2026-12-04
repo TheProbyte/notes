@@ -91,4 +91,14 @@ class Prefs(ctx: Context) {
     var boardFilter: String
         get() = sp.getString("boardFilter", "") ?: ""
         set(v) = sp.edit().putString("boardFilter", v).apply()
+
+    /** The notes you opened last, newest first (their ids; for the ring on the search circle). */
+    val recentNotes: List<String>
+        get() = (sp.getString("recentNotes", "") ?: "").split(',').filter { it.isNotEmpty() }
+
+    /** [id] was opened: it goes to the front of [recentNotes] (12 are kept). */
+    fun noteOpened(id: String) {
+        val list = listOf(id) + recentNotes.filter { it != id }
+        sp.edit().putString("recentNotes", list.take(12).joinToString(",")).apply()
+    }
 }

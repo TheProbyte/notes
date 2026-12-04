@@ -1230,6 +1230,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         if (photoOpen) { photoOpen = false; reload() }
         if (opened) return
         opened = true
+        // For the ring on the board's search circle: the notes opened lately.
+        NotesApp.prefs(context).noteOpened(note.id)
         val r = from
         if (r != null) {
             keep(card)
