@@ -242,7 +242,7 @@ object Tidy {
         fun check(texts: List<Pair<String, BooleanArray>>, step: (Int) -> Unit, done: (List<List<Fix>>) -> Unit) {
             val out = ArrayList<List<Fix>>()
             fun next() {
-                if (out.size == texts.size || session == null) {
+                if (out.size == texts.size || session == null || dead) {
                     while (out.size < texts.size) out.add(emptyList())
                     close(); done(out); return
                 }
@@ -266,8 +266,11 @@ object Tidy {
                 .map { it.range.first to it.value.trimEnd('\'', '’') }
                 .take(400).toList()
 
+        /** It never answered and a wait ran out: it isn't coming (the rest is left as it is, not waited for one by one). */
+        private var dead = false
+
         private fun timeout(me: Int, fire: () -> Unit): Runnable {
-            val r = Runnable { if (asked == me) fire() }
+            val r = Runnable { if (asked == me) { if (!answered) dead = true; fire() } }
             main.postDelayed(r, if (first) 8000L else 4000L)
             return r
         }
@@ -327,13 +330,23 @@ object Tidy {
         override fun onGetSuggestions(results: Array<out SuggestionsInfo>?) {
             @Suppress("UNCHECKED_CAST")
             val r = results as Array<SuggestionsInfo>?
-            main.post { answered = true; val w = waitWords; waitWords = null; w?.invoke(r) }
+            main.post {
+                answered = true
+                // An answer to an earlier question (one that was given up on) isn't this one's.
+                if (r?.firstOrNull()?.let { it.sequence != 0 && it.sequence != asked } == true) return@post
+                val w = waitWords; waitWords = null; w?.invoke(r)
+            }
         }
 
         override fun onGetSentenceSuggestions(results: Array<out SentenceSuggestionsInfo>?) {
             @Suppress("UNCHECKED_CAST")
             val r = results as Array<SentenceSuggestionsInfo>?
-            main.post { answered = true; val w = waitSentences; waitSentences = null; w?.invoke(r) }
+            main.post {
+                answered = true
+                val first = r?.firstOrNull()?.takeIf { it.suggestionsCount > 0 }?.getSuggestionsInfoAt(0)
+                if (first != null && first.sequence != 0 && first.sequence != asked) return@post
+                val w = waitSentences; waitSentences = null; w?.invoke(r)
+            }
         }
 
         fun close() { try { session?.close() } catch (_: Exception) {} }
