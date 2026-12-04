@@ -102,6 +102,13 @@ object Media {
             val big = maxOf(info.size.width, info.size.height)
             if (big > 2048) { val k = 2048f / big; dec.setTargetSize((info.size.width * k).toInt().coerceAtLeast(1), (info.size.height * k).toInt().coerceAtLeast(1)) }
         }
+        return keepBitmap(ctx, bmp)
+    }
+
+    /** Stores [bmp] as a photo (as a JPEG, at most 2048 across) and lets it go. */
+    fun keepBitmap(ctx: Context, src: Bitmap): Attachment {
+        val big = maxOf(src.width, src.height)
+        val bmp = if (big > 2048) Bitmap.createScaledBitmap(src, (src.width * 2048f / big).toInt().coerceAtLeast(1), (src.height * 2048f / big).toInt().coerceAtLeast(1), true).also { src.recycle() } else src
         val name = newId() + ".jpg"
         val out = file(ctx, name)
         val tmp = File(out.parentFile, "$name.part")

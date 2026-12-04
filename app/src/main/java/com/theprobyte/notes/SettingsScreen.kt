@@ -57,6 +57,7 @@ object SettingsIndex {
         Entry(SettingsPage.STORAGE, "clear", "Clear old history", "clear history versions old storage space delete"),
         Entry(SettingsPage.IMPORT, "keep", "Import from Google Keep", "keep google takeout import zip bring over"),
         Entry(SettingsPage.IMPORT, "markdown", "Markdown or text files", "import markdown md text txt files folder obsidian bring in"),
+        Entry(SettingsPage.IMPORT, "pdf", "PDFs", "import pdf samsung notes old phone files bring in"),
         Entry(SettingsPage.APP, "role", "Default notes app", "default notes app role lock screen stylus new note"),
         Entry(SettingsPage.UPDATES, "update", "Updates", "update check new version release download install latest"),
         Entry(SettingsPage.HELP, "crash", "Crash log", "crash log error bug claude"),
@@ -278,7 +279,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             SettingsUi.tile(context, Glyphs.G.CHECKLIST, Retro.AVOCADO, "Lists and feel", (if (prefs.tickedToBottom) "Ticked items go down" else "Ticked items stay") + " · vibration") { open(SettingsPage.FEEL) },
             SettingsUi.tile(context, Glyphs.G.LABEL, Retro.MUSTARD, "Labels", when (Store.labels.size) { 0 -> "None yet"; 1 -> "1 label"; else -> "${Store.labels.size} labels" }) { open(SettingsPage.LABELS) },
             SettingsUi.tile(context, Glyphs.G.RESTORE, Retro.TEAL, "Backups", if (prefs.backupFolder == null) "Off · pick a folder" else "Every day · " + (Backup.folderName(context) ?: "your folder")) { open(SettingsPage.BACKUP) },
-            SettingsUi.tile(context, Glyphs.G.DOWNLOAD, Retro.AVOCADO, "Import", "Google Keep, Markdown or text") { open(SettingsPage.IMPORT) },
+            SettingsUi.tile(context, Glyphs.G.DOWNLOAD, Retro.AVOCADO, "Import", "Google Keep, PDFs, Markdown or text") { open(SettingsPage.IMPORT) },
             SettingsUi.tile(context, Glyphs.G.NOTE, Retro.MUSTARD, "Default notes app", when (role) { Roles.State.HELD -> "Notes is yours"; Roles.State.AVAILABLE -> "Tap to choose Notes"; Roles.State.NONE -> "Not offered here" }) { open(SettingsPage.APP) },
             SettingsUi.tile(context, Glyphs.G.TRASH, Retro.BRICK, "Trash", if (trash == 0) "Empty" else "$trash · kept 7 days") {
                 host.popTo { it is BoardScreen }
@@ -809,6 +810,19 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
             SettingsUi.link(context, "A folder of them…", "Every .md and .txt in it, with the photos they show") { importMarkdownFolder() },
         )
         list.addView(note("Headings, lists with ticks, quotes, dividers, bold and italic come over as they were. Photos come from a folder only, where they sit beside the files. Notes saved as Markdown from Settings › Backups come back whole."), Ui.lp())
+        group(keep("pdf", SettingsUi.link(context, "PDFs…", "Saved from Samsung Notes or anywhere; each becomes a note") { importPdfs() }))
+        list.addView(note("Words, headings, bold, highlights, lists and photos come over where they were, with the page's colour. A Samsung Notes file's name gives the title and the date. A scanned page, or one with drawing on it, comes as a picture of the page. You can also share a PDF to Notes."), Ui.lp())
+    }
+
+    private fun importPdfs() {
+        host.openFiles(arrayOf("application/pdf")) { uris ->
+            if (uris.isEmpty()) return@openFiles
+            host.note(if (uris.size == 1) "Reading the PDF…" else "Reading ${uris.size} PDFs…")
+            Thread {
+                val r = try { PdfImport.read(context, uris) } catch (e: Throwable) { null }
+                main.post { broughtIn(r) }
+            }.start()
+        }
     }
 
     private fun importMarkdown() {

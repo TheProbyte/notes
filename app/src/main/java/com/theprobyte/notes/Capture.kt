@@ -247,7 +247,7 @@ class GlyphMark(ctx: android.content.Context, private val glyph: Glyphs.G, priva
 
 /**
  * What other apps share with Notes: words and links, photos, sound (a voice note, written out on the
- * phone), and plain text or Markdown files. It lands as a new note, opened, and the pill offers to put
+ * phone), plain text or Markdown files, and PDFs (each its own note, see [PdfImport]). It lands as a new note, opened, and the pill offers to put
  * it into a note you already have instead. Anything else is said, not silently dropped.
  */
 object Shared {
@@ -272,6 +272,13 @@ object Shared {
         else i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)?.let { uris.add(it) }
         val types = uris.associateWith { u -> (host.contentResolver.getType(u) ?: i.type ?: "").lowercase() }
         val names = uris.associateWith { u -> nameOf(host, u) }
+        // A PDF becomes a note of its own (its words, photos and lists read on the phone).
+        val pdfs = uris.filter { PdfImport.isPdf(types[it]!!, names[it]!!) }
+        if (pdfs.isNotEmpty()) {
+            PdfImport.share(host, pdfs)
+            uris.removeAll(pdfs.toSet())
+            if (uris.isEmpty() && text.isBlank()) return
+        }
         val images = uris.filter { types[it]!!.startsWith("image/") }
         val sounds = uris.filter { types[it]!!.startsWith("audio/") }
         val texts = uris.filter { it !in images && it !in sounds && isText(types[it]!!, names[it]!!) }
