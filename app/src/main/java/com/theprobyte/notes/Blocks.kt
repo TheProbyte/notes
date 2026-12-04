@@ -658,7 +658,8 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
                 t.insert(pe, "\n".repeat(if (end) n + 1 else n))
                 cursor = if (end) t.length else pe + n + 1
             }
-            editAt = y - 0.5f
+            // At the very top, everything on the page moves down with the words.
+            editAt = if (atTop) 0f else maxOf(0f, y - 0.5f)
             editTime = android.os.SystemClock.uptimeMillis()
             editGlide = contentBottom(v).toFloat()
             afterRoom.add(Runnable { then(y) })
@@ -670,7 +671,7 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
         val y = if (atTop) v.top.toFloat() else v.bottom + 6 * d
         val sp = Block.text("\n".repeat(n))
         note.blocks.add(note.blocks.indexOf(b) + if (atTop) 0 else 1, sp)
-        editAt = y - 0.5f
+        editAt = if (atTop) 0f else maxOf(0f, y - 0.5f)
         editTime = android.os.SystemClock.uptimeMillis()
         editGlide = y - 0.5f
         afterRoom.add(Runnable { then(y) })
