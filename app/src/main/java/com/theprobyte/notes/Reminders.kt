@@ -14,7 +14,7 @@ import java.util.Locale
 
 /**
  * Time reminders: an exact alarm on the phone for each note's reminder, a notification when it's
- * due ("Done", "Snooze 1 hour" or "Tomorrow" right from it; a list's items ticked off right there),
+ * due ("Done", "Snooze" (for as long as you chose in Settings) or "Tomorrow" right from it; a list's items ticked off right there),
  * and booked again after a restart. Repeating ones book the next time as soon as one goes off.
  * A locked note's reminder says only that it's a locked note.
  */
@@ -38,6 +38,34 @@ object Reminders {
 
     /** A one-off reminder that has gone off and not been dealt with (Done, or a new time). */
     fun overdue(n: Note, now: Long = System.currentTimeMillis()): Boolean = n.remindAt in 1..now && n.repeat == Repeat.NONE && !n.inTrash
+
+    /** Snooze's choices (Settings › Lists and feel). */
+    val SNOOZES = listOf("30 minutes", "1 hour", "3 hours", "This evening")
+
+    /** When Snooze [kind] puts a reminder off to, from [now]: this evening is 19:00, or an hour if that's too close or gone. */
+    fun snoozeAt(kind: Int, now: Long): Long = when (kind) {
+        0 -> now + 30 * 60_000L
+        2 -> now + 3 * 3600_000L
+        3 -> evening(now) ?: (now + 3600_000L)
+        else -> now + 3600_000L
+    }
+
+    /** What the notification's button says for [kind]: "Snooze 30 min", "Snooze 1 hour", "Snooze 3 hours", "This evening". */
+    fun snoozeLabel(kind: Int, now: Long): String = when (kind) {
+        0 -> "Snooze 30 min"
+        2 -> "Snooze 3 hours"
+        3 -> if (evening(now) != null) "This evening" else "Snooze 1 hour"
+        else -> "Snooze 1 hour"
+    }
+
+    /** 19:00 today, if that's more than a quarter of an hour off. */
+    private fun evening(now: Long): Long? {
+        val c = Calendar.getInstance().apply {
+            timeInMillis = now
+            set(Calendar.HOUR_OF_DAY, 19); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        }
+        return c.timeInMillis.takeIf { it - now > 15 * 60_000L }
+    }
 
     /** Tomorrow at the same time of day as [due]. */
     fun tomorrow(due: Long, now: Long): Long {
@@ -126,7 +154,7 @@ object Reminders {
             .setShowWhen(true)
             .setCategory(Notification.CATEGORY_REMINDER)
             .addAction(Notification.Action.Builder(null, "Done", act(ACTION_DONE, 1)).build())
-            .addAction(Notification.Action.Builder(null, "Snooze 1 hour", act(ACTION_SNOOZE, 2)).build())
+            .addAction(Notification.Action.Builder(null, snoozeLabel(NotesApp.prefs(ctx).snooze, System.currentTimeMillis()), act(ACTION_SNOOZE, 2)).build())
             .addAction(Notification.Action.Builder(null, "Tomorrow", act(ACTION_TOMORROW, 4)).build())
         if (n.locked) {
             // Nothing of what's in it: not the title, not a word.
@@ -256,7 +284,7 @@ class ReminderReceiver : BroadcastReceiver() {
                         // A one-off reminder is done with; a repeating one keeps its next time.
                         if (n.repeat == Repeat.NONE) { n.remindAt = 0; Store.put(ctx, n, touch = false) }
                     }
-                    Reminders.ACTION_SNOOZE -> later(ctx, n, System.currentTimeMillis() + 3600_000L)
+                    Reminders.ACTION_SNOOZE -> later(ctx, n, Reminders.snoozeAt(NotesApp.prefs(ctx).snooze, System.currentTimeMillis()))
                     Reminders.ACTION_TOMORROW -> later(ctx, n, Reminders.tomorrow(i.getLongExtra(Reminders.EXTRA_DUE, n.remindAt), System.currentTimeMillis()))
                     Reminders.ACTION_TICK -> {
                         // Ticked from the shade: kept like a tick in the note, and the notification shows what's left.

@@ -41,6 +41,7 @@ object SettingsIndex {
         Entry(SettingsPage.LOOK, "frost", "Frosted dock", "frosted glass blur dock bottom bar"),
         Entry(SettingsPage.FEEL, "ticked", "Ticked items to the bottom", "checklist list ticked checked bottom move"),
         Entry(SettingsPage.FEEL, "buzz", "Vibration", "haptics vibration buzz"),
+        Entry(SettingsPage.FEEL, "snooze", "Snooze", "snooze reminder later notification evening minutes hour"),
         Entry(SettingsPage.LABELS, "labels", "Labels", "labels tags rename delete new"),
         Entry(SettingsPage.BACKUP, "auto", "Daily backups", "backup automatic folder daily syncthing"),
         Entry(SettingsPage.BACKUP, "save", "Save a backup", "backup save export zip file"),
@@ -439,6 +440,8 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
                 prefs.haptics = i
                 Buzz.buzz(list, Buzz.Kind.CONFIRM)
             })),
+            // How long a reminder's Snooze puts it off (its button in the shade says so).
+            keep("snooze", padded(Ui.pillsRow(context, "Snooze", Reminders.SNOOZES, prefs.snooze) { i -> prefs.snooze = i })),
         )
         list.addView(note("In a list, drag an item by its dots to move it, or sideways to tuck it under the one above. Enter starts the next item."), Ui.lp())
     }

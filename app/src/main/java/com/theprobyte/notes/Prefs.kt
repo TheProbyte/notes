@@ -91,4 +91,9 @@ class Prefs(ctx: Context) {
     var boardFilter: String
         get() = sp.getString("boardFilter", "") ?: ""
         set(v) = sp.edit().putString("boardFilter", v).apply()
+
+    /** How long a reminder's Snooze puts it off: one of [Reminders.SNOOZES] (1 hour unless you choose otherwise). */
+    var snooze: Int
+        get() = int("snooze", 1).coerceIn(0, Reminders.SNOOZES.size - 1)
+        set(v) = put("snooze", v)
 }

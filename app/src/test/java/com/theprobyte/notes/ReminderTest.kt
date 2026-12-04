@@ -106,4 +106,18 @@ class ReminderTest {
         assertEquals(9, t.get(java.util.Calendar.HOUR_OF_DAY))
         assertEquals(30, t.get(java.util.Calendar.MINUTE))
     }
+
+    @Test fun snoozeLengths() {
+        val noon = at(2026, Calendar.DECEMBER, 4, 12)
+        assertEquals(noon + 30 * 60_000L, Reminders.snoozeAt(0, noon))
+        assertEquals(noon + 3600_000L, Reminders.snoozeAt(1, noon))
+        assertEquals(noon + 3 * 3600_000L, Reminders.snoozeAt(2, noon))
+        assertEquals(at(2026, Calendar.DECEMBER, 4, 19), Reminders.snoozeAt(3, noon))
+        assertEquals("This evening", Reminders.snoozeLabel(3, noon))
+        // Too late for this evening: an hour instead, and the button says so.
+        val late = at(2026, Calendar.DECEMBER, 4, 18, 50)
+        assertEquals(late + 3600_000L, Reminders.snoozeAt(3, late))
+        assertEquals("Snooze 1 hour", Reminders.snoozeLabel(3, late))
+        assertEquals("Snooze 30 min", Reminders.snoozeLabel(0, noon))
+    }
 }
