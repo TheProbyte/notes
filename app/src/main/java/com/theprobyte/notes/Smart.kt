@@ -118,11 +118,16 @@ object Smart {
 
     /** Whether the phone writes a date with the day first (12/3 is the 12th of March), as most of the world does. */
     fun dayFirstHere(): Boolean {
-        val p = (java.text.DateFormat.getDateInstance(java.text.DateFormat.SHORT) as? java.text.SimpleDateFormat)?.toPattern() ?: return true
-        val dd = p.indexOf('d')
-        val mm = p.indexOf('M')
-        return dd < 0 || mm < 0 || dd < mm
+        val here = java.util.Locale.getDefault()
+        dayFirst?.let { (l, v) -> if (l == here) return v }
+        val p = (java.text.DateFormat.getDateInstance(java.text.DateFormat.SHORT, here) as? java.text.SimpleDateFormat)?.toPattern()
+        val dd = p?.indexOf('d') ?: -1
+        val mm = p?.indexOf('M') ?: -1
+        val v = dd < 0 || mm < 0 || dd < mm
+        dayFirst = here to v
+        return v
     }
+    private var dayFirst: Pair<java.util.Locale, Boolean>? = null
 
     /**
      * Something in the words that names a day (or a moment): [at] gives the moment for a time of day next to

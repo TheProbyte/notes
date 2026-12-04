@@ -181,14 +181,14 @@ object Search {
     private val folded = HashMap<String, Folded>()
 
     /** [n]'s pieces of words, from what was kept for it unless it has changed since. */
-    private fun folded(n: Note): Folded {
+    @Synchronized private fun folded(n: Note): Folded {
         val f = folded[n.id]
         if (f != null && f.note === n && f.rev == n.rev && f.locked == n.locked) return f
         return Folded(n, n.rev, n.locked, fields(n)).also { folded[n.id] = it }
     }
 
     /** Forgets what was kept for notes no longer here. */
-    fun forget(keep: Collection<Note>) {
+    @Synchronized fun forget(keep: Collection<Note>) {
         if (folded.size <= keep.size + 50) return
         val ids = keep.map { it.id }.toHashSet()
         folded.keys.retainAll(ids)
@@ -379,8 +379,8 @@ object Search {
      */
     fun board(all: Collection<Note>, f: Filter, sort: Int = Sort.EDITED): List<Note> {
         val list = all.filter { shows(it, f) }
-        forget(all)
         // Searching for words: notes with every word as typed first, then those with words in their titles.
+        if (words(f.query).isNotEmpty()) forget(all)
         if (words(f.query).isNotEmpty()) return list.sortedWith(compareBy<Note> { match(it, f.query)?.fuzzy ?: 9 }
             .thenByDescending { match(it, f.query)?.titled ?: 0 }
             .thenByDescending { it.pinned && !it.archived }.then(Sort.by(sort)))

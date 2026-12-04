@@ -126,6 +126,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private var pendingFind: String? = null
     /** Opened from Links: where the address is, for the cursor to land on. */
     private var pendingLand: BlockEditor.Focus? = null
+    /** Opened at a place (from search or Links): where you were last time isn't gone back to. */
+    private var aimed = false
     private val recRow = Ui.hbox(context)
     private val recWave = Wave(context).apply { color = Retro.BRICK }
     private val recTime = Ui.text(context, "0:00", 14f, Fonts.mono, Retro.INK)
@@ -1551,10 +1553,10 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     }
 
     /** Opened from Links: the cursor lands on the address (the keyboard stays down), scrolled into sight. */
-    fun landOn(block: String, item: String?, at: Int) { pendingLand = BlockEditor.Focus(block, item, at) }
+    fun landOn(block: String, item: String?, at: Int) { pendingLand = BlockEditor.Focus(block, item, at); aimed = true }
 
     /** Opened from search: Find in note is open with what was searched for, on the first place it's found (the keyboard stays down). */
-    fun findOnOpen(q: String) { pendingFind = q }
+    fun findOnOpen(q: String) { pendingFind = q; aimed = true }
 
     private fun findFrom(q: String) {
         finding = true
@@ -1623,6 +1625,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             override fun onGlobalLayout() {
                 if ((sv.getChildAt(0)?.height ?: 0) <= 0) return
                 sv.viewTreeObserver.removeOnGlobalLayoutListener(this)
+                if (aimed) return
                 if (f != null) editor.rest(f)
                 sv.scrollTo(0, y)
             }
