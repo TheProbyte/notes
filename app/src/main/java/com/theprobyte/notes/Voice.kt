@@ -354,7 +354,11 @@ class RecordService : android.app.Service() {
             try { ctx.startForegroundService(android.content.Intent(ctx, RecordService::class.java)) } catch (e: Exception) { }
         }
 
+        /** Set once the service is in the foreground; until then it stops itself when it starts (Android insists it starts first). */
+        @Volatile private var up = false
+
         fun end(ctx: Context) {
+            if (!up) return
             try { ctx.stopService(android.content.Intent(ctx, RecordService::class.java)) } catch (e: Exception) { }
         }
 
@@ -407,6 +411,7 @@ class RecordService : android.app.Service() {
     }
 
     override fun onDestroy() {
+        up = false
         Voice.unlistenRecording(update)
         super.onDestroy()
     }
@@ -414,6 +419,15 @@ class RecordService : android.app.Service() {
     override fun onBind(i: android.content.Intent?): android.os.IBinder? = null
 
     override fun onStartCommand(i: android.content.Intent?, flags: Int, startId: Int): Int {
+        // In the foreground first, every time (Android asks that of a service started this way), then what was asked.
+        if (!up) try {
+            startForeground(ID, build(this, Voice.target, Voice.elapsed(), Voice.paused), android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            up = true
+        } catch (e: Exception) {
+            // Not allowed now (Notes wasn't on screen): it records while Notes is open, as before.
+            stopSelf()
+            return START_NOT_STICKY
+        }
         when (i?.action) {
             ACTION_PAUSE -> Voice.pause()
             ACTION_RESUME -> Voice.resume()
@@ -422,11 +436,9 @@ class RecordService : android.app.Service() {
                 if (Voice.recording && !Voice.stopAndKeep(this)) Voice.cancel()
             }
         }
-        if (!Voice.recording) { stopSelf(); return START_NOT_STICKY }
-        try {
-            startForeground(ID, build(this, Voice.target, Voice.elapsed(), Voice.paused), android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-        } catch (e: Exception) {
-            // Not allowed now (Notes wasn't on screen): it records while Notes is open, as before.
+        if (!Voice.recording) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
         }
         return START_NOT_STICKY
     }
