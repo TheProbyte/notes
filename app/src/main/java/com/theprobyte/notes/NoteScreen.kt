@@ -619,7 +619,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         if (loading) return
         showSmart(if (a == b && a >= 0 && e.hasFocus() && !trash) editor.smartAt(e, a) else null)
         offerTitles(if (a == b && e.hasFocus() && !trash) e else null, a)
-        val show = a != b && e.hasFocus()
+        // In a list item: links and times only (an item keeps no formatting).
+        val show = a != b && e.hasFocus() && editor.blockOf(e)?.kind != Block.LIST
         if (show) {
             formatting = e
             val on = Format.active(e.text, minOf(a, b), maxOf(a, b))
@@ -1632,6 +1633,14 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     }
     /** For screenshots: finding words. */
     fun demoFind(q: String) { openFind(); findField.setText(q) }
+    /** For screenshots: a web address typed in a list item, the cursor on it, and the pill it offers. */
+    fun demoItemLink() {
+        val b = note.blocks.firstOrNull { it.kind == Block.LIST } ?: return
+        val e = (editor.viewOf(b) as? ChecklistView)?.editOf(b.items.first().id) ?: return
+        e.requestFocus()
+        e.text.append(" from farmbox.com")
+        e.setSelection(e.text.length)
+    }
     /** For screenshots: "[[" typed, the titles to link to over the dock. */
     fun demoLinkTyping(words: String = "\nRecipe: [[To") {
         val b = note.blocks.firstOrNull { it.kind == Block.TEXT } ?: return

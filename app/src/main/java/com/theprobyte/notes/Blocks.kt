@@ -79,7 +79,7 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
             val v = views[b.id] ?: continue
             // Room between parts, but none between words and words.
             (v.layoutParams as LayoutParams).topMargin = if (i == 0) 0 else ((if (b.kind == Block.CANVAS || note.blocks[i - 1].kind == Block.CANVAS) 14 else 6) * d).toInt()
-            (v as? ChecklistView)?.build()
+            (v as? ChecklistView)?.let { l -> l.build(); for (e in l.edits()) marks(e) }
             if (v is NoteEdit) {
                 val only = note.blocks.count { it.kind == Block.TEXT || it.kind == Block.LIST } == 1
                 val afterList = i == note.blocks.size - 1 && i > 0 && note.blocks[i - 1].kind != Block.TEXT
@@ -100,7 +100,13 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
 
     private fun make(b: Block): View = when (b.kind) {
         Block.TEXT -> words(b)
-        Block.LIST -> ChecklistView(context, b, host, readOnly, { events.changed() }, this)
+        Block.LIST -> ChecklistView(context, b, host, readOnly, { events.changed() }, this).also { v ->
+            if (!readOnly) {
+                // Links, numbers, places and times in an item: marked as in words, and offered above the dock.
+                v.onTyped = { e -> markSoon(e) }
+                v.onSelection = { e, a, z -> if (e.hasFocus()) events.selection(e, a, z) }
+            }
+        }
         Block.RULE -> RuleView(context)
         else -> CanvasView(context, note, b, readOnly, this)
     }
@@ -287,6 +293,18 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
             tp.color = if (kind == Smart.WHEN) Retro.blend(Retro.INK, Retro.MUSTARD, 0.6f) else Retro.blend(Retro.INK, Retro.TEAL, 0.65f)
             tp.isUnderlineText = kind != Smart.WHEN
         }
+    }
+
+    private var marking: EditText? = null
+    private val markLater = Runnable { marking?.let { marks(it) } }
+
+    /** An item's marks, once typing pauses (another item's at once, if it was waiting). */
+    private fun markSoon(e: EditText) {
+        val was = marking
+        if (was != null && was !== e) marks(was)
+        marking = e
+        removeCallbacks(markLater)
+        postDelayed(markLater, 350)
     }
 
     private fun marks(e: EditText) {
