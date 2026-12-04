@@ -2184,6 +2184,26 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         val p = note.page.pics.lastOrNull() ?: return
         note.attachment(p.id)?.let { openPhoto(it, crop = true) }
     }
+    /** For screenshots: a photo added at the cursor, as the photo picker hands it over. */
+    fun demoAddPhoto() {
+        val a = note.images.firstOrNull() ?: return
+        editor.focusStart()
+        postDelayed({ addPhotos(listOf(Attachment(kind = Attachment.IMAGE, file = a.file, w = a.w, h = a.h))) }, 400)
+    }
+    /** For screenshots: the list button on the first line; says so if the cursor passed through the title. */
+    fun demoListFirst() {
+        editor.focusStart()
+        postDelayed({
+            var title = false
+            val watch = android.view.ViewTreeObserver.OnGlobalFocusChangeListener { _, now -> if (now === titleField) title = true }
+            viewTreeObserver.addOnGlobalFocusChangeListener(watch)
+            editor.toggleList()
+            postDelayed({
+                viewTreeObserver.removeOnGlobalFocusChangeListener(watch)
+                host.note(if (title) "The cursor went to the title" else "The cursor stayed in the list")
+            }, 700)
+        }, 500)
+    }
     /** For screenshots: a tap far under the words, the cursor on a line down there. */
     fun demoTapBelow() = editor.tapBelow(editor.contentEnd() + 240 * d)
     /** For screenshots: the first drawing picked, framed, its tools in the dock. */
