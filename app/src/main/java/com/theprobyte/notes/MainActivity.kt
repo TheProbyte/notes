@@ -197,6 +197,9 @@ open class MainActivity : Activity() {
         Fonts.init(this)
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Retro.BG))
         window.setDecorFitsSystemWindows(false)
+        // No dark band of Android's own behind the status bar or the navigation buttons: the screen shows through.
+        window.isNavigationBarContrastEnforced = false
+        window.isStatusBarContrastEnforced = false
         root = FrameLayout(this)
         root.background = Backdrop()
         stage = FrameLayout(this)
