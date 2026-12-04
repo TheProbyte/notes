@@ -91,4 +91,26 @@ class Prefs(ctx: Context) {
     var boardFilter: String
         get() = sp.getString("boardFilter", "") ?: ""
         set(v) = sp.edit().putString("boardFilter", v).apply()
+
+    // ---- How the automatic backups are going (Backup.auto), for the pill and Settings › Backups ----
+
+    /** When an automatic backup was last tried. */
+    var backupTried: Long
+        get() = long("backupTried", 0L)
+        set(v) = put("backupTried", v)
+
+    /** What went wrong with the last one (one of [BackupStatus]'s), or "" if it worked. */
+    var backupProblem: String
+        get() = sp.getString("backupProblem", "") ?: ""
+        set(v) = sp.edit().putString("backupProblem", v).apply()
+
+    /** When the folder was picked, so a folder that never worked is noticed too. */
+    var backupSince: Long
+        get() = long("backupSince", 0L)
+        set(v) = put("backupSince", v)
+
+    /** When "Backups have stopped" was last said (at most once a day). */
+    var backupNagged: Long
+        get() = long("backupNagged", 0L)
+        set(v) = put("backupNagged", v)
 }

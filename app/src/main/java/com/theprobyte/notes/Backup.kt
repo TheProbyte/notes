@@ -110,40 +110,78 @@ object Backup {
 
     fun fileName(now: Long = System.currentTimeMillis()) = PREFIX + SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(now)) + ".zip"
 
+    /** True while an automatic backup is being written (one at a time). */
+    @Volatile private var running = false
+
     /**
      * The automatic backup, when Notes goes to the background: at most once a day, and only when
      * something changed since the last one. [done] hears whether it worked (or null if nothing was due).
+     * How it went is kept (Settings › Backups says it, and opening Notes says when backups have stopped).
      */
     fun auto(ctx: Context, force: Boolean = false, done: ((Boolean?) -> Unit)? = null) {
         val p = NotesApp.prefs(ctx)
         val folder = p.backupFolder?.let { Uri.parse(it) }
-        if (folder == null || !Store.loaded) { done?.invoke(null); return }
+        if (folder == null || !Store.loaded || running) { done?.invoke(null); return }
         val newest = Store.all().maxOfOrNull { maxOf(it.edited, it.trashed) } ?: 0L
         val now = System.currentTimeMillis()
-        if (!force && (newest <= p.lastBackup || now - p.lastBackup < 20 * 3600_000L)) { done?.invoke(null); return }
+        if (!force && p.backupProblem.isEmpty() && (newest <= p.lastBackup || now - p.lastBackup < 20 * 3600_000L)) { done?.invoke(null); return }
         val notes = Store.all().map { it.copy() }
         val labels = ArrayList(Store.labels)
         val app = ctx.applicationContext
+        running = true
         Thread {
-            val ok = try {
+            val problem = try {
                 val cr = app.contentResolver
                 val dirDoc = DocumentsContract.buildDocumentUriUsingTree(folder, DocumentsContract.getTreeDocumentId(folder))
                 val name = fileName(now)
                 val existing = list(app, folder)
                 val target = existing.firstOrNull { it.first == name }?.second
                     ?: DocumentsContract.createDocument(cr, dirDoc, "application/zip", name)
-                    ?: throw IllegalStateException("no file")
-                cr.openOutputStream(target, "wt")?.use { write(app, notes, labels, it) } ?: throw IllegalStateException("no stream")
+                    ?: throw java.io.FileNotFoundException("no file")
+                cr.openOutputStream(target, "wt")?.use { write(app, notes, labels, it) } ?: throw java.io.FileNotFoundException("no stream")
                 // Only the newest 7 days are kept.
                 val old = existing.filter { it.first.startsWith(PREFIX) && it.first != name }.sortedByDescending { it.first }.drop(KEEP - 1)
                 for (o in old) try { DocumentsContract.deleteDocument(cr, o.second) } catch (e: Exception) { }
-                true
-            } catch (e: Exception) { false }
+                BackupStatus.OK
+            } catch (e: Throwable) { BackupStatus.of(e) }
             main.post {
-                if (ok) p.lastBackup = now
-                done?.invoke(ok)
+                running = false
+                p.backupTried = now
+                p.backupProblem = problem
+                if (problem == BackupStatus.OK) p.lastBackup = now
+                done?.invoke(problem == BackupStatus.OK)
             }
         }.start()
+    }
+
+    /**
+     * Opening Notes: if the automatic backups have stopped (the last one failed, or none has worked for
+     * 3 days though notes changed), the pill says so, at most once a day; FIX opens Settings › Backups.
+     */
+    fun nag(host: MainActivity) {
+        Store.whenLoaded {
+            val p = NotesApp.prefs(host)
+            val newest = Store.all().maxOfOrNull { maxOf(it.edited, it.trashed) } ?: 0L
+            val now = System.currentTimeMillis()
+            if (!BackupStatus.stopped(p.backupFolder != null, p.lastBackup, p.backupSince, p.backupProblem, newest, now)) return@whenLoaded
+            if (!BackupStatus.nagDue(p.backupNagged, now)) return@whenLoaded
+            p.backupNagged = now
+            host.undo.show("Backups have stopped", "FIX", Retro.BRICK, forMs = 9000L) {
+                host.push(SettingsPageScreen(host, SettingsPage.BACKUP))
+            }
+        }
+    }
+
+    /** How the automatic backups are going, in a few plain words (for Settings › Backups). */
+    fun lastResult(ctx: Context): String? {
+        val p = NotesApp.prefs(ctx)
+        if (p.backupFolder == null) return null
+        val problem = p.backupProblem
+        return when {
+            problem.isNotEmpty() -> BackupStatus.words(problem)
+            p.lastBackup > 0 -> "Worked " + SettingsUi.ago(p.lastBackup)
+            else -> "Not tried yet"
+        }
     }
 
     /** The files in the backup folder: name and address. */
@@ -156,9 +194,13 @@ object Backup {
         return out
     }
 
+    /** Debug builds' screenshots only: a made-up folder's name, so Settings › Backups shows backups on. */
+    @Volatile var demoFolder: String? = null
+
     /** The folder's name, for Settings. */
     fun folderName(ctx: Context): String? {
         val s = NotesApp.prefs(ctx).backupFolder ?: return null
+        demoFolder?.let { return it }
         return try {
             val tree = Uri.parse(s)
             val doc = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
@@ -167,4 +209,52 @@ object Backup {
             }
         } catch (e: Exception) { null }
     }
+}
+
+/**
+ * How the automatic backups are going, in plain Kotlin (so it can be tested off the phone): what went
+ * wrong, in words, and when that's worth a pill.
+ */
+object BackupStatus {
+    const val OK = ""
+    /** The folder is gone, or Notes may no longer write there (the permission was taken back). */
+    const val FOLDER = "folder"
+    /** The folder's storage is full. */
+    const val FULL = "full"
+    /** Anything else that stopped the file being written. */
+    const val WRITE = "write"
+
+    const val STALE = 3 * 24 * 3600_000L
+    const val NAG_GAP = 24 * 3600_000L
+
+    /** What [e] means for the person. */
+    fun of(e: Throwable): String {
+        val msg = (e.message ?: "") + " " + (e.cause?.message ?: "")
+        return when {
+            msg.contains("ENOSPC") || msg.contains("No space", ignoreCase = true) -> FULL
+            e is SecurityException || e is java.io.FileNotFoundException || e is IllegalArgumentException -> FOLDER
+            else -> WRITE
+        }
+    }
+
+    fun words(problem: String): String = when (problem) {
+        OK -> "Worked"
+        FOLDER -> "Couldn't reach the folder. Pick it again"
+        FULL -> "The folder's storage is full. Make some room there"
+        else -> "Couldn't write to the folder. Pick it again"
+    }
+
+    /**
+     * Backups are on ([on]) but have stopped: the last one failed, or none has worked for 3 days
+     * (counted from the last that did, or from when the folder was picked) though notes changed since.
+     */
+    fun stopped(on: Boolean, lastOk: Long, since: Long, problem: String, newest: Long, now: Long): Boolean {
+        if (!on) return false
+        if (problem.isNotEmpty()) return true
+        val from = maxOf(lastOk, since)
+        return from > 0 && newest > lastOk && now - from > STALE
+    }
+
+    /** At most once a day. */
+    fun nagDue(lastNag: Long, now: Long): Boolean = now - lastNag >= NAG_GAP || now < lastNag
 }

@@ -255,6 +255,8 @@ open class MainActivity : Activity() {
         Updater.check(this, force = false, onFound = { f ->
             undo.show("Version 0.1.${f.build} is ready", "UPDATE", forMs = 9000L) { push(SettingsPageScreen(this, SettingsPage.UPDATES)) }
         })
+        // Backups that stopped (a folder gone, a full drive) say so, at most once a day.
+        Backup.nag(this)
     }
 
     override fun onStop() {

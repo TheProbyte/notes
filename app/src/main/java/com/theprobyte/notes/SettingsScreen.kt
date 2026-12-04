@@ -43,6 +43,7 @@ object SettingsIndex {
         Entry(SettingsPage.FEEL, "buzz", "Vibration", "haptics vibration buzz"),
         Entry(SettingsPage.LABELS, "labels", "Labels", "labels tags rename delete new"),
         Entry(SettingsPage.BACKUP, "auto", "Daily backups", "backup automatic folder daily syncthing"),
+        Entry(SettingsPage.BACKUP, "last", "Last backup", "backup last result stopped failed worked error"),
         Entry(SettingsPage.BACKUP, "save", "Save a backup", "backup save export zip file"),
         Entry(SettingsPage.BACKUP, "restore", "Restore from a backup", "restore import backup zip"),
         Entry(SettingsPage.IMPORT, "keep", "Import from Google Keep", "keep google takeout import zip bring over"),
@@ -250,8 +251,8 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         val last = prefs.lastBackup
         val backedUp = prefs.backupFolder != null && System.currentTimeMillis() - last < 3 * 86_400_000L
         cards.addView(SettingsUi.card(context, count, if (notes.size == 1) "Note" else "Notes",
-            if (prefs.backupFolder == null) "Not backed up yet" else "Backed up " + SettingsUi.ago(last),
-            if (backedUp) Retro.TEAL else Retro.BRICK) { open(SettingsPage.BACKUP) },
+            if (prefs.backupFolder == null) "Not backed up yet" else if (prefs.backupProblem.isNotEmpty()) "Backups have stopped" else "Backed up " + SettingsUi.ago(last),
+            if (backedUp && prefs.backupProblem.isEmpty()) Retro.TEAL else Retro.BRICK) { open(SettingsPage.BACKUP) },
             LinearLayout.LayoutParams(0, Ui.MATCH, 1f).apply { rightMargin = (10 * d).toInt() })
         val ver = Ui.text(context, BuildInfo.version(context), 22f, Fonts.display, Retro.INK).apply { setPadding(0, (8 * d).toInt(), 0, (6 * d).toInt()) }
         val f = Updater.found
@@ -512,15 +513,26 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
     private fun backups() {
         val folder = Backup.folderName(context)
         val last = prefs.lastBackup
-        if (folder == null) {
+        if (folder == null && prefs.backupFolder != null) {
+            // The folder is set but can't be reached any more (deleted, or the permission taken back).
+            group(
+                keep("auto", SettingsUi.link(context, "Daily backups: the folder is gone", "Pick a folder again, and backups carry on") { pickFolder() }),
+                keep("last", Ui.row(context, "Last backup", Backup.lastResult(context) + if (last > 0) " · last worked " + SettingsUi.ago(last) else "")),
+            )
+        } else if (folder == null) {
             group(keep("auto", SettingsUi.link(context, "Daily backups: off", "Pick a folder once (Syncthing's, say); Notes saves every note and photo there each day and keeps 7") { pickFolder() }))
         } else {
+            val problem = prefs.backupProblem
             group(
-                keep("auto", Ui.row(context, "Daily backups: on", "To $folder · last " + SettingsUi.ago(last),
-                    Ui.link(context, "Stop", Retro.DIM) { prefs.backupFolder = null; host.note("Daily backups are off"); build() })),
+                keep("auto", Ui.row(context, "Daily backups: on", "To $folder",
+                    Ui.link(context, "Stop", Retro.DIM) { prefs.backupFolder = null; prefs.backupProblem = ""; host.note("Daily backups are off"); build() })),
+                // How the last one went, in plain words (and the way to fix it, if it didn't work).
+                keep("last", if (problem.isEmpty()) Ui.row(context, "Last backup", Backup.lastResult(context))
+                else Ui.row(context, "Last backup didn't work", Backup.lastResult(context) + " · tried " + SettingsUi.ago(prefs.backupTried),
+                    Ui.link(context, "Pick", Retro.BRICK) { pickFolder() })),
                 SettingsUi.link(context, "Back up now", null) {
                     host.note("Backing up…")
-                    Backup.auto(context, force = true) { ok -> host.note(if (ok == true) "Backed up" else "Couldn't write to that folder. Pick it again"); build() }
+                    Backup.auto(context, force = true) { ok -> host.note(if (ok == true) "Backed up" else if (ok == null) "A backup is being written already" else BackupStatus.words(prefs.backupProblem)); build() }
                 },
                 SettingsUi.link(context, "Another folder", null) { pickFolder() },
             )
@@ -539,9 +551,11 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
                 context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             } catch (e: Exception) { }
             prefs.backupFolder = uri.toString()
+            prefs.backupSince = System.currentTimeMillis()
+            prefs.backupProblem = ""
             build()
             host.note("Backing up…")
-            Backup.auto(context, force = true) { ok -> host.note(if (ok == true) "Backed up. It happens every day from now on" else "Couldn't write to that folder"); build() }
+            Backup.auto(context, force = true) { ok -> host.note(if (ok == true) "Backed up. It happens every day from now on" else BackupStatus.words(prefs.backupProblem)); build() }
         }
     }
 

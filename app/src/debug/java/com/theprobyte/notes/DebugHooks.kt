@@ -52,6 +52,16 @@ object DebugHooks {
         Retro.applyRing(if (wall) p.wallPhotoColors else null)
         // The smoothness meter only for its own shot.
         Smoothness.set(a, shot == "smoothness")
+        // Backups on, to a made-up folder, the last one failed: for the backup shots only.
+        val backupShot = shot.startsWith("backup_")
+        Backup.demoFolder = if (backupShot) "Syncthing" else null
+        if (backupShot) {
+            p.backupFolder = "content://com.android.externalstorage.documents/tree/primary%3ASyncthing"
+            p.backupProblem = BackupStatus.WRITE
+            p.backupTried = System.currentTimeMillis() - 3 * 3600_000L
+            p.lastBackup = System.currentTimeMillis() - 4 * 86_400_000L
+            p.backupNagged = 0L
+        } else if (p.backupFolder?.contains("Syncthing") == true) { p.backupFolder = null; p.backupProblem = "" }
         // One note locked, for "locked" only.
         for (n in Store.all()) {
             val lock = shot == "locked" && n.title == "Q3 review"
@@ -114,6 +124,10 @@ object DebugHooks {
             // A voice note written out, one word lit as if it were playing.
             "transcript" -> open(a, "Song idea") { n -> lit(n) }
             "crop" -> open(a, "Coast walk") { n -> val i = ImageScreen(a, n.note, n.note.images.first(), false); a.push(i); i.postDelayed({ i.demoEdit() }, 900) }
+            // Opening Notes after the backups stopped: the pill says so.
+            "backup_stopped" -> { val b = board(a); b.postDelayed({ p.backupNagged = 0L; Backup.nag(a) }, 700) }
+            // Settings › Backups: how the last one went (and, below, the backup password).
+            "backup_page" -> { board(a); a.push(SettingsScreen(a)); a.push(SettingsPageScreen(a, SettingsPage.BACKUP)) }
             "pill" -> { val b = board(a); b.postDelayed({ a.undo.show("Archived") {} }, 700) }
             "quick" -> a.push(NoteScreen.fresh(a, "text"))
             "export_pdf" -> {
