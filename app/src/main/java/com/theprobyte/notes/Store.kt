@@ -66,22 +66,27 @@ object Store {
         writer.execute {
             val d = Db(app)
             db = d
+            beforeUpdate(app, d)
             val read = ArrayList<Note>()
+            val lost = ArrayList<String>()
             val names = ArrayList<String>()
             val colors = HashMap<String, Int>()
             var rows = 0
             // Locked notes kept readable (from before they were sealed, or while the key couldn't be had): sealed now.
             val reseal = ArrayList<Note>()
             try {
-                d.readableDatabase.rawQuery("SELECT json FROM notes", null).use { c ->
+                d.readableDatabase.rawQuery("SELECT id, json FROM notes", null).use { c ->
                     while (c.moveToNext()) {
                         rows++
                         try {
-                            val stored = org.json.JSONObject(c.getString(0))
+                            val stored = org.json.JSONObject(c.getString(1))
                             val n = Note.fromJson(unseal(stored))
                             read.add(n)
                             if (n.locked && !Seal.isSealed(stored)) reseal.add(n)
-                        } catch (e: Exception) { }
+                        } catch (e: Exception) {
+                            // Kept in the file just as it is (nothing here writes over it), and said so.
+                            lost.add(c.getString(0) ?: "")
+                        }
                     }
                 }
                 d.readableDatabase.rawQuery("SELECT value FROM meta WHERE key = 'labels'", null).use { c ->
@@ -102,6 +107,7 @@ object Store {
                 labelList.clear()
                 labelList.addAll(names)
                 labelColors = colors
+                unreadable = lost
                 // Labels a note has that aren't in the list (an import, say) join it.
                 for (n in read) for (l in n.labels) if (labelList.none { it.equals(l, true) }) labelList.add(l)
                 loaded = true
@@ -116,6 +122,57 @@ object Store {
             }
         }
     }
+
+    /** Notes kept in the file that this version couldn't read: left exactly as they are (Settings › Help says so). */
+    @Volatile var unreadable: List<String> = emptyList()
+        private set
+
+    /**
+     * On the writer, before anything is read: the first time a new version of Notes opens, a copy of every
+     * note just as it was kept ([Safety]). If it can't be written, nothing is marked, so the next start tries again.
+     */
+    private fun beforeUpdate(app: Context, d: Db) {
+        val now = BuildInfo.build(app)
+        try {
+            val w = d.writableDatabase
+            fun meta(k: String): String? = w.rawQuery("SELECT value FROM meta WHERE key = ?", arrayOf(k)).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            val was = meta("app")?.toLongOrNull()
+            if (was == now) return
+            val rows = ArrayList<String>()
+            w.rawQuery("SELECT json FROM notes", null).use { c -> while (c.moveToNext()) rows.add(c.getString(0)) }
+            if (rows.isNotEmpty()) {
+                // A locked note still readable in the file (from before sealing) goes into the copy sealed, or not at all.
+                val safe = rows.mapNotNull { r ->
+                    try {
+                        val o = org.json.JSONObject(r)
+                        if (!o.optBoolean("locked") || Seal.isSealed(o)) r else seal(r, true).takeIf { Seal.isSealed(org.json.JSONObject(it)) }
+                    } catch (e: Exception) { r }
+                }
+                if (!Safety.write(app.filesDir, now, Safety.snapshot(safe, meta("labels"), meta("labelColors"), was ?: 0L, now, System.currentTimeMillis()))) return
+            }
+            w.insertWithOnConflict("meta", null, ContentValues().apply { put("key", "app"); put("value", now.toString()) }, SQLiteDatabase.CONFLICT_REPLACE)
+        } catch (e: Exception) { }
+    }
+
+    /**
+     * Settings › Backups › Notes from before an update: every note in the newest copy ([Safety]) that isn't
+     * here now comes back as it was (nothing here is written over). [done] gets them, on the main thread.
+     */
+    fun bringBack(ctx: Context, done: (List<Note>) -> Unit) {
+        val files = ctx.applicationContext.filesDir
+        writer.execute {
+            val copy = Safety.copies(Safety.dir(files)).firstOrNull()?.let { Safety.read(it) }
+            val found = copy?.rows?.mapNotNull { o -> try { Note.fromJson(unseal(o)) } catch (e: Exception) { null } } ?: emptyList()
+            main.post {
+                val back = found.filter { it.id !in notes && it.id !in unreadable }
+                for (n in back) put(ctx, n, touch = false)
+                done(back)
+            }
+        }
+    }
+
+    /** When the newest copy from before an update was made, or 0 if there's none. */
+    fun safetyAt(ctx: Context): Long = Safety.copies(Safety.dir(ctx.filesDir)).firstOrNull()?.lastModified() ?: 0L
 
     fun whenLoaded(f: () -> Unit) { if (loaded) f() else waiting.add(f) }
 
@@ -191,6 +248,8 @@ object Store {
         writer.execute {
             // Files an earlier version uses are kept too, so bringing that version back brings its photos.
             used.addAll(db?.let { historyFiles(it) } ?: return@execute)
+            // And files a copy from before an update uses, so bringing a note back brings its photos.
+            used.addAll(Safety.files(ctx.filesDir))
             for (f in dir.listFiles() ?: emptyArray()) if (f.isFile && f.name !in used && f.lastModified() < cut) f.delete()
         }
     }

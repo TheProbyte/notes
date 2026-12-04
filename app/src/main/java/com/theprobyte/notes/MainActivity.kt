@@ -231,6 +231,11 @@ open class MainActivity : Activity() {
         setContentView(root)
         onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback)
         Store.onWriteFailed = { note("Couldn't save to the phone's storage. Your next change tries again") }
+        // A note this version couldn't read stays in the file as it was; say so rather than leave it silently missing.
+        Store.whenLoaded {
+            val k = Store.unreadable.size
+            if (k > 0) undo.note(if (k == 1) "1 note couldn't be read by this version. It's kept as it was, for the next" else "$k notes couldn't be read by this version. They're kept as they were, for the next", 6000L)
+        }
         if (quick) {
             Store.whenLoaded { replaceAll(NoteScreen.fresh(this, kind = "text")) }
         } else {

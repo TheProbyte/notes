@@ -41,7 +41,11 @@ code habits. Read this before changing anything.
 - A locked note (`Locks`) shows nothing but its title on the board and in search, and nothing at all in the widget
   or a notification.
 - Never lose a note: every change is written by `Store`'s one background writer, in order, to SQLite (WAL).
-  Deleting goes to the trash first (7 days), and everything destructive can be undone.
+  Deleting goes to the trash first (7 days), and everything destructive can be undone. The first time a new
+  version opens, before it reads anything, it keeps a copy of every note as stored (`Safety`, the last 3, locked
+  notes sealed; Settings › Backups › Notes from before an update brings back any missing). Parts of a note a
+  version doesn't know are kept and written back (`Kept` in Model.kt); a note it can't read is left in the file
+  untouched (`Store.unreadable`). Old formats are read, never thrown away.
 - `allowBackup="false"`. Backups are Notes' own zip (`Backup`), to a folder you picked.
 - A locked note's words, items and files are never kept readable on the disk: notes.db and history hold them
   sealed (`Seal`), and backups too once a backup password is set (Settings › Backups says so until then).
@@ -71,6 +75,8 @@ code habits. Read this before changing anything.
 | `Capture.kt` | `Shared` (whatever is shared in: words, photos, audio, .txt and .md, PDFs; anything else says so), `PutIn` (a share moved into a note you pick), `Markdown` (reading it into blocks), `Today` (the day's note), `Templates` (notes labelled Template, copied fresh), `AddTextActivity` (Add to Notes on selected words) |
 | `Backup.kt`, `Importer.kt`, `Docs.kt`, `Storage.kt`, `Updater.kt` | Backups and restore (daily zips of words, settings and history, each photo and voice note written once into `media/` beside them; the pill when backups stop); Google Takeout (Keep) import; Markdown out (every note) and Markdown or text in; Settings › Storage (what takes room, the biggest notes, clearing old history); in-app updates |
 | `Pdf.kt`, `PdfNotes.kt`, `PdfImport.kt` | PDFs in (Settings › Import › PDFs, or shared to Notes): `Pdf` reads just enough of a PDF on the phone (objects, Flate, fonts with their ToUnicode or encoding, text with where it sits, bold as Samsung draws it, boxes, photos, Samsung's `SPenSDK_PAGE_BACKGROUND`); `PdfNotes` puts a note back together (wrapped lines joined, empty lines kept, bullets as a list, big or centred bold lines as headings, bold, italic, highlight, underline, strike, photos where they were, a photo split over two pages once, the page colour as the note's, a Samsung file name's title and date); `PdfImport` keeps the photos and draws a page with no words, or with drawing on it, as a picture (Android's `PdfRenderer`) |
+| `Tidy.kt` | Clean up (the board's selection menu): capitals where sentences start, a lone "i", tidy spaces, and spelling the phone's own spell checker (`Speller`) is sure of; links, emails and code left alone, formatting kept on its words |
+| `Safety.kt` | The copy of every note made before an update first reads them |
 | `Widget.kt` | The home screen widget and the quick settings tile |
 | `UndoPill.kt` | The pill above the dock (`Screen.dockHeight`); flick it away; a thin line drains while it waits |
 | `Theme.kt`, `Ui.kt`, `Motion.kt` (`Motion.show`: spring fades for bars and rows), `Spring.kt`, `Sheet.kt`, `Glyphs.kt`, `UndoPill.kt`, `Bits.kt` | The house kit, from Vault. Menus are `MenuPop` (Sheet.kt): tiles across the top, rows under; opened by a tap, or by a hold (`Hold.attach`) where the same finger can slide onto a choice. No thumb ring in Notes |

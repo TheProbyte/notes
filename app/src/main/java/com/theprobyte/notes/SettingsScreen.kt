@@ -579,6 +579,17 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
         gap()
         group(keep("markdown", SettingsUi.link(context, "Save everything as Markdown…", "One .md file per note in a folder you pick, photos and voice notes beside them") { Export.saveAll(host) }))
         list.addView(note("Readable by any notes app, for keeping or moving elsewhere. Locked notes go too only if you unlock with your fingerprint as it starts."), Ui.lp())
+        // A copy of every note kept as each update first opens (Safety): any note missing since can come back.
+        val safe = Store.safetyAt(context)
+        if (safe > 0L) {
+            gap()
+            group(keep("safety", SettingsUi.link(context, "Notes from before an update", "Each update first keeps a copy of every note (the last 3). Bring back any missing since the newest, " + SettingsUi.ago(safe)) {
+                Store.bringBack(context) { back ->
+                    if (back.isEmpty()) host.note("Nothing's missing: every note from then is here")
+                    else host.undo.show(if (back.size == 1) "Brought back 1 note" else "Brought back ${back.size} notes") { for (n in back) Store.deleteForever(context, n) }
+                }
+            }))
+        }
     }
 
     /** A sheet for a password: its words, the field (and a second to type it again), and the button. */
