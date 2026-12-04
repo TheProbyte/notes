@@ -10,7 +10,8 @@ import java.io.File
 
 /**
  * Voice notes: recorded on the phone as AAC (.m4a) straight into Notes' storage, with the loudness
- * sampled as it goes for the waveform. Played back one at a time.
+ * sampled as it goes for the waveform; paused and carried on; kept going with the screen off or in
+ * another app ([RecordService]). Played back one at a time.
  */
 object Voice {
     private val main by lazy { Handler(Looper.getMainLooper()) }
@@ -21,25 +22,55 @@ object Voice {
     private var recFile: File? = null
     private var recName = ""
     private var started = 0L
+    private var pausedAt = 0L
+    private var pausedFor = 0L
     private val levels = ArrayList<Float>()
+    private var app: Context? = null
     /** Hears the loudness (0 to 1) and how long it's been, every 60ms while recording. */
     var onLevel: ((Float, Long) -> Unit)? = null
     val recording get() = rec != null
+    /** Paused (the time stands still until you carry on). */
+    var paused = false
+        private set
+    /** The note being recorded into: a recording stopped from its notification is kept there. */
+    var target: Note? = null
+        private set
+    private val recListeners = ArrayList<() -> Unit>()
+    /** Hears when recording starts, pauses, carries on or ends. */
+    fun listenRecording(f: () -> Unit) { recListeners.add(f) }
+    fun unlistenRecording(f: () -> Unit) { recListeners.remove(f) }
+    private fun told() { for (f in ArrayList(recListeners)) f() }
+    private val keptListeners = ArrayList<(Note, Attachment) -> Unit>()
+    /** Hears when a recording stopped outside the note (its notification) has been kept in its note. */
+    fun listenKept(f: (Note, Attachment) -> Unit) { keptListeners.add(f) }
+    fun unlistenKept(f: (Note, Attachment) -> Unit) { keptListeners.remove(f) }
+
+    /** How long it's been recording, not counting pauses. */
+    fun elapsed(): Long {
+        if (rec == null) return 0L
+        val now = SystemClock.elapsedRealtime()
+        return now - started - pausedFor - (if (paused) now - pausedAt else 0L)
+    }
 
     private val sample = object : Runnable {
         override fun run() {
             val r = rec ?: return
-            val amp = try { r.maxAmplitude } catch (e: Exception) { 0 }
-            // A soft curve, so quiet speech still shows as more than a flat line.
-            val v = Math.sqrt((amp / 32767.0).coerceIn(0.0, 1.0)).toFloat()
-            levels.add(v)
-            onLevel?.invoke(v, SystemClock.elapsedRealtime() - started)
+            if (!paused) {
+                val amp = try { r.maxAmplitude } catch (e: Exception) { 0 }
+                // A soft curve, so quiet speech still shows as more than a flat line.
+                val v = Math.sqrt((amp / 32767.0).coerceIn(0.0, 1.0)).toFloat()
+                levels.add(v)
+                onLevel?.invoke(v, elapsed())
+            }
             main.postDelayed(this, 60)
         }
     }
 
-    /** Starts recording; false if the microphone couldn't be opened. */
-    fun start(ctx: Context): Boolean {
+    /**
+     * Starts recording into [into]; false if the microphone couldn't be opened. It carries on with the
+     * screen off or in another app (see [RecordService]), so start it only while Notes is on screen.
+     */
+    fun start(ctx: Context, into: Note): Boolean {
         stopPlaying()
         if (rec != null) return true
         val name = newId() + ".m4a"
@@ -59,7 +90,13 @@ object Voice {
             recName = name
             levels.clear()
             started = SystemClock.elapsedRealtime()
+            paused = false
+            pausedFor = 0L
+            target = into
+            app = ctx.applicationContext
             main.post(sample)
+            RecordService.begin(ctx)
+            told()
             true
         } catch (e: Exception) {
             try { r.release() } catch (x: Exception) { }
@@ -68,27 +105,73 @@ object Voice {
         }
     }
 
+    /** Pauses (the recording keeps what it has; [resume] carries on in the same file). */
+    fun pause() {
+        val r = rec ?: return
+        if (paused) return
+        try { r.pause() } catch (e: Exception) { return }
+        paused = true
+        pausedAt = SystemClock.elapsedRealtime()
+        told()
+    }
+
+    fun resume() {
+        val r = rec ?: return
+        if (!paused) return
+        try { r.resume() } catch (e: Exception) { return }
+        pausedFor += SystemClock.elapsedRealtime() - pausedAt
+        paused = false
+        told()
+    }
+
     /** Stops and keeps it: the attachment, or null if nothing usable was recorded. */
     fun stop(): Attachment? {
         val r = rec ?: return null
+        val ms = elapsed()
         rec = null
+        paused = false
+        target = null
         main.removeCallbacks(sample)
-        val ms = SystemClock.elapsedRealtime() - started
         val ok = try { r.stop(); true } catch (e: Exception) { false }
         r.release()
+        ended()
         val f = recFile
         if (!ok || ms < 600 || f == null || !f.exists()) { f?.delete(); return null }
         return Attachment(kind = Attachment.AUDIO, file = recName, ms = ms, wave = squash(levels, 48))
+    }
+
+    /**
+     * Stopped from outside the note (its notification, with Notes perhaps not on screen): kept in the note
+     * it was for, written out, and the note, if it's open, shows it. False if it was too short to keep.
+     */
+    fun stopAndKeep(ctx: Context): Boolean {
+        val n = target ?: return false
+        val a = stop() ?: return false
+        val app = ctx.applicationContext
+        n.attachments.add(a)
+        Store.put(app, n)
+        for (f in ArrayList(keptListeners)) f(n, a)
+        if (app.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+            Transcribe.start(app, a, false, { }) { if (n.attachments.any { it === a }) Store.put(app, n, touch = false) }
+        return true
     }
 
     /** Stops and throws it away. */
     fun cancel() {
         val r = rec ?: return
         rec = null
+        paused = false
+        target = null
         main.removeCallbacks(sample)
         try { r.stop() } catch (e: Exception) { }
         r.release()
         recFile?.delete()
+        ended()
+    }
+
+    private fun ended() {
+        app?.let { RecordService.end(it) }
+        told()
     }
 
     /** [v] boiled down to [n] bars (the loudest in each stretch). */
@@ -179,5 +262,106 @@ object Voice {
     fun duration(ms: Long): String {
         val s = (ms / 1000).toInt()
         return "%d:%02d".format(s / 60, s % 60)
+    }
+}
+
+/**
+ * Keeps a recording going with the screen off or in another app: a foreground service for the
+ * microphone, started while Notes is on screen. Its notification shows the running time, Pause (or
+ * Carry on) and Stop; tapping it opens the note. Stopped there, the voice note is kept in its note.
+ * A locked note's recording says nothing of the note.
+ */
+class RecordService : android.app.Service() {
+    companion object {
+        private const val CHANNEL = "recording"
+        const val ID = 0x5EC0
+        const val ACTION_PAUSE = "com.theprobyte.notes.REC_PAUSE"
+        const val ACTION_RESUME = "com.theprobyte.notes.REC_RESUME"
+        const val ACTION_STOP = "com.theprobyte.notes.REC_STOP"
+
+        fun begin(ctx: Context) {
+            try { ctx.startForegroundService(android.content.Intent(ctx, RecordService::class.java)) } catch (e: Exception) { }
+        }
+
+        fun end(ctx: Context) {
+            try { ctx.stopService(android.content.Intent(ctx, RecordService::class.java)) } catch (e: Exception) { }
+        }
+
+        private fun channel(ctx: Context) {
+            val nm = ctx.getSystemService(android.app.NotificationManager::class.java) ?: return
+            if (nm.getNotificationChannel(CHANNEL) != null) return
+            val ch = android.app.NotificationChannel(CHANNEL, "Recording", android.app.NotificationManager.IMPORTANCE_LOW)
+            ch.description = "While a voice note is being recorded"
+            ch.setSound(null, null)
+            nm.createNotificationChannel(ch)
+        }
+
+        /** The notification for a recording into [n], [ms] in, running or [paused]. */
+        fun build(ctx: Context, n: Note?, ms: Long, paused: Boolean): android.app.Notification {
+            channel(ctx)
+            fun act(action: String, code: Int) = android.app.PendingIntent.getService(ctx, code,
+                android.content.Intent(ctx, RecordService::class.java).setAction(action),
+                android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
+            val open = android.app.PendingIntent.getActivity(ctx, ID,
+                android.content.Intent(ctx, MainActivity::class.java).setAction(MainActivity.ACTION_OPEN)
+                    .putExtra(Reminders.EXTRA_NOTE, n?.id).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
+            // A locked note's name stays out of the shade.
+            val name = if (n == null || n.locked) "" else Sort.name(n).take(60)
+            val b = android.app.Notification.Builder(ctx, CHANNEL)
+                .setSmallIcon(R.drawable.ic_notify)
+                .setColor(Retro.BRICK)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setCategory(android.app.Notification.CATEGORY_PROGRESS)
+                .setContentIntent(open)
+                .setContentTitle(if (paused) "Recording paused at ${Voice.duration(ms)}" else "Recording a voice note")
+                .setContentText(name.ifEmpty { if (paused) "Carry on when you're ready" else null })
+                .addAction(android.app.Notification.Action.Builder(null, if (paused) "Carry on" else "Pause",
+                    act(if (paused) ACTION_RESUME else ACTION_PAUSE, ID + 1)).build())
+                .addAction(android.app.Notification.Action.Builder(null, "Stop", act(ACTION_STOP, ID + 2)).build())
+                .setForegroundServiceBehavior(android.app.Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            // The time counts up on its own while it runs; paused, it stands still in the title.
+            if (!paused) b.setUsesChronometer(true).setWhen(System.currentTimeMillis() - ms).setShowWhen(true)
+            else b.setShowWhen(false)
+            return b.build()
+        }
+    }
+
+    private val update: () -> Unit = { refresh() }
+
+    override fun onCreate() {
+        super.onCreate()
+        Voice.listenRecording(update)
+    }
+
+    override fun onDestroy() {
+        Voice.unlistenRecording(update)
+        super.onDestroy()
+    }
+
+    override fun onBind(i: android.content.Intent?): android.os.IBinder? = null
+
+    override fun onStartCommand(i: android.content.Intent?, flags: Int, startId: Int): Int {
+        when (i?.action) {
+            ACTION_PAUSE -> Voice.pause()
+            ACTION_RESUME -> Voice.resume()
+            ACTION_STOP -> {
+                // Kept in its note, even with Notes in the background.
+                if (Voice.recording && !Voice.stopAndKeep(this)) Voice.cancel()
+            }
+        }
+        if (!Voice.recording) { stopSelf(); return START_NOT_STICKY }
+        try {
+            startForeground(ID, build(this, Voice.target, Voice.elapsed(), Voice.paused), android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+        } catch (e: Exception) {
+            // Not allowed now (Notes wasn't on screen): it records while Notes is open, as before.
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun refresh() {
+        if (!Voice.recording) return
+        try { getSystemService(android.app.NotificationManager::class.java)?.notify(ID, build(this, Voice.target, Voice.elapsed(), Voice.paused)) } catch (e: SecurityException) { }
     }
 }

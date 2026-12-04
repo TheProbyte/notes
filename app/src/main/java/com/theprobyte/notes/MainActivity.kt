@@ -286,6 +286,8 @@ open class MainActivity : Activity() {
     private fun board(): BoardScreen? = stack.firstOrNull() as? BoardScreen
 
     fun openNote(id: String) {
+        // Already open (its recording's notification tapped): it stays as it is.
+        if ((top() as? NoteScreen)?.note?.id == id) return
         val n = Store.get(id) ?: return
         popTo { it is BoardScreen }
         board()?.open(n) ?: push(NoteScreen(this, n))

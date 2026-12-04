@@ -126,6 +126,10 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private val recWave = Wave(context).apply { color = Retro.BRICK }
     private val recTime = Ui.text(context, "0:00", 14f, Fonts.mono, Retro.INK)
     private val recLevels = ArrayList<Float>()
+    private val recPause = RoundButton(context, Glyphs.G.PAUSE) { if (Voice.paused) Voice.resume() else Voice.pause() }.apply { size = 48 }
+    // Paused, carried on or stopped from the notification: the row follows; a voice note kept there shows here.
+    private val recWatch: () -> Unit = { recState() }
+    private val recKept: (Note, Attachment) -> Unit = { n, _ -> if (n === note) { refreshVoices(); Buzz.buzz(this, Buzz.Kind.CONFIRM) } }
     private val toolsRow = FrameLayout(context)
     private val photoRow = Ui.hbox(context)
     private val drawRow = Ui.vbox(context)
@@ -518,6 +522,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         well.addView(recWave, LinearLayout.LayoutParams(0, (28 * d).toInt(), 1f).apply { leftMargin = (10 * d).toInt(); rightMargin = (10 * d).toInt() })
         well.addView(recTime)
         recRow.addView(well, LinearLayout.LayoutParams(0, (48 * d).toInt(), 1f).apply { leftMargin = (8 * d).toInt(); rightMargin = (8 * d).toInt() })
+        recRow.addView(recPause, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { rightMargin = (8 * d).toInt() })
         recRow.addView(RoundButton(context, Glyphs.G.STOP, filled = true, accent = Retro.BRICK) { stopRecording(keep = true) }.apply { size = 48 })
         recRow.visibility = View.GONE
         dock.addView(recRow, Ui.lp())
@@ -943,11 +948,12 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         host.ask(android.Manifest.permission.RECORD_AUDIO) { ok ->
             if (!ok) { host.note("Notes needs the microphone to record. Allow it in Android's settings"); return@ask }
             Voice.stopPlaying()
-            if (!Voice.start(context)) { host.note("The microphone is busy. Try again in a moment"); return@ask }
+            if (!Voice.start(context, note)) { host.note("The microphone is busy. Try again in a moment"); return@ask }
             Buzz.buzz(this, Buzz.Kind.CONFIRM)
             host.hideKeyboard()
             recLevels.clear()
             recWave.bars = FloatArray(0)
+            recPause.glyph = Glyphs.G.PAUSE
             Voice.onLevel = { level, ms ->
                 recLevels.add(level)
                 recWave.bars = Voice.squash(recLevels.takeLast(160), 40)
@@ -957,6 +963,18 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             }
             showRow(recRow)
         }
+    }
+
+    /** Paused (the dot still, Carry on in place of Pause), or stopped somewhere else (the row goes). */
+    private fun recState() {
+        if (recRow.visibility != View.VISIBLE) return
+        if (!Voice.recording) { Voice.onLevel = null; showRow(toolsRow); return }
+        recPause.glyph = if (Voice.paused) Glyphs.G.MIC else Glyphs.G.PAUSE
+        recPause.contentDescription = if (Voice.paused) "Carry on" else "Pause"
+        recPause.invalidate()
+        (recRow.tag as? View)?.alpha = if (Voice.paused) 0.35f else 1f
+        if (Voice.paused) recTime.text = Voice.duration(Voice.elapsed())
+        Buzz.buzz(recPause, Buzz.Kind.SOFT)
     }
 
     private fun stopRecording(keep: Boolean) {
@@ -1557,6 +1575,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        Voice.listenRecording(recWatch)
+        Voice.listenKept(recKept)
         if (!trash) viewTreeObserver.addOnGlobalFocusChangeListener(focusWatch)
     }
 
@@ -1583,6 +1603,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     }
 
     override fun onDetachedFromWindow() {
+        Voice.unlistenRecording(recWatch)
+        Voice.unlistenKept(recKept)
         viewTreeObserver.removeOnGlobalFocusChangeListener(focusWatch)
         removeCallbacks(saver)
         editor.release()
