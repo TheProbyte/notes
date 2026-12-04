@@ -166,12 +166,13 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_FULLSCREEN
     }
     private val closeSearch = GlyphTap(context, Glyphs.G.CLOSE) { closeSearch() }
-    // Where you are (all notes, a label, the archive...): tap for the list of places, hold for the ring.
-    private val placeButton = Ui.button(context, "All notes", glyph = Glyphs.G.NOTE) { openPlaces() }.apply {
-        ellipsize = android.text.TextUtils.TruncateAt.END
-    }
+    // Where you are (all notes, a label, the archive...), as its glyph in its colour (the title says its name):
+    // tap for the list of places, hold for the ring.
+    private val placeButton = RoundButton(context, Glyphs.G.NOTE) { openPlaces() }.apply { size = 56 }
     private val plus = RoundButton(context, Glyphs.G.PLUS, filled = true) { newNote("text") }.apply { size = 66 }
-    private val searchButton = RoundButton(context, Glyphs.G.SEARCH) { openSearch() }.apply { size = 50 }
+    private val searchButton = RoundButton(context, Glyphs.G.SEARCH) { openSearch() }.apply { size = 56 }
+    // The three side by side in the middle of the dock, the same room between each.
+    private val cluster = Ui.hbox(context)
     private val searchWell: LinearLayout = Ui.pill(context, null, searchField, closeSearch)
     private val emptyTrash = HoldPill(context, "Hold to empty", Retro.BRICK, 900L, { host.note(it) }) { emptyTrash() }
         .apply { glyph = Glyphs.G.TRASH }
@@ -220,18 +221,14 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         val dock = page.dock
         dock.addView(placesHolder, Ui.lp(bottom = (10 * d).toInt()))
         val mid = Gravity.CENTER_VERTICAL
-        normalRow.addView(placeButton, FrameLayout.LayoutParams(Ui.WRAP, (52 * d).toInt(), Gravity.START or mid))
-        normalRow.addView(plus, FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.CENTER))
-        normalRow.addView(emptyTrash, FrameLayout.LayoutParams(Ui.MATCH, (52 * d).toInt(), Gravity.START or mid).apply {
-            leftMargin = (62 * d).toInt(); rightMargin = (62 * d).toInt()
-        })
-        // In the trash, holding to empty it fills the room between the place button and search.
-        placeButton.addOnLayoutChangeListener { _, _, _, r, _, _, _, _, _ ->
-            val lp = emptyTrash.layoutParams as FrameLayout.LayoutParams
-            val want = r + (8 * d).toInt()
-            if (lp.leftMargin != want) { lp.leftMargin = want; post { emptyTrash.layoutParams = lp } }
-        }
-        normalRow.addView(searchButton, FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.END or mid))
+        cluster.gravity = Gravity.CENTER_VERTICAL
+        val gap = (18 * d).toInt()
+        cluster.addView(placeButton, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP))
+        cluster.addView(plus, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { leftMargin = gap; rightMargin = gap })
+        // In the trash, holding to empty it takes the +'s place between the two circles.
+        cluster.addView(emptyTrash, LinearLayout.LayoutParams(Ui.WRAP, (52 * d).toInt()).apply { leftMargin = gap; rightMargin = gap })
+        cluster.addView(searchButton, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP))
+        normalRow.addView(cluster, FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.CENTER))
         // The field grows out of the search circle (see searchFrame), over the place button and +.
         searchWell.setPadding((16 * d).toInt(), (6 * d).toInt(), (6 * d).toInt(), (6 * d).toInt())
         searchWell.addView(GlyphTap(context, Glyphs.G.SEARCH, Retro.DIM) { host.showKeyboard(searchField) }, 0,
@@ -351,12 +348,10 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         val sig = filter.key()
         if (sig == placesSig) return
         placesSig = sig
-        // Never wider than the room left of the +.
-        val room = ((resources.displayMetrics.widthPixels - 66 * d) / 2f - 30 * d).toInt()
-        placeButton.maxWidth = room
-        if (placeButton.text.isEmpty() || !isLaidOut) {
-            placeButton.text = nameOf(filter); placeButton.glyph = glyphOf(filter); placeButton.glyphColor = colourOf(filter)
-        } else placeButton.swap(nameOf(filter), glyphOf(filter), colourOf(filter))
+        placeButton.glyph = glyphOf(filter)
+        placeButton.tint = colourOf(filter).takeIf { it != 0 && it != Retro.INK }
+        placeButton.contentDescription = nameOf(filter)
+        placeButton.invalidate()
     }
 
     /**
@@ -573,8 +568,11 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         val open = k.coerceIn(0f, 1.05f)
         val c = searchButton.width.toFloat()
         val inset = ((h - c) / 2f * (1f - open.coerceIn(0f, 1f))).toInt()
-        val left = (w - c - (w - c) * open).toInt().coerceIn(0, w)
-        revealRect.set(left, inset, w, h - inset)
+        // From the search circle (in the middle cluster) out to the dock's whole width.
+        val at = (cluster.left + searchButton.left).toFloat()
+        val left = (at * (1f - open)).toInt().coerceIn(0, w)
+        val right = (at + c + (w - at - c) * open).toInt().coerceIn(left, w)
+        revealRect.set(left, inset, right, h - inset)
         searchWell.invalidateOutline()
         val shown = k > 0.003f || searchOpen
         searchWell.visibility = if (shown) View.VISIBLE else View.INVISIBLE
@@ -767,6 +765,11 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         val trash = filter.place == Filter.Place.TRASH
         plus.visibility = if (trash) View.GONE else View.VISIBLE
         emptyTrash.visibility = if (trash && count > 0) View.VISIBLE else View.GONE
+        // An empty trash: nothing in the middle, the two circles a gap apart.
+        (searchButton.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+            val want = if (trash && count == 0) (18 * d).toInt() else 0
+            if (lp.leftMargin != want) { lp.leftMargin = want; searchButton.layoutParams = lp }
+        }
         syncSelection()
         if (!builtOnce) {
             builtOnce = true
