@@ -811,7 +811,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
 
     /** One of the dock's rows in place of the others, rising in on the house spring. */
     private fun showRow(row: View) {
-        for (r in listOf(toolsRow, photoRow, drawRow, recRow)) if (r !== row && r.visibility == View.VISIBLE) r.visibility = View.GONE
+        for (r in listOf(toolsRow, photoRow, drawRow, recRow)) if (r !== row && r.visibility == View.VISIBLE) Motion.put(r, false)
         if (row.visibility != View.VISIBLE) Motion.show(row, true)
     }
 
@@ -892,7 +892,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         if (show == formatShown) return
         formatShown = show
         // Each time it comes up, it starts at the styles.
-        if (show) { styleCells.visibility = View.VISIBLE; styleCells.alpha = 1f; styleCells.translationY = 0f; sizeCells.visibility = View.GONE }
+        if (show) { Motion.put(styleCells, true); Motion.put(sizeCells, false) }
         Motion.show(formatRow, show, 12f)
     }
 
@@ -1716,6 +1716,9 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         NotesApp.prefs(context).noteOpened(note.id)
         val r = from
         if (r != null) {
+            // The card at rest (no press bounce, no light) before it's copied: it's carried still, and the
+            // frosted board behind isn't blurred again every frame for it.
+            card?.let { Motion.rest(it); Press.rest(it) }
             keep(card)
             card?.alpha = 0f
             page.alpha = 0f
@@ -2187,7 +2190,8 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             val items = list.pickedItems()
             rowsCount?.text = if (items.size == 1) "1 item" else "${items.size} items"
             rowsTick?.text = if (items.all { it.checked }) "Untick" else "Tick"
-            if (formatShown) { formatShown = false; Motion.show(formatRow, false, 12f) }
+            // In place of the formatting row, not under it for a moment (the dock would be two rows tall, then drop).
+            if (formatShown) { formatShown = false; Motion.put(formatRow, false) }
             rowsBar?.let { if (it.visibility != View.VISIBLE) Motion.show(it, true, 12f) }
         } else if (rowsList === list) {
             rowsList = null

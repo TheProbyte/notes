@@ -93,6 +93,14 @@ object Motion {
         q.run = run(v, q.s, frame) { q.run = null; if (!on) v.visibility = View.GONE }
     }
 
+    /** [v] shown or hidden at once, with what [show] remembers about it put right too (so the next show fades). */
+    fun put(v: View, on: Boolean) {
+        showing[v]?.let { q -> q.run?.cancel(); q.run = null; q.s.snap(if (on) 1f else 0f) }
+        v.alpha = if (on) 1f else 0f
+        v.translationY = 0f
+        v.visibility = if (on) View.VISIBLE else View.GONE
+    }
+
     /**
      * Frame timing for Canvas views: seconds since the last frame, kept sane after a pause, and
      * following the phone's animation speed, so springs slow down, speed up or land at once with it.
@@ -152,6 +160,12 @@ object Motion {
         q.s.to(to)
         q.run?.cancel()
         q.run = run(v, q.s, { k -> v.scaleX = k; v.scaleY = k })
+    }
+
+    /** [v] at its full size at once (a card about to be carried into a note stops bouncing under the frost). */
+    fun rest(v: View) {
+        squeezes[v]?.let { q -> q.run?.cancel(); q.run = null; q.s.snap(1f) }
+        v.scaleX = 1f; v.scaleY = 1f
     }
 
     /** Bloom's Develop, made quick: the view starts blurred and sharpens, as if the vault just opened. */

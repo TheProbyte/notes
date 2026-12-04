@@ -686,6 +686,13 @@ object Press {
         if (runs[v] == null) runs[v] = Motion.run(v, s, { k -> l.k = k.coerceAtLeast(0f); v.invalidate() }) { runs.remove(v) }
     }
 
+    /** The light gone at once (a card about to be carried off, so it isn't drawn still glowing). */
+    fun rest(v: View) {
+        runs.remove(v)?.cancel()
+        springs[v]?.snap(0f)
+        lightOf(v)?.let { it.k = 0f; v.invalidate() }
+    }
+
     /** The light follows the thumb while it stays down. */
     fun follow(v: View, x: Float, y: Float) {
         val l = lightOf(v) ?: return

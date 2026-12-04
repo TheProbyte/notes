@@ -616,6 +616,11 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
     override fun onTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                // On its way off the board: it's gone, whatever the finger does.
+                if (flying) return false
+                // Caught while still settling back: the finger takes it from where it is.
+                settleRun?.cancel(); settleRun = null
+                slideFrom = translationX
                 downX = e.x; downY = e.y; sliding = false; held = false; canLift = false; dragging = false
                 downRawX = e.rawX; downRawY = e.rawY
                 vt?.recycle(); vt = android.view.VelocityTracker.obtain(); track(e)
@@ -643,7 +648,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
                     Motion.squeeze(this, 1f)
                 }
                 if (sliding) {
-                    translationX = dx
+                    translationX = slideFrom + dx
                     alpha = (1f - abs(dx) / width * 0.9f).coerceIn(0.1f, 1f)
                     // Past the point where letting go archives it: a rising tick (and a soft one coming back).
                     val past = abs(dx) > width * 0.36f
@@ -689,13 +694,18 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         m.recycle()
     }
 
+    private var settleRun: Motion.Runner? = null
+    private var flying = false
+    private var slideFrom = 0f
+
     private fun settle() {
         pastArchive = false
         val s = Motion.settle(1f)
         val fromX = translationX
         val fromA = alpha
         s.snap(0f); s.to(1f)
-        Motion.run(this, s, { k -> translationX = fromX * (1f - k); alpha = fromA + (1f - fromA) * k })
+        settleRun?.cancel()
+        settleRun = Motion.run(this, s, { k -> translationX = fromX * (1f - k); alpha = fromA + (1f - fromA) * k }, { settleRun = null })
     }
 
     private fun flyOff(dx: Float) {
@@ -706,6 +716,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         val fromX = translationX
         val to = (if (dx > 0) 1f else -1f) * width * 1.3f
         val fromA = alpha
-        Motion.run(this, s, { k -> translationX = fromX + (to - fromX) * k; alpha = fromA * (1f - k) }, { events.swiped(this) })
+        flying = true
+        Motion.run(this, s, { k -> translationX = fromX + (to - fromX) * k; alpha = fromA * (1f - k) }, { flying = false; events.swiped(this) })
     }
 }

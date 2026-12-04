@@ -79,6 +79,24 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
             dock.setPadding(dp + l, (26 * d).toInt(), dp + r, (12 * d).toInt() + b)
     }
 
+    /**
+     * The dock is measured first, and the content given room under it (and the fade above it) in the same
+     * pass: setting it afterwards, from a layout listener, cost a second layout every time the dock changed.
+     */
+    override fun onMeasure(w: Int, h: Int) {
+        if (dock.visibility != View.GONE) {
+            measureChildWithMargins(dock, w, 0, h, 0)
+            val want = dock.measuredHeight + lift.toInt()
+            if (scroll.paddingBottom != want) {
+                val grew = want > scroll.paddingBottom
+                scroll.setPadding(0, 0, 0, want)
+                // A taller dock (the formatting row, say) mustn't cover what you're typing.
+                if (grew) scroll.post { scroll.revealFocus() }
+            }
+        }
+        super.onMeasure(w, h)
+    }
+
     /** Where the middle of [v] (somewhere in the content) sits in the backdrop's own coordinates. */
     fun centreOf(v: View): Pair<Float, Float> {
         val a = IntArray(2)
@@ -106,16 +124,6 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
         dock.background = DockFade(26 * d) { bg() }
         dock.isClickable = true
         addView(dock, LayoutParams(Ui.MATCH, Ui.WRAP, Gravity.BOTTOM))
-        dock.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
-            // Room for the fade above the dock too, so the last row can rest clear of it.
-            val want = bottom - top + lift.toInt()
-            if (scroll.paddingBottom != want) {
-                val grew = want > scroll.paddingBottom
-                scroll.setPadding(0, 0, 0, want)
-                // A taller dock (the formatting row, say) mustn't cover what you're typing.
-                if (grew) scroll.post { scroll.revealFocus() }
-            }
-        }
         // The frost is redrawn as the content moves under it.
         scroll.viewTreeObserver.addOnScrollChangedListener { if (frosted) invalidate() }
     }
@@ -193,6 +201,7 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
     /** With nothing scrolled under the dock, its glass covers only the screen's colour: no blur needed. */
     private val plain = Paint()
     private var plainTop = Int.MIN_VALUE
+    private val plainM = android.graphics.Matrix()
     private var plainBg = 0
 
     /** Is any of what scrolls under the dock right now (rows past its top edge)? */
@@ -213,11 +222,12 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
         if (!frosted || !anythingUnder(top)) {
             // The same as the frost would look over nothing: the screen's colour, coming in over the dock's top edge.
             drawChild(c, scroll, drawingTime)
-            if (plainTop != top || plainBg != bg()) {
-                plainTop = top
+            // Made once per colour, at 0; moved to the dock's edge with a matrix (no new gradient as the keyboard slides).
+            if (plainBg != bg() || plain.shader == null) {
                 plainBg = bg()
-                plain.shader = Ease.down(top.toFloat(), top + fade, bg())
+                plain.shader = Ease.down(0f, fade, bg())
             }
+            if (plainTop != top) { plainTop = top; plainM.setTranslate(0f, top.toFloat()); plain.shader.setLocalMatrix(plainM) }
             plain.alpha = (255 * frostNode.alpha).toInt()
             c.drawRect(0f, top.toFloat(), width.toFloat(), height.toFloat(), plain)
             for (i in 0 until childCount) getChildAt(i).let { v -> if (v !== scroll && v !== dock) drawChild(c, v, drawingTime) }
@@ -233,7 +243,8 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
         val y = top.coerceAtLeast(0)
         frostNode.setPosition(0, y, width, height)
         val moved = findShapes(dockTop - y)
-        if (frostFor != height - y || moved) { frostFor = height - y; frostNode.setRenderEffect(frostEffect()) }
+        // Made once (it doesn't depend on where the dock is, so the keyboard sliding never rebuilds it); again only when a button moves.
+        if (frostFor < 0 || moved) { frostFor = 1; frostNode.setRenderEffect(frostEffect()) }
         val fc = frostNode.beginRecording()
         fc.drawColor(bg())
         fc.translate(0f, -y.toFloat())
@@ -545,16 +556,23 @@ open class Sheet(ctx: Context, private val onClosed: () -> Unit = {}) : FrameLay
     }
 
     /** The screen under the sheet goes soft as it rises, and sharp again as it leaves. */
+    private var blurRun: android.animation.ValueAnimator? = null
+    private var blurNow = 0f
+
     private fun blurBehind(on: Boolean) {
         val p = parent as? ViewGroup ?: return
         if (on) behind = (0 until p.childCount).map { p.getChildAt(it) }.filter { it !== this && it !is Sheet && it.visibility == View.VISIBLE }
         val views = behind
         if (views.isEmpty()) return
-        val a = android.animation.ValueAnimator.ofFloat(if (on) 0f else 1f, if (on) 1f else 0f)
+        // Closed while still opening: the opening stops where it is (else its last frames put the blur back for good).
+        blurRun?.cancel()
+        val a = android.animation.ValueAnimator.ofFloat(blurNow, if (on) 1f else 0f)
+        blurRun = a
         a.duration = if (on) 320L else 220L
         a.interpolator = DecelerateInterpolator(1.6f)
         a.addUpdateListener {
-            val r = 14f * d * (it.animatedValue as Float)
+            blurNow = it.animatedValue as Float
+            val r = 14f * d * blurNow
             val fx = if (r < 0.5f) null else android.graphics.RenderEffect.createBlurEffect(r, r, android.graphics.Shader.TileMode.CLAMP)
             for (v in views) v.setRenderEffect(fx)
         }

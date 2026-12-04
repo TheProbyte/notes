@@ -61,7 +61,8 @@ class UndoPill(ctx: Context) : TextView(ctx) {
         drainPaint.strokeWidth = 2f * d
         drainPaint.color = Retro.withAlpha(Retro.MUSTARD, 0.55f)
         c.drawLine(width / 2f - w / 2f, y, width / 2f + w / 2f, y, drainPaint)
-        if (!drainHeld) postInvalidateOnAnimation()
+        // The line moves less than a pixel a frame: about 30 redraws a second is plenty (not every frame for 5 seconds).
+        if (!drainHeld) postInvalidateDelayed(32L)
     }
 
     /** The keyboard or gesture bar at the bottom: sit above it. */
