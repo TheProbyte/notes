@@ -236,6 +236,11 @@ class ReminderReceiver : BroadcastReceiver() {
                 if (n != null) when (i.action) {
                     Reminders.ACTION_FIRE -> {
                         if (n.remindAt > 0 && !n.inTrash) {
+                            // A repeating list that starts fresh each time: its ticks come off first, so the shade shows it all to do.
+                            if (n.untick && n.repeat != Repeat.NONE && n.allItems.any { it.checked }) {
+                                for (x in n.allItems) x.checked = false
+                                Store.put(ctx, n, touch = false)
+                            }
                             Reminders.notify(ctx, n)
                             if (n.repeat != Repeat.NONE) {
                                 n.remindAt = n.nextReminder(System.currentTimeMillis())

@@ -334,9 +334,14 @@ object Sheets {
             addView(RoundButton(ctx, Glyphs.G.PLUS) { if (every < most()) { every++; sayEvery(); say() } else Ui.shake(everyText) }.apply { size = 40 },
                 LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { leftMargin = (8 * d).toInt() })
         }
+        // A list that comes round again can start fresh each time (on unless you turned it off).
+        var untick = if (note.remindAt > 0 && note.repeat != Repeat.NONE) note.untick else true
+        val untickRow = Ui.row(ctx, "Untick the list each time", "Ready to tick again when it comes round", Toggle(ctx, untick) { v -> untick = v })
         fun showRepeatRows(animate: Boolean) {
             val wk = repeat == Repeat.WEEKLY
             val ev = repeat == Repeat.DAILY || repeat == Repeat.WEEKLY
+            val un = repeat != Repeat.NONE && note.hasList
+            if (animate) Motion.show(untickRow, un, 8f) else untickRow.visibility = if (un) View.VISIBLE else View.GONE
             if (wk && !daysTouched) days = dayBit()
             weekdays.set(days)
             sayEvery()
@@ -351,6 +356,7 @@ object Sheets {
         }, Ui.lp())
         col.addView(weekdays, Ui.lp(top = (12 * d).toInt(), h = (44 * d).toInt()))
         col.addView(everyRow, Ui.lp(top = (10 * d).toInt()))
+        col.addView(untickRow, Ui.lp(top = (4 * d).toInt()))
         showRepeatRows(false)
         dayMoved = { if (repeat == Repeat.WEEKLY && !daysTouched) { days = dayBit(); weekdays.set(days) } }
         col.addView(View(ctx), Ui.lp(h = (18 * d).toInt()))
@@ -377,6 +383,7 @@ object Sheets {
             note.repeat = repeat
             note.repeatEvery = savedEvery()
             note.repeatDays = savedDays()
+            note.untick = repeat != Repeat.NONE && note.hasList && untick
             note.remindAt = if (t < now) Repeat.next(t, repeat, now, note.repeatEvery, note.repeatDays) else t
             done()
             s.close()
