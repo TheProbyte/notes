@@ -299,35 +299,8 @@ open class MainActivity : Activity() {
         if (b != null) b.newNote(kind) else push(NoteScreen.fresh(this, kind))
     }
 
-    /** Text or photos shared from another app become a new note, opened so you can add to it. */
-    private fun shared(i: Intent) {
-        val n = Note()
-        val subject = i.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty()
-        val text = i.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
-        n.title = subject.takeIf { it.isNotBlank() && !text.startsWith(it) }.orEmpty()
-        n.blocks = arrayListOf(Block.text(text))
-        val uris = ArrayList<Uri>()
-        if (i.action == Intent.ACTION_SEND_MULTIPLE) i.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)?.let { uris.addAll(it) }
-        else i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)?.let { uris.add(it) }
-        val images = uris.filter { u -> (contentResolver.getType(u) ?: i.type ?: "").startsWith("image/") }
-        if (images.isEmpty()) {
-            if (n.isEmpty) return
-            Store.put(this, n)
-            openNote(n.id)
-            return
-        }
-        note("Adding ${images.size} photo${if (images.size == 1) "" else "s"}…")
-        var left = images.size
-        for (u in images) Media.importImage(this, u) { a ->
-            if (a != null) n.attachments.add(a)
-            if (--left == 0) {
-                n.tidyPics()
-                if (n.isEmpty) { note("Couldn't read what was shared"); return@importImage }
-                Store.put(this, n)
-                openNote(n.id)
-            }
-        }
-    }
+    /** What's shared from another app becomes a new note, opened so you can add to it (see [Shared]). */
+    private fun shared(i: Intent) = Shared.take(this, i)
 
     // ---- Launcher shortcuts (hold Notes' icon): new note, new list, voice note ----
 
