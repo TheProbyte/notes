@@ -367,6 +367,19 @@ object PdfNotes {
                 if (c.pics.isNotEmpty()) { c.tall = Arrange.bottom(c, n); n.blocks.add(c) }
             }
         }
+        // A first line that only says the title again goes (the title is already over the note).
+        val first = n.blocks.firstOrNull()
+        if (first != null && first.kind == Block.TEXT && n.title.isNotBlank()) {
+            val line = first.text.substringBefore('\n')
+            if (line.trim().trimEnd(':').equals(n.title.trim(), ignoreCase = true)) {
+                if (first.text.length <= line.length) n.blocks.removeAt(0)
+                else {
+                    val cut = line.length + 1
+                    first.text = first.text.substring(cut).trimStart('\n').also { rest -> val k = first.text.length - rest.length
+                        first.spans = first.spans.mapNotNull { sp -> if (sp.end <= k) null else Span(maxOf(0, sp.start - k), sp.end - k, sp.kind) }.toMutableList() }
+                }
+            }
+        }
         if (n.blocks.isEmpty()) n.blocks.add(Block.text())
         return n
     }

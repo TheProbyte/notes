@@ -117,6 +117,13 @@ class PdfTest {
         assertEquals(4, n.color)
     }
 
+    @Test fun aFirstLineThatIsTheTitleIsntSaidTwice() {
+        val r = PdfNotes.Result("Packing", 0L, result().parts, 0)
+        val n = PdfNotes.note(r) { null }
+        assertEquals(Block.TEXT, n.blocks[0].kind)
+        assertTrue(n.blocks[0].text.startsWith("aaaa"))
+    }
+
     @Test fun brokenFilesDontThrowOut() {
         val doc = Pdf.read("not a pdf at all".toByteArray())
         assertTrue(doc.pages.isEmpty())
