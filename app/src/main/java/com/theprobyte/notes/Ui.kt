@@ -184,7 +184,8 @@ object Ui {
         val col = vbox(ctx)
         col.addView(text(ctx, title, 16f))
         if (sub != null) col.addView(text(ctx, sub, 13f, Fonts.body, Retro.DIM), lp(top = dp(ctx, 2f)))
-        r.addView(col, LinearLayout.LayoutParams(0, WRAP, 1f))
+        // Room between the words and what's on the right (a chevron, a switch), so they never touch.
+        r.addView(col, LinearLayout.LayoutParams(0, WRAP, 1f).apply { if (right != null) rightMargin = dp(ctx, 16f) })
         if (right != null) { detach(right); r.addView(right) }
         if (onClick != null) {
             r.isClickable = true

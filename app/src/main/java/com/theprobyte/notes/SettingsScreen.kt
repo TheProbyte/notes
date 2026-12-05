@@ -252,7 +252,6 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         val prefs = NotesApp.prefs(context)
         val parts = ArrayList<View>()
         val notes = Store.all().filter { !it.inTrash }
-        val trash = Store.all().count { it.inTrash }
 
         // How things are: your notes (backed up when?), and which version this is.
         val cards = Ui.hbox(context)
@@ -274,18 +273,15 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         parts.add(cards)
 
         val role = Roles.state(context)
-        val tiles = listOf(
+        val tiles = listOfNotNull(
             SettingsUi.tile(context, Glyphs.G.EYE, Retro.ORANGE, "Look", if (prefs.wallColors) "Colours from your wallpaper" else "Colours, font, columns") { open(SettingsPage.LOOK) },
             SettingsUi.tile(context, Glyphs.G.CHECKLIST, Retro.AVOCADO, "Lists and feel", (if (prefs.tickedToBottom) "Ticked items go down" else "Ticked items stay") + " · vibration") { open(SettingsPage.FEEL) },
             SettingsUi.tile(context, Glyphs.G.LABEL, Retro.MUSTARD, "Labels", when (Store.labels.size) { 0 -> "None yet"; 1 -> "1 label"; else -> "${Store.labels.size} labels" }) { open(SettingsPage.LABELS) },
             SettingsUi.tile(context, Glyphs.G.RESTORE, Retro.TEAL, "Backups", if (prefs.backupFolder == null) "Off · pick a folder" else "Every day · " + (Backup.folderName(context) ?: "your folder")) { open(SettingsPage.BACKUP) },
             SettingsUi.tile(context, Glyphs.G.DOWNLOAD, Retro.AVOCADO, "Import", "Google Keep, PDFs, Markdown or text") { open(SettingsPage.IMPORT) },
-            SettingsUi.tile(context, Glyphs.G.NOTE, Retro.MUSTARD, "Default notes app", when (role) { Roles.State.HELD -> "Notes is yours"; Roles.State.AVAILABLE -> "Tap to choose Notes"; Roles.State.NONE -> "Not offered here" }) { open(SettingsPage.APP) },
-            SettingsUi.tile(context, Glyphs.G.TRASH, Retro.BRICK, "Trash", if (trash == 0) "Empty" else "$trash · kept 7 days") {
-                host.popTo { it is BoardScreen }
-                (host.top() as? BoardScreen)?.demoPlace("trash")
-            },
-            SettingsUi.tile(context, Glyphs.G.LAYERS, Retro.TEAL, "Storage", "Room photos, voice notes and history take") { open(SettingsPage.STORAGE) },
+            // Only where the phone offers a notes app to choose.
+            if (role == Roles.State.NONE) null else SettingsUi.tile(context, Glyphs.G.NOTE, Retro.MUSTARD, "Default notes app", if (role == Roles.State.HELD) "Notes is yours" else "Tap to choose Notes") { open(SettingsPage.APP) },
+            SettingsUi.tile(context, Glyphs.G.LAYERS, Retro.TEAL, "Storage", "What takes up room") { open(SettingsPage.STORAGE) },
             SettingsUi.tile(context, Glyphs.G.CODE, Retro.ORANGE, "Help", "About, crash log") { open(SettingsPage.HELP) },
         )
         for (i in tiles.indices step 2) {
@@ -365,6 +361,17 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
 
     private fun keep(key: String, v: View): View { keyed[key] = v; return v }
 
+    /** A small glass pill at the end of a row, for something done to it (Turn off, Pick again). */
+    private fun smallPill(word: String, color: Int = Retro.INK, run: () -> Unit): View {
+        val t = Ui.text(context, word, 13.5f, Fonts.bodyMedium, color)
+        t.gravity = Gravity.CENTER
+        t.setPadding((14 * d).toInt(), (7 * d).toInt(), (14 * d).toInt(), (7 * d).toInt())
+        t.background = Lens(d)
+        Ui.pressable(t)
+        t.setOnClickListener { Buzz.buzz(it, Buzz.Kind.TICK); run() }
+        return t
+    }
+
     private fun note(text: String): View = Ui.text(context, text, 13f, Fonts.body, Retro.DIM).apply {
         setPadding((6 * d).toInt(), (8 * d).toInt(), (6 * d).toInt(), (14 * d).toInt())
     }
@@ -427,8 +434,8 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
         })))
         list.addView(note("For titles and headings, as in Bloom. What you write stays in Outfit."), Ui.lp())
         group(
-            keep("columns", padded(Ui.pillsRow(context, "Board", listOf("2 columns", "1 column"), if (prefs.columns == 1) 1 else 0) { i ->
-                prefs.columns = if (i == 1) 1 else 2
+            keep("columns", padded(Ui.pillsRow(context, "Board", listOf("2 across", "1 across", "Lines"), if (prefs.compact) 2 else if (prefs.columns == 1) 1 else 0) { i ->
+                if (i == 2) prefs.compact = true else { prefs.compact = false; prefs.columns = if (i == 1) 1 else 2 }
             })),
             keep("previews", padded(Ui.pillsRow(context, "Cards show", Preview.NAMES, prefs.cardPreview) { i -> prefs.cardPreview = i })),
             keep("titles", Ui.row(context, "Short titles", "A note with no title gets a short one on its card, from its first words",
@@ -476,7 +483,7 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
             // How long a reminder's Snooze puts it off (its button in the shade says so).
             keep("snooze", padded(Ui.pillsRow(context, "Snooze", Reminders.SNOOZES, prefs.snooze) { i -> prefs.snooze = i })),
         )
-        list.addView(note("In a list, drag an item by its dots to move it, or sideways to tuck it under the one above. Enter starts the next item."), Ui.lp())
+        list.addView(note("In a list, hold an item's circle to move it, or slide it sideways to tuck it under the one above. Enter starts the next item."), Ui.lp())
     }
 
     // ---- Labels ----
@@ -560,16 +567,16 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
             val problem = prefs.backupProblem
             group(
                 keep("auto", Ui.row(context, "Daily backups: on", "To $folder",
-                    Ui.link(context, "Stop", Retro.DIM) { prefs.backupFolder = null; prefs.backupProblem = ""; host.note("Daily backups are off"); build() })),
+                    smallPill("Turn off") { prefs.backupFolder = null; prefs.backupProblem = ""; host.note("Daily backups are off"); build() })),
                 // How the last one went, in plain words (and the way to fix it, if it didn't work).
                 keep("last", if (problem.isEmpty()) Ui.row(context, "Last backup", Backup.lastResult(context))
                 else Ui.row(context, "Last backup didn't work", Backup.lastResult(context) + " · tried " + SettingsUi.ago(prefs.backupTried),
-                    Ui.link(context, "Pick", Retro.BRICK) { pickFolder() })),
+                    smallPill("Pick again", Retro.BRICK) { pickFolder() })),
                 SettingsUi.link(context, "Back up now", null) {
                     host.note("Backing up…")
                     Backup.auto(context, force = true) { ok -> host.note(if (ok == true) "Backed up" else if (ok == null) "A backup is being written already" else BackupStatus.words(prefs.backupProblem)); build() }
                 },
-                SettingsUi.link(context, "Another folder", null) { pickFolder() },
+                SettingsUi.link(context, "Change folder", null) { pickFolder() },
             )
         }
         list.addView(note("Pick a folder a sync app keeps off the phone, so the backup survives losing it."), Ui.lp())
@@ -757,7 +764,7 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
         val lost = if (got.missing.isEmpty()) "" else " (${got.missing.size} photos or voice notes weren't found)"
         val sealed = got.sealed
         if (sealed > 0) {
-            host.undo.show("Added ${r.added}, brought ${r.updated} up to date; $sealed locked notes wait for their password", "OPEN", forMs = 7000L) { openWaiting() }
+            host.undo.show("Added ${r.added}, brought ${r.updated} up to date; $sealed locked notes wait for their password", "Open", forMs = 7000L) { openWaiting() }
             build()
             if (Backup.restoreSettings(context, got)) postDelayed({ host.recreateToSettings(SettingsPage.BACKUP) }, 7400)
             return
@@ -938,7 +945,7 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
         box.addView(updateButton, Ui.lp(h = (52 * d).toInt()))
         sayUpdate()
         group(keep("update", box),
-            Ui.row(context, "Look by itself", "Every few hours, while Notes is open", Toggle(context, prefs.autoCheckUpdates) { prefs.autoCheckUpdates = it }),
+            Ui.row(context, "Check by itself", "Every few hours, while Notes is open", Toggle(context, prefs.autoCheckUpdates) { prefs.autoCheckUpdates = it }),
             SettingsUi.link(context, "Every version", "On GitHub, with what changed") { host.launchOutside(Intent(Intent.ACTION_VIEW, Uri.parse(Updater.PAGE))) },
         )
         list.addView(note("Updates come from Notes' own GitHub releases and must carry Notes' signature, so only your builds install. Your notes stay as they are."), Ui.lp())
@@ -952,7 +959,7 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
                 updateWords.text = "Version 0.1.${f.build} is ready." + (whatsNew(f.notes)?.let { " $it" } ?: "")
                 updateButton.swap("Update to 0.1.${f.build}", Glyphs.G.DOWNLOAD)
             }
-            else -> updateWords.text = "Last looked " + SettingsUi.ago(prefs.lastUpdateCheck)
+            else -> updateWords.text = "Last checked " + SettingsUi.ago(prefs.lastUpdateCheck)
         }
     }
 

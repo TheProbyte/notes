@@ -285,7 +285,11 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     override fun onAttachedToWindow() { super.onAttachedToWindow(); Store.listen(listen) }
     override fun onDetachedFromWindow() { Store.unlisten(listen); super.onDetachedFromWindow() }
 
-    override fun onShown() { if (Store.loaded && stale) { stale = false; refresh() } }
+    override fun onShown() {
+        // Settings › Look may have changed how cards are laid out.
+        if (compact != prefs.compact || (!compact && grid.columns != prefs.columns)) { compact = prefs.compact; stale = false; grid.landAll(); refresh(); return }
+        if (Store.loaded && stale) { stale = false; refresh() }
+    }
 
     private var pending = false
     private fun refreshSoon() {
@@ -1520,7 +1524,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     fun open(n: Note) {
         host.hideKeyboard()
         // Restored from a backup and still sealed with its password: it opens from Settings › Backups.
-        if (BackupFormat.waitingForPassword(n)) { host.undo.show("This note needs your backup password", "OPEN", forMs = 6000L) { host.push(SettingsPageScreen(host, SettingsPage.BACKUP, "waiting")) }; return }
+        if (BackupFormat.waitingForPassword(n)) { host.undo.show("This note needs your backup password", "Open", forMs = 6000L) { host.push(SettingsPageScreen(host, SettingsPage.BACKUP, "waiting")) }; return }
         if (n.sealed != null) { host.note("Its lock couldn't be opened just now. Close Notes and try again"); return }
         if (Capsule.closed(n)) { stillSealed(n); return }
         // Its day has come: the capsule opens for good, and the note with it.
@@ -1537,7 +1541,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private fun stillSealed(n: Note) {
         Buzz.buzz(this, Buzz.Kind.REJECT)
         cards[n.id]?.takeIf { it.isShown }?.let { Ui.shake(it) }
-        host.undo.show("Sealed until ${Capsule.day(n.opensAt)} · ${Capsule.left(n)}", "OPEN EARLY", forMs = 5000L) { openEarly(n) }
+        host.undo.show("Sealed until ${Capsule.day(n.opensAt)} · ${Capsule.left(n)}", "Open early", forMs = 5000L) { openEarly(n) }
     }
 
     /** Broken open before its day (your fingerprint first, if the phone has a screen lock). */
