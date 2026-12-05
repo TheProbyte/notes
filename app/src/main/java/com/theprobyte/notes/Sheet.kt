@@ -863,7 +863,8 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
         // A choice swells under a sliding finger: it can grow past its row.
         card.clipChildren = false
         card.clipToPadding = false
-        card.background = Glass(24 * d, d, Retro.withAlpha(Retro.SHEET, 0.94f), Glass.Depth.FLOAT)
+        // Nearly solid: whatever is under it (cards, words) mustn't read through the rows.
+        card.background = Glass(24 * d, d, Retro.withAlpha(Retro.SHEET, 0.985f), Glass.Depth.FLOAT)
         card.setPadding((6 * d).toInt(), (6 * d).toInt(), (6 * d).toInt(), (6 * d).toInt())
         if (tiles.isNotEmpty()) {
             val strip = Ui.hbox(ctx)
@@ -940,12 +941,14 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
         anchor.getLocationInWindow(at)
         val right = (at[0] - me[0] + anchor.width).toFloat()
         val top = (at[1] - me[1]).toFloat()
+        // Never under the phone's own bar at the bottom.
+        val floor = height - (rootWindowInsets?.getInsets(android.view.WindowInsets.Type.systemBars())?.bottom ?: 0) - 12 * d
         if (beside) {
             // Centred on the card; under it if it's high on the screen, over it if it's low.
             val mid = at[0] - me[0] + anchor.width / 2f
             card.x = (mid - card.width / 2f).coerceIn(12 * d, width - card.width - 12 * d)
             val below = top + anchor.height * anchor.scaleY + 10 * d
-            card.y = if (top + anchor.height / 2f < height / 2f) below.coerceAtMost(height - card.height - 12 * d)
+            card.y = if (top + anchor.height / 2f < height / 2f) below.coerceAtMost(floor - card.height)
                 else (top - 10 * d - card.height).coerceAtLeast(12 * d)
             card.pivotX = mid - card.x
             card.pivotY = if (card.y > top) 0f else card.height.toFloat()
@@ -960,8 +963,13 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
         card.pivotY = top + anchor.height / 2f - card.y
     }
 
+    /** How dark the screen behind goes while it's open (it softens what's under it, so the menu reads first). */
+    private var shade = 0f
+        set(v) { field = v; setBackgroundColor(Retro.withAlpha(0xFF000000.toInt(), 0.38f * v.coerceIn(0f, 1f))) }
+
     private fun frame(v: Float) {
         val k = v.coerceAtLeast(0f)
+        shade = k
         card.scaleX = 0.35f + 0.65f * v
         card.scaleY = 0.35f + 0.65f * v
         card.alpha = (k * 2.5f).coerceAtMost(1f)
@@ -1016,6 +1024,7 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
         runner?.cancel()
         onClosed()
         card.animate().scaleX(0.9f).scaleY(0.9f).alpha(0f).setDuration(140).setStartDelay(0)
+            .setUpdateListener { shade = card.alpha }
             .withEndAction { (parent as? ViewGroup)?.removeView(this) }.start()
     }
 
