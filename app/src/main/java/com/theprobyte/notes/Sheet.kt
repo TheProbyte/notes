@@ -889,7 +889,15 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
         val many = (if (grid) (rows.size + 1) / 2 else rows.size) > room
         val into = if (many) Ui.vbox(ctx) else card
         // [grid]: two to a line, half as tall (the places).
-        if (grid) for (pair in rows.chunked(2)) {
+        // In a grid, a row with [Row.gap] starts a new group under a hairline (labels apart from places, say).
+        val groups = if (!grid) emptyList() else rows.fold(ArrayList<ArrayList<Row>>()) { acc, r ->
+            if (acc.isEmpty() || r.gap) acc.add(ArrayList()); acc.last().add(r); acc
+        }
+        fun rule() = View(ctx).apply { setBackgroundColor(Retro.withAlpha(Retro.INK, 0.08f)) }
+        if (grid) for ((g, group) in groups.withIndex()) for ((p, pair) in group.chunked(2).withIndex()) {
+            if (g > 0 && p == 0) into.addView(rule(), LinearLayout.LayoutParams(Ui.MATCH, d.toInt().coerceAtLeast(1)).apply {
+                topMargin = (4 * d).toInt(); bottomMargin = (4 * d).toInt(); leftMargin = (14 * d).toInt(); rightMargin = (14 * d).toInt()
+            })
             val line = Ui.hbox(ctx)
             for (r in pair) {
                 val v = MenuRow(ctx, r, note, compact = true) { close(); r.run() }
