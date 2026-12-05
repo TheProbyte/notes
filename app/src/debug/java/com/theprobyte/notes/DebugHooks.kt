@@ -114,6 +114,11 @@ object DebugHooks {
             "search" -> { val b = board(a); b.postDelayed({ b.demoSearch("tomato") }, 700) }
             // The line each note was found on, the words lit; then one opened on them, Find in note ready.
             "search_lit" -> { val b = board(a); b.postDelayed({ b.demoSearch("river walk") }, 700) }
+            "answer_sum" -> { val b = board(a); b.postDelayed({ b.demoSearch("18% tip on 54.30") }, 700) }
+            "answer_convert" -> { val b = board(a); b.postDelayed({ b.demoSearch("100 f to c") }, 700) }
+            "answer_date" -> { val b = board(a); b.postDelayed({ b.demoSearch("days until christmas") }, 700) }
+            "answer_clock" -> { val b = board(a); b.postDelayed({ b.demoSearch("time in tokyo") }, 700) }
+            "answer_web" -> { val b = board(a); b.postDelayed({ b.demoSearch("pottery classes") }, 700) }
             "search_pills" -> { val b = board(a); b.postDelayed({ b.demoPills() }, 700) }
             "ring_recent" -> {
                 val p2 = NotesApp.prefs(a)

@@ -136,6 +136,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private val grid = Masonry(context)
     private val empty = Ui.text(context, "", 16f, Fonts.body, Retro.DIM).apply { gravity = Gravity.CENTER; setLineSpacing(0f, 1.3f) }
     private val emptyMark = EmptyMark(context).apply { visibility = View.GONE }
+    /** While searching: a sum, a conversion, a timer, a date or the time somewhere else, worked out above what's found. */
+    private val answerCard = AnswerCard(context) { useAnswer(it) }.apply { visibility = View.GONE }
     private val cards = HashMap<String, NoteCard>()
     /** What each card was last drawn from: its note's version, and the labels' colours'. */
     private val bound = HashMap<String, Long>()
@@ -207,6 +209,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         head.addView(title, Ui.lp())
         head.addView(sub, Ui.lp(top = (2 * d).toInt()))
         col.addView(head, Ui.lp())
+        col.addView(answerCard, Ui.lp(bottom = (12 * d).toInt()).apply { leftMargin = (4 * d).toInt(); rightMargin = (4 * d).toInt() })
         col.addView(grid, Ui.lp())
         col.addView(emptyMark, Ui.lp(top = (70 * d).toInt()))
         col.addView(empty, Ui.lp(top = (14 * d).toInt()).apply { leftMargin = (30 * d).toInt(); rightMargin = (30 * d).toInt() })
@@ -745,7 +748,9 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             pinned.isNotEmpty() -> "$count ${plural(count)} · ${pinned.size} pinned"
             else -> "$count ${plural(count)}"
         }
-        empty.visibility = if (count == 0) View.VISIBLE else View.GONE
+        showAnswer(count)
+        // An answer with nothing found: the answer is enough.
+        empty.visibility = if (count == 0 && answerCard.answer == null) View.VISIBLE else View.GONE
         // Each empty place has its own mark, which breathes in as the place empties.
         emptyMark.glyph = when {
             filter.searching -> Glyphs.G.SEARCH
@@ -792,6 +797,62 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             val first = (0 until grid.childCount).map { grid.getChildAt(it) }.take(12)
             if (Motion.on) Motion.enter(first, step = 26L)
             post { grid.animateNew = true }
+        }
+    }
+
+    // ---- Answers in search (Bloom's, from its app drawer) ----
+
+    private fun answerFor(q: String, found: Int): Answers.Answer? {
+        if (q.isBlank()) return null
+        Answers.find(q, h24 = android.text.format.DateFormat.is24HourFormat(context))?.let { return it }
+        // Nothing to work out and no note has it: the web can look, or a typed address opens.
+        if (found > 0 || q.trim().length < 2) return null
+        val t = q.trim()
+        if (Regex("^(https?://)?([A-Za-z0-9-]+\\.)+[A-Za-z]{2,}(:\\d+)?(/\\S*)?$").matches(t))
+            return Answers.Answer(Answers.Kind.WEB, "Website · tap to open", t, if (t.startsWith("http")) t else "https://$t")
+        return Answers.Answer(Answers.Kind.WEB, "Not in your notes · tap to search the web", "\u201C$t\u201D", t)
+    }
+
+    private fun showAnswer(found: Int) {
+        val a = if (filter.searching) answerFor(filter.query, found) else null
+        if (a == null) { if (answerCard.answer != null) { answerCard.clear(); Motion.show(answerCard, false) } ; return }
+        val was = answerCard.answer
+        answerCard.bind(a)
+        if (was == null) Motion.show(answerCard, true, lift = 14f)
+    }
+
+    private fun useAnswer(a: Answers.Answer) {
+        when (a.kind) {
+            Answers.Kind.TIMER -> {
+                val i = android.content.Intent(android.provider.AlarmClock.ACTION_SET_TIMER)
+                    .putExtra(android.provider.AlarmClock.EXTRA_LENGTH, a.seconds)
+                    .putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, "Notes")
+                    .putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, true)
+                try { host.startActivity(i); Buzz.buzz(this, Buzz.Kind.CONFIRM); host.note("Timer started: ${a.text}") }
+                catch (_: Exception) { Buzz.buzz(this, Buzz.Kind.REJECT); host.note("No clock app here could start a timer") }
+            }
+            Answers.Kind.CHANCE -> {
+                // Again: a new flip or roll, with a little bounce.
+                Answers.find(filter.query)?.let { answerCard.bind(it); Motion.squeeze(answerCard, 1f, from = 0.94f) }
+                Buzz.buzz(this, Buzz.Kind.TICK)
+            }
+            Answers.Kind.WEB -> {
+                // Handed to the phone's browser or search app: Notes itself sends nothing.
+                Buzz.buzz(this, Buzz.Kind.LONG)
+                val web = if (a.label.startsWith("Website")) android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(a.copy))
+                else android.content.Intent(android.content.Intent.ACTION_WEB_SEARCH).putExtra(android.app.SearchManager.QUERY, a.copy)
+                try { host.startActivity(web) }
+                catch (_: android.content.ActivityNotFoundException) {
+                    try { host.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://www.google.com/search?q=" + android.net.Uri.encode(a.copy)))) }
+                    catch (_: android.content.ActivityNotFoundException) { host.note("Nothing on the phone opens that") }
+                }
+            }
+            else -> {
+                val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                cm?.setPrimaryClip(android.content.ClipData.newPlainText("Answer", a.copy))
+                Buzz.buzz(this, Buzz.Kind.CONFIRM)
+                host.note("Copied ${a.copy}")
+            }
         }
     }
 
@@ -1689,4 +1750,44 @@ class LinkLine(ctx: Context, private val tap: (Search.Link) -> Unit, private val
         val b = android.text.TextUtils.ellipsize(title, sub, room, android.text.TextUtils.TruncateAt.END)
         c.drawText(b, 0, b.length, x, cy + 15 * d, sub)
     }
+}
+
+/** Search's answer ([Answers]): glass lit in the answer's colour, above what's found. */
+@SuppressLint("ViewConstructor")
+class AnswerCard(ctx: android.content.Context, private val onTap: (Answers.Answer) -> Unit) : LinearLayout(ctx) {
+    private val d = resources.displayMetrics.density
+    private val label = Ui.text(ctx, "", 12.5f, Fonts.bodyMedium, Retro.DIM)
+    private val words = Ui.text(ctx, "", 22f, Fonts.display).apply { fontFeatureSettings = "tnum"; setLineSpacing(0f, 1.1f) }
+    private val glass = Glass(22 * d, d)
+    var answer: Answers.Answer? = null
+        private set
+
+    init {
+        orientation = VERTICAL
+        background = glass
+        setPadding((18 * d).toInt(), (13 * d).toInt(), (18 * d).toInt(), (15 * d).toInt())
+        addView(label, Ui.lp())
+        addView(words, Ui.lp(top = (3 * d).toInt()))
+        Ui.pressable(this, 0.97f)
+        setOnClickListener { answer?.let(onTap) }
+    }
+
+    fun bind(a: Answers.Answer) {
+        answer = a
+        if (label.text.toString() != a.label) label.text = a.label
+        if (words.text.toString() != a.text) words.text = a.text
+        words.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, if (a.text.length > 34) 18f else 22f)
+        glass.glow = when (a.kind) {
+            Answers.Kind.MATH -> Retro.RING[1]
+            Answers.Kind.CONVERT, Answers.Kind.CLOCK -> Retro.RING[2]
+            Answers.Kind.TIMER, Answers.Kind.CHANCE -> Retro.RING[0]
+            Answers.Kind.DATE -> Retro.RING[4]
+            Answers.Kind.WEB -> null
+        }
+        glass.glowX = 30 * d; glass.glowY = 26 * d
+        invalidate()
+        contentDescription = "${a.text}. ${a.label}"
+    }
+
+    fun clear() { answer = null }
 }
