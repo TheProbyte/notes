@@ -957,8 +957,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private var cardMenu: MenuPop? = null
 
     /**
-     * A menu beside the held card: pin, colour, labels and archive across the top; then send, make a
-     * copy, select (to choose more) and, held, the trash. In the trash: restore, or hold to delete for
+     * A menu beside the held card: pin, colour, labels and archive across the top; then where it shows (a
+     * reminder, the shade, the lock); send, rename, make a copy, select (to choose more) and, held, the trash. In the trash: restore, or hold to delete for
      * good. Moving the finger instead lifts the card to be put somewhere else, and the menu goes.
      */
     private fun cardMenu(c: NoteCard) {
@@ -975,13 +975,22 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             tiles.add(MenuPop.Row("Colour", Glyphs.G.PALETTE, NoteColor.ALL[n.color].takeIf { it != 0 } ?: Retro.MUSTARD) { only(n) { colourSelected() } })
             tiles.add(MenuPop.Row("Labels", Glyphs.G.LABEL, Retro.TEAL) { only(n) { labelSelected() } })
             tiles.add(MenuPop.Row(if (n.archived) "Unarchive" else "Archive", if (n.archived) Glyphs.G.UNARCHIVE else Glyphs.G.ARCHIVE, Retro.AVOCADO) { only(n) { archiveSelected(!n.archived) } })
-            // A locked note's Send asks for your fingerprint first; it isn't copied from here.
             if (Capsule.closed(n)) rows.add(MenuPop.Row("Open early", Glyphs.G.CAPSULE, Retro.MUSTARD, detail = Capsule.left(n), holdMs = 1200L) { openEarly(n) })
-            else if (n.sealed == null) rows.add(MenuPop.Row("Send", Glyphs.G.SHARE) { post { Send.choose(host, this, plus, n) } })
-            if (n.sealed == null) rows.add(MenuPop.Row("Rename", Glyphs.G.EDIT) { post { rename(n) } })
-            if (!n.locked && n.sealed == null) rows.add(MenuPop.Row("Make a copy", Glyphs.G.COPY) { copyOf(n) })
-            rows.add(MenuPop.Row("Select", Glyphs.G.CHECK) { selected.add(n.id); c.chosen = true; Motion.squeeze(c, 1f, from = 0.95f); syncSelection() })
-            rows.add(MenuPop.Row("Move to the trash", Glyphs.G.TRASH, Retro.BRICK, holdMs = 600L) { only(n) { trashSelected() } })
+            else if (n.sealed == null) {
+                // Where it shows: a reminder, the shade, the lock.
+                rows.add(MenuPop.Row(if (n.remindAt > 0) "Reminder" else "Remind me", Glyphs.G.BELL, Retro.MUSTARD,
+                    detail = if (n.remindAt > 0) Reminders.describe(n).substringBefore(" · ").substringBefore(", ") else null) { post { remindOne(n) } })
+                if (Shade.can(n)) Shade.has(context, n).let { on ->
+                    rows.add(MenuPop.Row(if (on) "Take off the shade" else "Pin to shade", Glyphs.G.SHADE, Retro.MUSTARD) { shadeOne(n, !on) })
+                }
+                rows.add(MenuPop.Row(if (n.locked) "Unlock" else "Lock", if (n.locked) Glyphs.G.LOCK_OPEN else Glyphs.G.LOCK, Retro.BRICK) { Locks.setLocked(host, n, !n.locked) })
+                // A locked note's Send asks for your fingerprint first; it isn't copied from here.
+                rows.add(MenuPop.Row("Send", Glyphs.G.SHARE, gap = true) { post { Send.choose(host, this, plus, n) } })
+                rows.add(MenuPop.Row("Rename", Glyphs.G.EDIT) { post { rename(n) } })
+                if (!n.locked) rows.add(MenuPop.Row("Make a copy", Glyphs.G.COPY) { copyOf(n) })
+            }
+            rows.add(MenuPop.Row("Select", Glyphs.G.CHECK, gap = n.sealed != null || Capsule.closed(n)) { selected.add(n.id); c.chosen = true; Motion.squeeze(c, 1f, from = 0.95f); syncSelection() })
+            rows.add(MenuPop.Row("Move to the trash", Glyphs.G.TRASH, Retro.BRICK, holdMs = 600L, gap = true) { only(n) { trashSelected() } })
         }
         lateinit var m: MenuPop
         m = MenuPop(context, c, rows, { host.note(it) }, {
@@ -992,6 +1001,34 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         // The held card stays a little raised while its menu is open.
         Motion.squeeze(c, 1.03f)
         m.open(this)
+    }
+
+    /** A reminder for [n], set from the board (the same sheet as in the note). */
+    private fun remindOne(n: Note) {
+        host.ask(android.Manifest.permission.POST_NOTIFICATIONS) { ok ->
+            if (!ok) host.note("Reminders need notifications. Allow them in the phone's Settings")
+            Sheets.reminder(host, this, n) {
+                Reminders.cancel(context, n)
+                if (n.remindAt > 0) Reminders.schedule(context, n)
+                Store.put(context, n, touch = false)
+            }
+        }
+    }
+
+    /** [n] kept in the notification shade, or taken off it; Undo puts it back. */
+    private fun shadeOne(n: Note, on: Boolean) {
+        if (!on) {
+            Shade.pin(context, n, false)
+            Buzz.buzz(this, Buzz.Kind.SOFT)
+            host.undo.show("Taken out of the shade") { Shade.pin(context, n, true) }
+            return
+        }
+        host.ask(android.Manifest.permission.POST_NOTIFICATIONS) { ok ->
+            if (!ok) { host.note("The shade needs notifications. Allow them in the phone's Settings"); return@ask }
+            Shade.pin(context, n, true)
+            Buzz.buzz(this, Buzz.Kind.CONFIRM)
+            host.undo.show(if (n.allItems.isNotEmpty()) "In the shade. Tick items there as you go" else "In the shade, kept in view") { Shade.pin(context, n, false) }
+        }
     }
 
     /** Does what the selection tools do, to [n] alone. */
