@@ -43,7 +43,19 @@ object Sheets {
     /** The note colours as round swatches, flowing onto as many rows as they need (or in [oneRow]); the current one ringed. */
     fun swatches(ctx: Context, current: Int, oneRow: Boolean = false, pick: (Int) -> Unit): View {
         val d = ctx.resources.displayMetrics.density
-        val grid: ViewGroup = if (oneRow) Ui.hbox(ctx) else Flow(ctx, (12 * d).toInt(), (12 * d).toInt())
+        // Two even rows of 7 and 6 (the second centred under the first), or one sliding row.
+        val grid: ViewGroup = if (oneRow) Ui.hbox(ctx) else Ui.vbox(ctx)
+        val per = 7
+        fun rowFor(i: Int): android.widget.LinearLayout {
+            val r = i / per
+            while (grid.childCount <= r) {
+                val line = Ui.hbox(ctx)
+                val left = NoteColor.ALL.size - (grid.childCount * per)
+                if (left < per) line.addView(View(ctx), android.widget.LinearLayout.LayoutParams(0, 1, (per - left) / 2f))
+                grid.addView(line, android.widget.LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply { if (grid.childCount > 0) topMargin = (12 * d).toInt() })
+            }
+            return grid.getChildAt(r) as android.widget.LinearLayout
+        }
         val all = ArrayList<Swatch>()
         for (i in NoteColor.ALL.indices) {
             val sw = Swatch(ctx, NoteColor.ALL[i], i == current)
@@ -56,7 +68,12 @@ object Sheets {
             Ui.pressable(sw, 0.9f)
             all.add(sw)
             if (oneRow) grid.addView(sw, android.widget.LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { if (i > 0) leftMargin = (8 * d).toInt() })
-            else grid.addView(sw)
+            else rowFor(i).addView(android.widget.FrameLayout(ctx).apply { addView(sw, android.widget.FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, android.view.Gravity.CENTER)) },
+                android.widget.LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+        }
+        if (!oneRow) (grid.getChildAt(grid.childCount - 1) as? android.widget.LinearLayout)?.let { last ->
+            val left = NoteColor.ALL.size % per
+            if (left != 0) last.addView(View(ctx), android.widget.LinearLayout.LayoutParams(0, 1, (per - left) / 2f))
         }
         return grid
     }
@@ -98,7 +115,12 @@ object Sheets {
         var on = on
             set(v) { field = v; invalidate() }
 
-        override fun onMeasure(w: Int, h: Int) = setMeasuredDimension((48 * d).toInt(), (48 * d).toInt())
+        override fun onMeasure(w: Int, h: Int) {
+            // 48dp, a little less where 7 across needs it.
+            val room = if (MeasureSpec.getMode(w) == MeasureSpec.UNSPECIFIED) Int.MAX_VALUE else MeasureSpec.getSize(w)
+            val s = minOf((48 * d).toInt(), room)
+            setMeasuredDimension(s, s)
+        }
 
         override fun onDraw(c: Canvas) {
             val cx = width / 2f
