@@ -15,6 +15,8 @@ object Smart {
     const val WHEN = 5
     /** A link to another note, written [[Its title]]: [Found.value] is the title. */
     const val NOTE = 6
+    /** A line ending in something to work out ("70f to c"): [Found.value] is the answer ("21.11 °C"). */
+    const val ANSWER = 7
 
     /**
      * [start] to [end] of the words is a [kind]; [value] is what to open (or, for [WHEN], [at] is the time,

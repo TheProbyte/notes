@@ -256,7 +256,7 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
                     val ls = if (at == 0) 0 else t.lastIndexOf('\n', at - 1) + 1
                     // [at] is the watcher's, and the insert below moves it: the place is kept first.
                     val eq = at
-                    Calc.answer(t.substring(ls, eq))?.let { ans ->
+                    t.substring(ls, eq).let { Calc.answer(it) ?: Answers.inLine(it, loose = true) }?.let { ans ->
                         post { if (e.text.toString() == t) { e.text.insert(eq + 1, " $ans"); e.setSelection((eq + 2 + ans.length).coerceAtMost(e.text.length)); Buzz.buzz(e, Buzz.Kind.SOFT) } }
                     }
                 }
@@ -739,7 +739,15 @@ class BlockEditor(ctx: Context, private val host: MainActivity, private val note
     }
 
     /** What's at [pos] in [e]'s words that could be opened, called or set as a reminder. */
-    fun smartAt(e: EditText, pos: Int): Smart.Found? = Smart.find(e.text.toString()).firstOrNull { pos in it.start..it.end }
+    fun smartAt(e: EditText, pos: Int): Smart.Found? {
+        val t = e.text.toString()
+        Smart.find(t).firstOrNull { pos in it.start..it.end }?.let { return it }
+        // At the end of a line that asks something ("70f to c", "25% of 80"): its answer, to put after it.
+        if (pos !in 1..t.length || (pos < t.length && t[pos] != '\n')) return null
+        val start = t.lastIndexOf('\n', pos - 1) + 1
+        val ans = Answers.inLine(t.substring(start, pos)) ?: return null
+        return Smart.Found(start, pos, Smart.ANSWER, ans)
+    }
 
     // ---- Finding words ----
 

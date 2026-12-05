@@ -99,7 +99,7 @@ for s in page_side page_video crop_straight tap_below photo_add list_first tap_o
 for s in pdf_samsung pdf_android import_pdf pdf_progress clean_up clean_words clean_words_done new_colour list_rows; do shot "$s" 6; done
 for s in search_lit search_open_note search_pills ring_recent links_place note_link_typing note_link list_smart note_formats note_sizes jump_to; do shot "$s"; done
 shade_shot
-for s in backup_stopped backup_page import_page storage send answer_sum answer_convert answer_date answer_clock answer_web pile pile_swipe capsule capsule_pick; do shot "$s"; done
+for s in backup_stopped backup_page import_page storage send answer_sum answer_convert answer_date answer_clock answer_web note_answer pile pile_swipe capsule capsule_pick; do shot "$s"; done
 for s in ${EXTRA_SHOTS:-}; do shot "$s"; done
 # Sharing into a note, reminders (Overdue, Today and Later; the month; weekdays), the + ring's Today and templates.
 for s in put_in reminders_due overdue_note month_grid repeat_days plus_today plus_templates templates; do shot "$s"; done

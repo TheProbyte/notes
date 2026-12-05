@@ -212,6 +212,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     // Beside a time's reminder: the same time as a new event in the calendar app (if there is one).
     private var calendarPill: TextView? = null
     private var smartFound: Smart.Found? = null
+    private var smartEdit: NoteEdit? = null
     private var smartShown = false
     // Typing "[[": the notes' titles to link to.
     private val titlePills = TitlePills(context) { t -> writeLink(t) }
@@ -879,6 +880,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
 
     private fun selectionMoved(e: NoteEdit, a: Int, b: Int) {
         if (loading) return
+        smartEdit = e
         showSmart(if (a == b && a >= 0 && e.hasFocus() && !trash) editor.smartAt(e, a) else null)
         offerTitles(if (a == b && e.hasFocus() && !trash) e else null, a)
         // In a list item: links and times only (an item keeps no formatting).
@@ -1926,6 +1928,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
                 Smart.MAIL -> "Write to " + f.value
                 Smart.PHONE -> "Call " + f.value
                 Smart.PLACE -> "Show on a map"
+                Smart.ANSWER -> "= " + f.value
                 Smart.NOTE -> NoteLinks.target(f.value, note.id)?.let { "Open " + Sort.name(it).let { t -> if (t.length > 24) t.take(23).trimEnd() + "…" else t } } ?: "No note called that"
                 else -> "Remind me " + Reminders.describe(f.at, f.repeat)
             }
@@ -1938,6 +1941,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private fun act(f: Smart.Found) {
         if (f.kind == Smart.WHEN) { remindAt(f.at, f.repeat); showSmart(null); return }
         if (f.kind == Smart.NOTE) { openLinked(f.value); return }
+        if (f.kind == Smart.ANSWER) { putAnswer(f); return }
         val uri = when (f.kind) {
             Smart.LINK -> Uri.parse(f.value)
             Smart.MAIL -> Uri.parse("mailto:" + f.value)
@@ -1946,6 +1950,20 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         }
         val i = android.content.Intent(if (f.kind == Smart.PHONE) android.content.Intent.ACTION_DIAL else if (f.kind == Smart.MAIL) android.content.Intent.ACTION_SENDTO else android.content.Intent.ACTION_VIEW, uri)
         try { host.startActivity(i) } catch (_: android.content.ActivityNotFoundException) { host.note("Nothing on the phone opens that") }
+    }
+
+    /** The answer written after its line: "70f to c" becomes "70f to c = 21.11 °C", the cursor after it. */
+    private fun putAnswer(f: Smart.Found) {
+        val e = smartEdit ?: return
+        val t = e.text
+        if (f.end > t.length || t.substring(f.start, f.end).let { Answers.inLine(it) } != f.value) return
+        var at = f.end
+        while (at > f.start && t[at - 1] == ' ') at--
+        val add = " = " + f.value
+        t.replace(at, f.end, add)
+        e.setSelection((at + add.length).coerceAtMost(t.length))
+        Buzz.buzz(e, Buzz.Kind.SOFT)
+        showSmart(null)
     }
 
     /** [[A title]]: that note opens on top of this one (a locked one asks for your fingerprint first). */
@@ -2404,6 +2422,11 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     fun demoSum() {
         val b = note.blocks.firstOrNull { it.kind == Block.TEXT } ?: return
         (editor.viewOf(b) as? NoteEdit)?.let { it.requestFocus(); it.setSelection(it.text.length); it.text.append("\nTaxi 12.50 + 8 "); it.text.append("=") }
+    }
+    /** For screenshots: a conversion typed in the words, its answer offered above the dock. */
+    fun demoAnswer() {
+        val b = note.blocks.firstOrNull { it.kind == Block.TEXT } ?: return
+        (editor.viewOf(b) as? NoteEdit)?.let { it.requestFocus(); it.setSelection(it.text.length); it.text.append("\nOven at 180c to f"); it.setSelection(it.text.length) }
     }
     /** For screenshots: finding words. */
     fun demoFind(q: String) { openFind(); findField.setText(q) }

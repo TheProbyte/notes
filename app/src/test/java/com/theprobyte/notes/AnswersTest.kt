@@ -68,6 +68,27 @@ class AnswersTest {
         assertTrue(p in 1..50)
     }
 
+    @Test fun inANote() {
+        assertEquals("21.11 °C", Answers.inLine("70f to c", now))
+        assertEquals("356 °F", Answers.inLine("Oven at 180c to f", now))
+        assertEquals("8.05 km", Answers.inLine("Run 5 mi in km", now))
+        assertEquals("20", Answers.inLine("25% of 80", now))
+        assertEquals("144", Answers.inLine("12 squared", now))
+        assertEquals("22 days", Answers.inLine("days until christmas", now))
+        assertEquals("60 (saves 20)", Answers.inLine("25% off 80", now))
+        // Only after an "=": a lone unit, plain sums.
+        assertNull(Answers.inLine("Ran 5 mi", now))
+        assertEquals("8.05 km", Answers.inLine("Ran 5 mi", now, loose = true))
+        // Already answered, or just words and numbers.
+        assertNull(Answers.inLine("70f to c = 21.11 °C", now))
+        assertNull(Answers.inLine("Meet at 3-4", now))
+        assertNull(Answers.inLine("Room 12", now))
+        assertNull(Answers.inLine("Buy milk", now))
+        assertNull(Answers.inLine("Page 2", now, loose = true))
+        assertNull(Answers.inLine("1/2 cup", now))
+        assertNull(Answers.inLine("1/2 cup", now, loose = true))
+    }
+
     @Test fun wordsAreJustWords() {
         assertNull(Answers.find("groceries", now))
         assertNull(Answers.find("trip ideas", now))

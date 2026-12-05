@@ -741,7 +741,7 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
                         refreshTotal()
                         edges?.typing(this@ChecklistView, item, edit, t)
                         // "12.50 + 8 =" works itself out.
-                        if (n == 1 && at == t.length - 1 && t.endsWith("=")) Calc.answer(t.dropLast(1))?.let { ans ->
+                        if (n == 1 && at == t.length - 1 && t.endsWith("=")) t.dropLast(1).let { Calc.answer(it) ?: Answers.inLine(it, loose = true) }?.let { ans ->
                             post { if (edit.text.toString() == t) { edit.text.append(" $ans"); edit.setSelection(edit.text.length); Buzz.buzz(edit, Buzz.Kind.SOFT) } }
                         }
                     }

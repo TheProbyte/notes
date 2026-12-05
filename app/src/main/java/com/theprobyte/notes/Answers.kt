@@ -31,6 +31,45 @@ object Answers {
         return null
     }
 
+    /**
+     * The answer for what a line of a note ends with: "Oven 180c to f" → "356 °F", "25% of 80" → "20",
+     * "12 squared" → "144", "days until christmas" → "22 days". [loose] is for an "=" just typed after it, where
+     * a lone unit ("5 mi =") and plain sums count too; otherwise only what's plainly asked, so words stay words.
+     */
+    fun inLine(line: String, now: Long = System.currentTimeMillis(), loose: Boolean = false): String? {
+        val t = line.trimEnd()
+        if (t.isEmpty() || t.length > 160) return null
+        // Already worked out ("70f to c = 21.11 °C").
+        if (!loose && '=' in t) return null
+        for (i in t.indices) {
+            if (i > 0 && (t[i - 1].isLetterOrDigit() || t[i - 1] in ".%/,")) continue
+            if (t[i].isWhitespace()) continue
+            tail(t.substring(i), now, loose)?.let { return it }
+        }
+        return null
+    }
+
+    private fun tail(q: String, now: Long, loose: Boolean): String? {
+        if (q.none { it.isDigit() } && !q.lowercase(Locale.ROOT).let { it.startsWith("days") || it.startsWith("weeks") || it.startsWith("how many") || it.startsWith("what day") }) return null
+        convert(q)?.let { c ->
+            if (loose || Regex("\\s(?:to|in|into|as)\\s").containsMatchIn(q.lowercase(Locale.ROOT))) return c.substringAfter("= ")
+        }
+        if (loose || q.any { it.isLetter() || it in "%*×÷+^√" }) Maths.answer(q)?.let { (text, copy) ->
+            return when {
+                text.startsWith("= ") -> text.removePrefix("= ")
+                " = " in text -> text.substringAfter(" = ")
+                text.startsWith("Tip ") -> text.replace(" · ", ", ").replaceFirstChar { it.lowercase(Locale.ROOT) }
+                " is " in text && "% of" in text -> "$copy%"
+                " is " in text -> text.substringAfter(" is ")
+                else -> copy
+            }
+        }
+        date(q, now)?.let { a ->
+            return if (a.copy.all { it.isDigit() }) count(a.copy.toInt(), "day") else a.copy
+        }
+        return null
+    }
+
     // ---- Timers ----
 
     /** "timer 10", "10 min timer", "timer 1h30m", "timer 90s" → seconds, or null. */
