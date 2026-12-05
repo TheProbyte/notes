@@ -673,11 +673,13 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         // Rows picked in a list: how many, and what to do with them all.
         val rowsRow = Ui.hbox(context)
         rowsRow.gravity = Gravity.CENTER_VERTICAL
+        // Letting go of the picked rows: a small cross first, so "Done" isn't read as ticking them.
+        rowsRow.addView(GlyphTap(context, Glyphs.G.CLOSE, Retro.DIM) { rowsList?.clearPicked() }.apply { contentDescription = "Stop picking" },
+            LinearLayout.LayoutParams((40 * d).toInt(), (40 * d).toInt()))
         rowsCount = Ui.text(context, "", 14f, Fonts.bodyMedium, Retro.DIM).also {
-            it.setPadding((6 * d).toInt(), 0, (10 * d).toInt(), 0)
+            it.setPadding((2 * d).toInt(), 0, (10 * d).toInt(), 0)
             rowsRow.addView(it, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP))
         }
-        rowsRow.addView(formatPill("Done") { rowsList?.clearPicked() }.apply { setTextColor(Retro.DIM) }, pillLp())
         rowsRow.addView(formatPill("Copy") { copyRows(cut = false) }, pillLp())
         rowsRow.addView(formatPill("Cut") { copyRows(cut = true) }, pillLp())
         rowsTick = formatPill("Tick") { rowsDo { l -> val on = !l.pickedItems().all { it.checked }; l.tickPicked(); val n = l.pickedItems().size; (if (n == 1) "1 item " else "$n items ") + (if (on) "ticked" else "unticked") } }
@@ -796,7 +798,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         val colours = Ui.hbox(context)
         colours.gravity = Gravity.CENTER_VERTICAL
         val lasso = PenChip(context, null, null, Glyphs.G.LASSO) { chooseTool(CanvasView.Tool.LASSO) }
-        val words = PenChip(context, null, null, Glyphs.G.TEXT) { chooseTool(CanvasView.Tool.WORDS) }
+        val words = PenChip(context, null, null, Glyphs.G.TYPE) { chooseTool(CanvasView.Tool.WORDS) }
         pens.add(lasso); pens.add(words)
         colours.addView(lasso, LinearLayout.LayoutParams((40 * d).toInt(), (40 * d).toInt()))
         colours.addView(words, LinearLayout.LayoutParams((40 * d).toInt(), (40 * d).toInt()).apply { leftMargin = (3 * d).toInt(); rightMargin = (6 * d).toInt() })
@@ -2157,9 +2159,11 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private fun syncListRow() {
         val l = editor.listHere() ?: return
         val anyTicked = l.items.any { it.checked }
-        untickPill?.visibility = if (anyTicked) View.VISIBLE else View.GONE
+        val anyOpen = l.items.any { !it.checked && it.text.isNotBlank() }
+        // One of Tick all and Untick all at a time (Untick only once everything's ticked), so Remove ticked fits.
+        tickPill?.visibility = if (anyOpen) View.VISIBLE else View.GONE
+        untickPill?.visibility = if (anyTicked && !anyOpen) View.VISIBLE else View.GONE
         clearPill?.visibility = if (anyTicked) View.VISIBLE else View.GONE
-        tickPill?.visibility = if (l.items.any { !it.checked && it.text.isNotBlank() }) View.VISIBLE else View.GONE
         numberPill?.let { Ui.paintPill(it, l.numbered, Retro.MUSTARD) }
     }
 
@@ -2225,7 +2229,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             if (rowsList !== list) rowsList?.clearPicked()
             rowsList = list
             val items = list.pickedItems()
-            rowsCount?.text = if (items.size == 1) "1 item" else "${items.size} items"
+            rowsCount?.text = "${items.size} picked"
             rowsTick?.text = if (items.all { it.checked }) "Untick" else "Tick"
             // In place of the formatting row, not under it for a moment (the dock would be two rows tall, then drop).
             if (formatShown) { formatShown = false; Motion.put(formatRow, false) }
