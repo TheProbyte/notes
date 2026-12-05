@@ -303,9 +303,9 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private fun places(): List<Pair<String, Filter>> {
         val out = ArrayList<Pair<String, Filter>>()
         out.add("All" to Filter())
+        out.add("Reminders" to Filter(Filter.Place.REMINDERS))
         for (p in Filter.SMART) out.add(nameOf(Filter(p)) to Filter(p))
         for (l in Store.labels) out.add(l to Filter(Filter.Place.LABEL, l))
-        out.add("Reminders" to Filter(Filter.Place.REMINDERS))
         out.add("Archive" to Filter(Filter.Place.ARCHIVE))
         out.add("Trash" to Filter(Filter.Place.TRASH))
         return out
@@ -371,12 +371,17 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         if (placesMenu != null) return null
         host.hideKeyboard()
         val all = Store.all()
+        // Three groups: everything and what's in notes; your labels; the archive and trash.
+        var lastGroup = 0
         val rows = places().mapNotNull { (name, f) ->
             // Links counts the addresses, not the notes they're in.
             val n = if (f.place == Filter.Place.LINKS) all.filter { Search.shows(it, f) }.sumOf { Search.links(it).size } else all.count { Search.shows(it, f) }
             if (f.smart && n == 0 && f.key() != filter.key()) return@mapNotNull null
+            val group = when (f.place) { Filter.Place.LABEL -> 1; Filter.Place.ARCHIVE, Filter.Place.TRASH -> 2; else -> 0 }
+            val gap = group != lastGroup
+            lastGroup = group
             MenuPop.Row(if (f.place == Filter.Place.ALL) "All notes" else name, glyphOf(f), colourOf(f),
-                detail = if (n == 0) null else "$n", on = f.key() == filter.key()) { go(f) }
+                detail = if (n == 0) null else "$n", on = f.key() == filter.key(), gap = gap) { go(f) }
         }
         // Old notes nothing holds on to, to go through one at a time.
         val pile = Pile.of(all, prefs.pileKept).size
@@ -1284,6 +1289,30 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         }
     }
 
+    /** The chosen notes put together in the first one chosen (the others go to the trash); Undo parts them again. */
+    private fun mergeSelected(list: List<Note>) {
+        val into = list.first()
+        val kept = list.map { it.toJson().toString() }
+        val name = Sort.name(into).let { if (it.length > 24) it.take(23).trimEnd() + "…" else it }
+        clearSelection()
+        val now = System.currentTimeMillis()
+        for (from in list.drop(1)) {
+            Merge.into(into, from, now)
+            Reminders.cancel(context, from)
+            Store.put(context, from, touch = false)
+        }
+        Store.put(context, into)
+        Reminders.schedule(context, into)
+        Buzz.buzz(this, Buzz.Kind.CONFIRM)
+        host.undo.show(if (name.isEmpty()) "${list.size} merged" else "${list.size} merged into $name") {
+            for (j in kept) {
+                val n = Note.fromJson(org.json.JSONObject(j))
+                Store.put(context, n, touch = false)
+                Reminders.schedule(context, n)
+            }
+        }
+    }
+
     /**
      * Keeps where the card was put. Sorted any other way, the board turns to By hand first, every card
      * keeping the place it has now (the pill can take that back).
@@ -1366,9 +1395,12 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
                 tool(if (allPinned) Glyphs.G.PIN_FILLED else Glyphs.G.PIN, Retro.ORANGE, if (allPinned) "Unpin" else "Pin") { pinSelected(!allPinned) }
                 tool(Glyphs.G.PALETTE, Retro.MUSTARD, "Colour") { colourSelected() }
                 tool(Glyphs.G.LABEL, Retro.TEAL, "Labels") { labelSelected() }
-                // Clean up, in sight: capitals, spaces and spelling across every note chosen.
-                if (chosen.any { !it.locked && it.sealed == null }) tool(Glyphs.G.SPARKLE, Retro.MUSTARD, "Clean up") { cleanUp() }
                 tool(if (allArchived) Glyphs.G.UNARCHIVE else Glyphs.G.ARCHIVE, Retro.AVOCADO, if (allArchived) "Unarchive" else "Archive") { archiveSelected(!allArchived) }
+                // The same four as a card's hold menu; the rest under More, by name.
+                if (chosen.size >= 2 && chosen.none { it.locked || it.sealed != null || Capsule.closed(it) })
+                    more.add(MenuPop.Row("Merge into one", Glyphs.G.LAYERS) { mergeSelected(chosen) })
+                // Capitals, spaces and spelling across every note chosen.
+                if (chosen.any { !it.locked && it.sealed == null }) more.add(MenuPop.Row("Clean up", Glyphs.G.SPARKLE, Retro.MUSTARD) { cleanUp() })
                 if (chosen.size == 1 && chosen[0].sealed == null) more.add(MenuPop.Row("Rename", Glyphs.G.EDIT) { val n = chosen[0]; clearSelection(); post { rename(n) } })
                 if (chosen.size == 1 && chosen[0].sealed == null) more.add(MenuPop.Row("Send", Glyphs.G.SHARE) { val n = chosen[0]; clearSelection(); post { Send.choose(host, this, plus, n) } })
                 if (chosen.none { it.locked || it.sealed != null }) more.add(MenuPop.Row(if (chosen.size == 1) "Make a copy" else "Make copies", Glyphs.G.COPY) {
