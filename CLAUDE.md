@@ -36,10 +36,12 @@ code habits. Read this before changing anything.
 
 - Internet is for updates (`Updater`: this repo's GitHub releases) and for a YouTube video you press play on
   (`VideoCard`: only the video's id goes to YouTube, through youtube-nocookie; nothing loads before you press
-  play). Notes never sends a note anywhere.
+  play). Notes never sends a note anywhere. Search's "search the web" hands the typed words to the phone's browser
+  or search app; Notes itself sends nothing.
   Voice notes are written out on the phone (`Transcribe`: the offline recognizer only).
-- A locked note (`Locks`) shows nothing but its title on the board and in search, and nothing at all in the widget
-  or a notification.
+- A locked note (`Locks`) shows nothing but its title on the board and in search, and nothing at all in the widget,
+  a notification or the shade (`Shade` never pins one). A time capsule (`Capsule`) is a locked note with an `opensAt`:
+  it won't open before then (only Open early, held, with your fingerprint), and its day's notification names nothing in it.
 - Never lose a note: every change is written by `Store`'s one background writer, in order, to SQLite (WAL).
   Deleting goes to the trash first (7 days), and everything destructive can be undone. The first time a new
   version opens, before it reads anything, it keeps a copy of every note as stored (`Safety`, the last 3, locked
@@ -76,6 +78,10 @@ code habits. Read this before changing anything.
 | `Backup.kt`, `Importer.kt`, `Docs.kt`, `Storage.kt`, `Updater.kt` | Backups and restore (daily zips of words, settings and history, each photo and voice note written once into `media/` beside them; the pill when backups stop); Google Takeout (Keep) import; Markdown out (every note) and Markdown or text in; Settings › Storage (what takes room, the biggest notes, clearing old history); in-app updates |
 | `Pdf.kt`, `PdfNotes.kt`, `PdfImport.kt` | PDFs in (Settings › Import › PDFs, or shared to Notes): `Pdf` reads just enough of a PDF on the phone (objects, Flate, fonts with their ToUnicode or encoding, text with where it sits, bold as Samsung draws it, boxes, photos, Samsung's `SPenSDK_PAGE_BACKGROUND`); `PdfNotes` puts a note back together (wrapped lines joined, empty lines kept, bullets as a list, big or centred bold lines as headings, bold, italic, highlight, underline, strike, photos where they were, a photo split over two pages once, the page colour as the note's, a Samsung file name's title and date); `PdfImport` keeps the photos and draws a page with no words, or with drawing on it, as a picture (Android's `PdfRenderer`) |
 | `Tidy.kt` | Clean up (the board's selection menu, the note panel, selected words or rows): capitals where sentences start, a lone "i", tidy spaces, and spelling the phone's own spell checker (`Speller`: sentence suggestions, then word by word; an answer for words since changed is dropped) is sure of; links, emails and code left alone, formatting kept on its words |
+| `Answers.kt` | Search's answers, as Bloom's app drawer gives them, all on the phone: sums (Bloom's calculator: percent, tip, off, squared, roots), conversions, timers (the clock app starts them), dates ("days until christmas", "90 days from now", "what day is 25 dec"), the time somewhere else (`zoneFor`), coins, dice and numbers. BoardScreen's `AnswerCard` shows one above what's found (tap: copy, start, roll again); with nothing found, it offers the web |
+| `Shade.kt` | Notes pinned to the shade (the panel's Pin to shade tile): a quiet card that follows the note (once, 350 ms after it settles), ticks a list's items, comes back after restarts (`showAll`), goes with Take off, a swipe, a lock or the trash |
+| `PileScreen.kt` | Sort the pile (the board's menu, once there is one): `Pile` (a month untouched, no label, pin, reminder or lock, oldest first) as a stack of cards; swipe right keep, left trash, up archive, the dock's buttons lighting as you go; Undo; a kept note never comes back (`Prefs.pileKept`) |
+| `Capsule.kt` | Time capsules (a quiet line at the foot of the note panel): sealed until a month to 10 years off, an alarm on the day (`CapsuleReceiver`), opened for good the first time after |
 | `Safety.kt` | The copy of every note made before an update first reads them |
 | `Widget.kt` | The home screen widget and the quick settings tile |
 | `UndoPill.kt` | The pill above the dock (`Screen.dockHeight`); flick it away; a thin line drains while it waits |
