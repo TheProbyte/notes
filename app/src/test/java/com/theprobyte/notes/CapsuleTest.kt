@@ -30,7 +30,7 @@ class CapsuleTest {
 
     @Test fun choicesOpenAtNineOnTheDay() {
         val c = Capsule.choices(now)
-        assertEquals(listOf("In a month", "In 6 months", "In a year", "In 5 years", "In 10 years"), c.map { it.first })
+        assertEquals(listOf("1 month", "6 months", "1 year", "5 years", "10 years"), c.map { it.first })
         val year = Calendar.getInstance().apply { timeInMillis = c[2].second }
         assertEquals(2027, year.get(Calendar.YEAR))
         assertEquals(Calendar.DECEMBER, year.get(Calendar.MONTH))

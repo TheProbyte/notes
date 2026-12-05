@@ -27,8 +27,8 @@ object Capsule {
 
     /** The ways off it can open: in a month, 6 months, a year, 5 years, 10 years; each at 9am that day. */
     fun choices(now: Long = System.currentTimeMillis()): List<Pair<String, Long>> =
-        listOf("In a month" to (Calendar.MONTH to 1), "In 6 months" to (Calendar.MONTH to 6), "In a year" to (Calendar.YEAR to 1),
-            "In 5 years" to (Calendar.YEAR to 5), "In 10 years" to (Calendar.YEAR to 10)).map { (name, step) ->
+        listOf("1 month" to (Calendar.MONTH to 1), "6 months" to (Calendar.MONTH to 6), "1 year" to (Calendar.YEAR to 1),
+            "5 years" to (Calendar.YEAR to 5), "10 years" to (Calendar.YEAR to 10)).map { (name, step) ->
             val c = Calendar.getInstance().apply {
                 timeInMillis = now; add(step.first, step.second)
                 set(Calendar.HOUR_OF_DAY, 9); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)

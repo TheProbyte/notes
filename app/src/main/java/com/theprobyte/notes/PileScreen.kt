@@ -146,7 +146,8 @@ class PileScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             val n = queue[cards.size]
             val c = makeCard(n)
             // A new card comes in at the back.
-            stage.addView(c, 0, FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP, Gravity.TOP))
+            // In the middle of the stage, a little above: the pile sits where the eye and thumb meet.
+            stage.addView(c, 0, FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP, Gravity.CENTER_VERTICAL).apply { bottomMargin = (60 * d).toInt() })
             cards.add(c)
             place(c, cards.size - 1 + (if (animate) 1f else 0f))
             if (animate) c.alpha = 0f

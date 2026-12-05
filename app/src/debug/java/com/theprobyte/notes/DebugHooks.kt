@@ -127,7 +127,7 @@ object DebugHooks {
             }
             "capsule" -> {
                 val b = board(a)
-                val n = note("Trip ideas")
+                val n = note("Weekend away")
                 Capsule.seal(a, n, Capsule.choices()[2].second)
                 b.postDelayed({ b.open(n) }, 900)
             }
