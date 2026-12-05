@@ -60,6 +60,7 @@ object SettingsIndex {
         Entry(SettingsPage.IMPORT, "pdf", "PDFs", "import pdf samsung notes old phone files bring in"),
         Entry(SettingsPage.APP, "role", "Default notes app", "default notes app role lock screen stylus new note"),
         Entry(SettingsPage.UPDATES, "update", "Updates", "update check new version release download install latest"),
+        Entry(SettingsPage.HELP, "gestures", "Gestures", "gestures hold swipe drag pull hidden tips how merge recent"),
         Entry(SettingsPage.HELP, "crash", "Crash log", "crash log error bug claude"),
         Entry(SettingsPage.HELP, "smooth", "Show smoothness", "smoothness smooth frames fps jank slow lag meter performance"),
     )
@@ -995,6 +996,20 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
 
     private fun help() {
         group(Ui.row(context, "Notes ${BuildInfo.version(context)}", "Made for one phone, in Bloom's and Vault's family. Your notes live only on this phone and in the backups you choose"))
+        gap()
+        // What's done by holding, swiping or dragging, which nothing on the screen shows.
+        list.addView(Ui.label(context, "Gestures"), Ui.lp(top = (6 * d).toInt(), bottom = (8 * d).toInt()))
+        group(*listOf(
+            "Hold a card" to "Its menu beside it. Hold and move it to put it somewhere else",
+            "Swipe a card sideways" to "Into the archive (the pill brings it back)",
+            "Drag a card onto another" to "Hold it there a moment to merge the two",
+            "Hold the +" to "Kinds of note, Today, and templates",
+            "Hold search" to "The 5 notes you opened last",
+            "Pull up the panel button" to "A note's panel, from the right of its dock",
+            "Hold a list item's circle" to "Move it, or slide it sideways to tuck it under the one above",
+            "Swipe a list item" to "Right to tick it, left to take it out",
+            "Hold a video or voice note" to "Its menu. Hold and move it to drag it anywhere on the page",
+        ).mapIndexed { i, (a, b) -> if (i == 0) keep("gestures", Ui.row(context, a, b)) else Ui.row(context, a, b) }.toTypedArray())
         gap()
         val crash = CrashLog.read(context)
         if (crash.isNotBlank()) {
