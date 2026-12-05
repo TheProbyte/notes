@@ -466,16 +466,21 @@ object Export {
  */
 object Send {
     /** Asks for the fingerprint if [n] is locked, then opens the menu over [screen] from [anchor]. */
-    fun choose(host: MainActivity, screen: Screen, anchor: android.view.View, n: Note) {
+    fun choose(host: MainActivity, screen: Screen, anchor: android.view.View, n: Note, save: ((pdf: Boolean) -> Unit)? = null) {
         if (Capsule.closed(n)) { host.note("Sealed until ${Capsule.day(n.opensAt)}"); return }
-        if (n.locked) Locks.unlock(host, Locks.name(n)) { menu(host, screen, anchor, n) } else menu(host, screen, anchor, n)
+        if (n.locked) Locks.unlock(host, Locks.name(n)) { menu(host, screen, anchor, n, save) } else menu(host, screen, anchor, n, save)
     }
 
-    fun menu(host: MainActivity, screen: Screen, anchor: android.view.View, n: Note) {
+    /** With [save] (from inside the note), saving it as a file to a place you pick comes under the ways to send it. */
+    fun menu(host: MainActivity, screen: Screen, anchor: android.view.View, n: Note, save: ((pdf: Boolean) -> Unit)? = null) {
         val rows = ArrayList<MenuPop.Row>()
         rows.add(MenuPop.Row("As words", Glyphs.G.TEXT, detail = if (n.images.isNotEmpty()) "with photos" else null) { words(host, n) })
         rows.add(MenuPop.Row("As a PDF", Glyphs.G.NOTE) { pdf(host, n) })
         if (n.voices.isNotEmpty()) rows.add(MenuPop.Row("With voice notes", Glyphs.G.MIC, detail = n.voices.size.toString()) { words(host, n, voices = true) })
+        if (save != null) {
+            rows.add(MenuPop.Row("Save as a PDF", Glyphs.G.DOWNLOAD, gap = true) { save(true) })
+            rows.add(MenuPop.Row("Save as Markdown", Glyphs.G.DOWNLOAD) { save(false) })
+        }
         MenuPop(host, anchor, rows, { host.note(it) }).open(screen)
     }
 

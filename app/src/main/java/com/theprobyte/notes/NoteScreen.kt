@@ -1028,18 +1028,13 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             override fun colour(c: Int) { setColour(c) }
             override fun reminder() = this@NoteScreen.reminder()
             override fun labels() = this@NoteScreen.labels()
-            override fun pin(on: Boolean) = this@NoteScreen.pin(on)
-            override fun archive(on: Boolean) = this@NoteScreen.archive(on)
             override fun send() = share()
             override fun find() = openFind()
-            override fun copy() = copyNote()
             override fun cleanUp() = cleanNote()
             override fun lock(on: Boolean) { saveNow(); Locks.setLocked(host, note, on) }
-            override fun shade(on: Boolean) = this@NoteScreen.shade(on)
             override fun capsule() = this@NoteScreen.capsule()
             override fun history() = this@NoteScreen.history()
             override fun jumpTo() = jumpMenu()
-            override fun saveOut(pdf: Boolean) = this@NoteScreen.saveOut(pdf)
             override fun trash() = toTrash()
             override fun say(s: String) = host.note(s)
         }) { }
@@ -1525,25 +1520,6 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         menu?.open(this)
     }
 
-    /** Into the notification shade (or out of it), with Undo. */
-    private fun shade(on: Boolean) {
-        host.hideKeyboard()
-        saveNow()
-        fun put(v: Boolean) { Store.get(note.id)?.let { Shade.pin(context, it, v) } }
-        if (!on) {
-            put(false)
-            Buzz.buzz(this, Buzz.Kind.SOFT)
-            host.undo.show("Taken out of the shade") { put(true) }
-            return
-        }
-        host.ask(android.Manifest.permission.POST_NOTIFICATIONS) { ok ->
-            if (!ok) { host.note("The shade needs notifications. Allow them in the phone's Settings"); return@ask }
-            put(true)
-            Buzz.buzz(this, Buzz.Kind.CONFIRM)
-            host.undo.show(if (note.allItems.isNotEmpty()) "In the shade. Tick items there as you go" else "In the shade, kept in view") { put(false) }
-        }
-    }
-
     private fun colour() {
         host.hideKeyboard()
         sheet = Sheets.colour(host, this, note.color) { c -> setColour(c) }
@@ -1563,9 +1539,9 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         sheet = Sheets.labels(host, this, listOf(note)) { keepMeta() }
     }
 
+    /** The "Pinned" chip at the top of the note takes the pin off (Undo puts it back). */
     private fun pin(on: Boolean) {
         note.pinned = on
-        if (on && note.archived) note.archived = false
         keepMeta()
         host.undo.show(if (on) "Pinned" else "Unpinned") { note.pinned = !on; keepMeta() }
     }
@@ -1580,25 +1556,14 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         } else host.undo.show("Back from the archive") { note.archived = true; keepMeta() }
     }
 
-    private fun copyNote() {
-        saveNow()
-        val c = note.copy(newId = true)
-        c.created = System.currentTimeMillis()
-        c.pinned = false
-        c.clearReminder()
-        Store.put(context, c)
-        host.pop()
-        host.undo.show("Copy made") { Store.deleteForever(context, c) }
-    }
-
     /** Send: as words, as a PDF, or with its voice notes (a small menu over the dock; see [Send]). */
     private fun share() {
         saveNow()
-        Send.choose(host, this, panelButton, note)
+        Send.choose(host, this, panelButton, note) { pdf -> saveOut(pdf) }
     }
 
     /** The Send menu, open (for screenshots). */
-    fun demoSend() = Send.menu(host, this, panelButton, note)
+    fun demoSend() = Send.menu(host, this, panelButton, note) { pdf -> saveOut(pdf) }
 
     private fun toTrash() {
         saveNow()
