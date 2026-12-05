@@ -133,6 +133,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private val page = Page(context, bottomAlign = false)
     private val title = Ui.title(context, "Notes", 40f)
     private val sub = Ui.text(context, "", 14f, Fonts.body, Retro.DIM).apply { fontFeatureSettings = "tnum" }
+    /** The title and count; low on the screen normally, small at the top while searching (the results need the room). */
+    private val head = Ui.vbox(context)
     private val grid = Masonry(context)
     private val empty = Ui.text(context, "", 16f, Fonts.body, Retro.DIM).apply { gravity = Gravity.CENTER; setLineSpacing(0f, 1.3f) }
     private val emptyMark = EmptyMark(context).apply { visibility = View.GONE }
@@ -201,11 +203,9 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         addView(page, LayoutParams(Ui.MATCH, Ui.MATCH))
         val col = page.content
         col.setPadding((12 * d).toInt(), (30 * d).toInt(), (12 * d).toInt(), (16 * d).toInt())
-        val head = Ui.vbox(context)
-        head.setPadding((10 * d).toInt(), 0, (10 * d).toInt(), (18 * d).toInt())
         // The title sits low, so the first notes start where a thumb reaches (it scrolls away with them).
         head.gravity = Gravity.BOTTOM
-        head.minimumHeight = (resources.displayMetrics.heightPixels * 0.22f).toInt()
+        headFor(false)
         head.addView(title, Ui.lp())
         head.addView(sub, Ui.lp(top = (2 * d).toInt()))
         col.addView(head, Ui.lp())
@@ -505,7 +505,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
 
     /**
      * While searching, the pills narrow it down by kind (lists, photos, drawings, voice notes, reminders,
-     * notes with a web address, notes edited this week; any number at once), and a row of colour dots by
+     * notes with a web address, notes edited this week; any number at once), then colour dots in the same row by
      * the note's colour (tap one again to let it go).
      */
     private fun kindPills(): HorizontalScrollView {
@@ -537,9 +537,9 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             row.addView(t, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { rightMargin = (8 * d).toInt() })
         }
         col.addView(row)
-        // The colours, as small dots under the pills.
-        val dots = Ui.hbox(context)
-        dots.gravity = Gravity.CENTER_VERTICAL
+        // The colours, as small dots after the pills, in the same sliding row.
+        row.gravity = Gravity.CENTER_VERTICAL
+        val dots = row
         for (i in 1 until NoteColor.ALL.size) {
             val dot = ColourDot(context, NoteColor.ALL[i]) {
                 Buzz.buzz(this, Buzz.Kind.SOFT)
@@ -549,9 +549,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             }
             dot.contentDescription = NoteColor.NAMES[i]
             colourDots.add(dot)
-            dots.addView(dot, LinearLayout.LayoutParams((40 * d).toInt(), (40 * d).toInt()))
+            dots.addView(dot, LinearLayout.LayoutParams((36 * d).toInt(), (40 * d).toInt()).apply { if (i == 1) leftMargin = (6 * d).toInt() })
         }
-        col.addView(dots, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { topMargin = (6 * d).toInt() })
         hs.addView(col)
         return hs
     }
@@ -577,11 +576,19 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
 
     // ---- Search: the small circle opens into the field ----
 
+    private fun headFor(searching: Boolean) {
+        head.setPadding((10 * d).toInt(), 0, (10 * d).toInt(), ((if (searching) 10 else 18) * d).toInt())
+        head.minimumHeight = if (searching) 0 else (resources.displayMetrics.heightPixels * 0.22f).toInt()
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (searching) 26f else 40f)
+    }
+
     private fun openSearch() {
         if (selecting) return
         searchOpen = true
         animateSearch(1f)
         searchWell.visibility = View.VISIBLE
+        headFor(true)
+        page.scroll.scrollTo(0, 0)
         host.showKeyboard(searchField)
         showKinds(true)
     }
@@ -594,6 +601,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         if (filter.kinds.isNotEmpty() || filter.color != 0) { filter = filter.copy(kinds = emptySet(), color = 0); placesSig = ""; refresh() }
         syncPills()
         showKinds(false)
+        headFor(false)
         animateSearch(0f)
     }
 
