@@ -22,7 +22,7 @@ object Glyphs {
     enum class G { BACK, PLUS, MINUS, GEAR, SEARCH, USER, KEY, CODE, GLOBE, EDIT, STAR, STAR_FILLED, TRASH, CARD, NOTE,
         DICE, QR, FOLDER, MORE, FINGER, EYE, LOCK, CHECK, CLOSE, COPY, ID, RESTORE,
         CHECKLIST, IMAGE, MIC, BELL, PALETTE, PIN, PIN_FILLED, ARCHIVE, UNARCHIVE, LABEL, SHARE, PLAY, PAUSE, STOP, GRID, ROWS,
-        TEXT, CAMERA, DOWNLOAD, CLOCK, ROTATE, CROP, UNDO, REDO, PEN, ERASER, LAYERS, WIDTH, BRUSH, LASSO, LOCK_OPEN, FIND, HISTORY, QUOTE, HEADING, RULE, UNTICK,
+        TEXT, TYPE, CAMERA, DOWNLOAD, CLOCK, ROTATE, CROP, UNDO, REDO, PEN, ERASER, LAYERS, WIDTH, BRUSH, LASSO, LOCK_OPEN, FIND, HISTORY, QUOTE, HEADING, RULE, UNTICK,
         TRIM, SORT, GRIP, CALENDAR, PANEL, OPEN, MENU, SPARKLE, SHADE, CAPSULE, PILE }
 
     private val path = Path()
@@ -265,6 +265,10 @@ object Glyphs {
                 // A bar down the side and two lines of words.
                 line(5f, 5f, 5f, 19f)
                 line(9.5f, 8f, 19f, 8f); line(9.5f, 12f, 17f, 12f); line(9.5f, 16f, 15f, 16f)
+            }
+            G.TYPE -> {
+                // A T: words to put on a drawing.
+                line(6f, 6f, 18f, 6f); line(12f, 6f, 12f, 19f); line(9.5f, 19f, 14.5f, 19f)
             }
             G.HEADING -> {
                 // A big H.
