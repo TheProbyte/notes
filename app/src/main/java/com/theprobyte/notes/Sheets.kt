@@ -276,7 +276,12 @@ object Sheets {
         val now = Calendar.getInstance()
         // Everything but Save and Remove scrolls, if the screen is too short for it all.
         val col = Ui.vbox(ctx)
-        val scroll = Ui.scroller(ctx, col).apply { isFillViewport = false }
+        val scroll = Ui.scroller(ctx, col).apply {
+            isFillViewport = false
+            // What's further down fades out above Save, so it's plain there's more.
+            isVerticalFadingEdgeEnabled = true
+            setFadingEdgeLength((40 * d).toInt())
+        }
         val start = Calendar.getInstance().apply {
             if (note.remindAt > 0) timeInMillis = note.remindAt
             else { add(Calendar.HOUR_OF_DAY, 1); set(Calendar.MINUTE, 0) }
@@ -345,7 +350,8 @@ object Sheets {
             (sl.tag as android.widget.TextView).text = timeName(minute)
         }
         // Quick picks.
-        val quick = Flow(ctx, (8 * d).toInt(), (8 * d).toInt())
+        // On one line that slides sideways, so the calendar and Repeat come up higher.
+        val quick = Ui.hbox(ctx)
         fun pick(label: String, dd: Int, mm: Int) {
             val c = Chip(ctx, label, Glyphs.G.CLOCK) {
                 day = dd; minute = mm
@@ -355,14 +361,18 @@ object Sheets {
                 showMinute()
                 say()
             }
-            quick.addView(c)
+            quick.addView(c, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { if (quick.childCount > 0) leftMargin = (8 * d).toInt() })
         }
         val hour = now.get(Calendar.HOUR_OF_DAY)
         if (hour < 17) pick("This evening", 0, 18 * 60)
         pick("Tomorrow morning", 1, 8 * 60)
         val toMonday = ((Calendar.MONDAY - now.get(Calendar.DAY_OF_WEEK) + 7) % 7).let { if (it == 0) 7 else it }
         pick("Next week", toMonday, 8 * 60)
-        col.addView(quick, Ui.lp(bottom = (6 * d).toInt()))
+        col.addView(android.widget.HorizontalScrollView(ctx).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(quick)
+        }, Ui.lp(bottom = (6 * d).toInt()))
 
         col.addView(grid, Ui.lp(top = (8 * d).toInt()))
         hourSlider = slider(ctx, "Time", 0, 23, minute / 60, { h -> timeName(h * 60 + minute % 60) }) { h -> minute = h * 60 + minute % 60; say() }
@@ -554,7 +564,16 @@ object Sheets {
             place(snap = true)
         }
 
-        override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(MeasureSpec.getSize(w), (headH + namesH + rowH * 6).toInt())
+        // As many weeks as the month shown needs (5 mostly, sometimes 4 or 6), so no empty row pushes the rest down.
+        override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(MeasureSpec.getSize(w), (headH + namesH + rowH * weeksOf(month)).toInt())
+
+        private fun weeksOf(m: Int): Int {
+            work.timeInMillis = today.timeInMillis
+            work.set(Calendar.DAY_OF_MONTH, 1)
+            work.add(Calendar.MONTH, m)
+            val lead = (work.get(Calendar.DAY_OF_WEEK) + 5) % 7
+            return (lead + work.getActualMaximum(Calendar.DAY_OF_MONTH) + 6) / 7
+        }
 
         /** The first day shown in month [m]'s grid (the Monday on or before its 1st), as days from today, and how many days it has. */
         private fun firstCell(m: Int): Int {
@@ -600,6 +619,7 @@ object Sheets {
             val to = (month + by).coerceIn(0, 120)
             if (to == month) { Ui.shake(this); return }
             Buzz.buzz(this, Buzz.Kind.SOFT)
+            if (weeksOf(to) != weeksOf(month)) requestLayout()
             slide.snap(if (to > month) 1f else -1f)
             slide.to(0f)
             month = to
