@@ -173,8 +173,19 @@ class PileScreen(host: MainActivity) : Screen(host), NoteCard.Events {
 
     private fun slotOf(c: View): Float = ((1f - c.scaleX) / 0.05f).coerceIn(0f, 3f)
 
+    /** Only the top card shows what's on it; those behind are plain edges of the same size peeking under it. */
+    private fun shapeStack() {
+        val top = cards.firstOrNull() ?: return
+        top.blank = false
+        top.heightOverride = 0
+        fun behind() { val h = top.height; cards.drop(1).forEach { it.blank = true; it.heightOverride = h } }
+        if (top.height > 0 && !top.isLayoutRequested) behind()
+        top.post { if (cards.firstOrNull() === top) behind() }
+    }
+
     /** Each card glides to its place in the stack. */
     private fun restack(animate: Boolean) {
+        shapeStack()
         settle?.cancel()
         val from = cards.map { slotOf(it) to it.alpha }
         if (!animate || !Motion.on) { cards.forEachIndexed { i, c -> place(c, i.toFloat()) }; return }

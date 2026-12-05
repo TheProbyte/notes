@@ -374,7 +374,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         h += photoH
         if (photoH > 0 && !bodyish) h = photoH.toFloat()
         // A note that's empty but for colour still shows as a small card.
-        setMeasuredDimension(w, maxOf(h.toInt(), (54 * d).toInt()))
+        setMeasuredDimension(w, if (heightOverride > 0) heightOverride else maxOf(h.toInt(), (54 * d).toInt()))
     }
 
     /** A voice note's waveform shows (never a locked note's). */
@@ -469,9 +469,17 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         c.drawText(words, width / 2f, height / 2f + 4.7f * d, mergeText)
     }
 
+    /** Only its glass and colour, nothing on it (a card further back in a stack, as in Sort the pile). */
+    var blank = false
+        set(v) { if (v != field) { field = v; invalidate() } }
+    /** A height it takes whatever it holds (so a stack's cards line up), or 0 for its own. */
+    var heightOverride = 0
+        set(v) { if (v != field) { field = v; requestLayout() } }
+
     private fun drawCard(c: Canvas) {
         glass.setBounds(0, 0, width, height)
         glass.draw(c)
+        if (blank) return
         var y = 0f
         val b = art
         val a = cover
