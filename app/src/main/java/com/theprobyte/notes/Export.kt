@@ -476,7 +476,7 @@ object Send {
         val rows = ArrayList<MenuPop.Row>()
         rows.add(MenuPop.Row("As words", Glyphs.G.TEXT, detail = if (n.images.isNotEmpty()) "with photos" else null) { words(host, n) })
         rows.add(MenuPop.Row("As a PDF", Glyphs.G.NOTE) { pdf(host, n) })
-        if (n.voices.isNotEmpty()) rows.add(MenuPop.Row("With voice notes", Glyphs.G.MIC, detail = n.voices.size.toString()) { words(host, n, voices = true) })
+        if (n.voices.isNotEmpty()) rows.add(MenuPop.Row(if (n.voices.size == 1) "Words and voice note" else "Words and ${n.voices.size} voice notes", Glyphs.G.MIC) { words(host, n, voices = true) })
         if (save != null) {
             rows.add(MenuPop.Row("Save as a PDF", Glyphs.G.DOWNLOAD, gap = true) { save(true) })
             rows.add(MenuPop.Row("Save as Markdown", Glyphs.G.DOWNLOAD) { save(false) })

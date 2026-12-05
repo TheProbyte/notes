@@ -27,7 +27,7 @@ object Answers {
         date(t, now)?.let { return it }
         clock(t, now, h24)?.let { return it }
         chance(t, random)?.let { return it }
-        Maths.answer(t)?.let { return Answer(Kind.MATH, "Math · tap to copy", it.first, it.second) }
+        Maths.answer(t)?.let { return Answer(Kind.MATH, "Sum · tap to copy", it.first, it.second) }
         return null
     }
 

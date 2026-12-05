@@ -514,7 +514,7 @@ object Backup {
             if (!BackupStatus.stopped(p.backupFolder != null, p.lastBackup, p.backupSince, p.backupProblem, newest, now)) return@whenLoaded
             if (!BackupStatus.nagDue(p.backupNagged, now)) return@whenLoaded
             p.backupNagged = now
-            host.undo.show("Backups have stopped", "FIX", Retro.BRICK, forMs = 9000L) {
+            host.undo.show("Backups have stopped", "Fix", Retro.BRICK, forMs = 9000L) {
                 host.push(SettingsPageScreen(host, SettingsPage.BACKUP))
             }
         }

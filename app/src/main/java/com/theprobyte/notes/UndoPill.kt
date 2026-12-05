@@ -112,7 +112,7 @@ class UndoPill(ctx: Context) : TextView(ctx) {
         progressRun = Motion.run(this, progressShown, { invalidate() }, { progressRun = null })
     }
 
-    fun show(message: String, action: String = "UNDO", color: Int = Retro.MUSTARD, forMs: Long = HIDE_MS, undo: () -> Unit) {
+    fun show(message: String, action: String = "Undo", color: Int = Retro.MUSTARD, forMs: Long = HIDE_MS, undo: () -> Unit) {
         progressK = -1f
         progressAway = false
         onUndo = undo
@@ -120,6 +120,7 @@ class UndoPill(ctx: Context) : TextView(ctx) {
         val start = s.length
         s.append(action)
         s.setSpan(ForegroundColorSpan(color), start, s.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        s.setSpan(android.text.style.TypefaceSpan(Fonts.bodyMedium), start, s.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         appear(s, forMs)
     }
 

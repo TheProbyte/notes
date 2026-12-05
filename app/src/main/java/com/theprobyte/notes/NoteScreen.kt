@@ -389,7 +389,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         if (k == null) { host.note("Draw a loop round what you want to lift out"); return }
         endDraw()
         c.select(k)
-        host.note("Lifted out. Move it, size it, or hold the bin to take it away")
+        host.note("Lifted out. Move it, size it, or hold the trash to take it away")
     }
 
     // ---- History and saving out ----
@@ -1895,7 +1895,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
                 Smart.PLACE -> "Show on a map"
                 Smart.ANSWER -> "= " + f.value
                 Smart.NOTE -> NoteLinks.target(f.value, note.id)?.let { "Open " + Sort.name(it).let { t -> if (t.length > 24) t.take(23).trimEnd() + "…" else t } } ?: "No note called that"
-                else -> "Remind me " + Reminders.describe(f.at, f.repeat)
+                else -> "Remind me " + Reminders.describe(f.at, f.repeat).let { w -> if (w.startsWith("Today") || w.startsWith("Tomorrow")) w.replaceFirstChar { it.lowercase() } else w }
             }
         }
         if (show == smartShown) return

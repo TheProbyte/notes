@@ -310,7 +310,7 @@ object PdfImport {
         if (open && got.size == 1) {
             val n = got[0]
             host.openNote(n.id)
-            host.undo.show("Kept as a new note", "PUT IN…", forMs = 8000L) { PutIn.open(host, n.id) }
+            host.undo.show("Kept as a new note", "Put it in…", forMs = 8000L) { PutIn.open(host, n.id) }
             return
         }
         host.undo.show("Brought in ${got.size} ${if (got.size == 1) "note" else "notes"}$extra", forMs = 9000L) { for (x in got) Store.deleteForever(host, x) }
