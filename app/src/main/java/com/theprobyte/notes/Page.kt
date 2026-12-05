@@ -158,7 +158,7 @@ class PageLayer(ctx: Context, private val host: MainActivity, private val note: 
         menu?.close()
         val b = v.block
         val rows = ArrayList<MenuPop.Row>(v.ownRows(b))
-        rows.add(MenuPop.Row("Select", Glyphs.G.CHECK, Retro.MUSTARD) { hooks.picking(); unframe(); host.hideKeyboard(); v.framed = true })
+        rows.add(MenuPop.Row("Select", Glyphs.G.CHECK, Retro.MUSTARD) { hooks.picking(); unframe(); host.hideKeyboard(); v.framed = true; host.note("Drag to move it, a corner to size it. Tap off it when you're done") })
         if (b.w < 0.99f) rows.add(MenuPop.Row("Full width", Glyphs.G.WIDTH) {
             b.x = 0f; b.w = 1f
             requestLayout()
@@ -394,7 +394,15 @@ class PageLayer(ctx: Context, private val host: MainActivity, private val note: 
             if (s.isNotEmpty()) Buzz.buzz(this, Buzz.Kind.TICK)
         }
 
+        /** The corner of what's drawn under it. */
+        open val corner: Float get() = 20 * d
+        private val backing = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Retro.withAlpha(Retro.SHEET, 0.97f) }
+        private val backRect = RectF()
+
         override fun dispatchDraw(c: Canvas) {
+            // A solid dark card under it: the words it sits over never read through.
+            backRect.set(content.left.toFloat(), content.top.toFloat(), content.right.toFloat(), content.bottom.toFloat())
+            c.drawRoundRect(backRect, corner, corner, backing)
             super.dispatchDraw(c)
             val k = shown.value.coerceIn(0f, 1.2f)
             if (k <= 0.01f) return
@@ -415,6 +423,7 @@ class PageLayer(ctx: Context, private val host: MainActivity, private val note: 
     /** A video: its card, playing on the page. */
     @SuppressLint("ViewConstructor")
     private inner class VideoFloat(ctx: Context, first: Block) : Afloat(ctx, first) {
+        override val corner: Float get() = 18 * d
         val card = VideoCard(ctx, host, YouTube.clipOf(first)).apply { upright = first.text.contains("/shorts/", ignoreCase = true) }
         override val content: View get() = card
         override val least = 0.22f
@@ -443,7 +452,8 @@ class PageLayer(ctx: Context, private val host: MainActivity, private val note: 
     /** A voice note: its player and what was said. */
     @SuppressLint("ViewConstructor")
     private inner class VoiceFloat(ctx: Context, first: Block, val a: Attachment) : Afloat(ctx, first) {
-        val player = VoiceNote(ctx, a, if (readOnly) null else { x -> hooks.removeVoice(x) }, if (readOnly) null else { x -> hooks.writeOut(x) })
+        override val corner: Float get() = 22 * d
+        val player = VoiceNote(ctx, a, null, if (readOnly) null else { x -> hooks.writeOut(x) })
         override val content: View get() = player
         override val least = 0.4f
         init { hold(player) }
