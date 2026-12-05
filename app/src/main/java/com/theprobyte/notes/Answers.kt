@@ -263,7 +263,7 @@ object Answers {
                 val day = parseDay(m.groupValues[3], now, past = since) ?: return null
                 val n = abs(daysBetween(today, day))
                 val what = m.groupValues[3].trim().replaceFirstChar { it.titlecase(Locale.getDefault()) }
-                val weeks = if (m.groupValues[1] == "weeks" || n >= 14) " (${count(n / 7, "week")}${if (n % 7 > 0) " ${count(n % 7, "day")}" else ""})" else ""
+                val weeks = if (m.groupValues[1] == "weeks" || n >= 28) " (${count(n / 7, "week")}${if (n % 7 > 0) " ${count(n % 7, "day")}" else ""})" else ""
                 val text = when {
                     n == 0 -> "$what is today"
                     since -> "${count(n, "day")} since $what$weeks"

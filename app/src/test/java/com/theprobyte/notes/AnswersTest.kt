@@ -39,7 +39,7 @@ class AnswersTest {
     }
 
     @Test fun dates() {
-        Answers.find("days until christmas", now)!!.text.let { assertTrue(it, it.startsWith("22 days until Christmas (3 weeks 1 day)")) }
+        Answers.find("days until christmas", now)!!.text.let { assertTrue(it, it.startsWith("22 days until Christmas · Fri 25 Dec")) }
         assertEquals("1", Answers.find("days until friday", now)!!.copy)
         Answers.find("days since 1 jan", now)!!.text.let { assertTrue(it, it.startsWith("336 days since")) }
         Answers.find("90 days from now", now)!!.text.let { assertTrue(it, it.startsWith("90 days from now: Wed 3 Mar 2027")) }

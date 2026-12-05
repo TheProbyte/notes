@@ -752,6 +752,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             else -> "$count ${plural(count)}"
         }
         showAnswer(count)
+        // Only an answer: say where it came from rather than "0 found".
+        answerCard.answer?.let { a -> if (count == 0 && a.kind != Answers.Kind.WEB) sub.text = "Worked out on the phone" }
         // An answer with nothing found: the answer is enough.
         empty.visibility = if (count == 0 && answerCard.answer == null) View.VISIBLE else View.GONE
         // Each empty place has its own mark, which breathes in as the place empties.
