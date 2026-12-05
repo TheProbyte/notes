@@ -256,6 +256,7 @@ object Store {
             if (was != null && was != locked) db?.let { resealHistory(it, id, locked) }
         }
         Widget.refresh(ctx)
+        if (loaded) Shade.changed(ctx, n)
         changed()
     }
 
@@ -266,6 +267,7 @@ object Store {
     /** Gone for good: the note and its photos and voice notes (the trash's "Delete forever"). */
     fun deleteForever(ctx: Context, n: Note) {
         stamp(ctx)
+        Shade.gone(ctx, n.id)
         notes.remove(n.id)
         Reminders.cancel(ctx, n)
         val dir = media(ctx)

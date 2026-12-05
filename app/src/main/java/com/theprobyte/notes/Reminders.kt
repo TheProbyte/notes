@@ -165,10 +165,24 @@ object Reminders {
         if (n.locked) {
             // Nothing of what's in it: not the title, not a word.
             b.setContentTitle("A locked note")
-        } else if (n.allItems.any { it.text.isNotBlank() }) {
+        } else fill(ctx, b, n, open, "Reminder") { item ->
+            // Tap an item to tick it.
+            PendingIntent.getBroadcast(ctx, (n.id + item.id).hashCode(),
+                Intent(ctx, ReminderReceiver::class.java).setAction(ACTION_TICK).putExtra(EXTRA_NOTE, n.id).putExtra(EXTRA_ITEM, item.id).putExtra(EXTRA_DUE, due),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        }
+        try { ctx.getSystemService(NotificationManager::class.java)?.notify(n.id.hashCode(), b.build()) } catch (e: SecurityException) { }
+    }
+
+    /**
+     * What a note shows in the shade (a reminder, or a note pinned there), onto [b]: a list's items still to do,
+     * each ticked by a tap ([tick]), or its words. [none] names it when it has no title or words.
+     */
+    fun fill(ctx: Context, b: Notification.Builder, n: Note, open: PendingIntent, none: String, tick: (Item) -> PendingIntent) {
+        if (n.allItems.any { it.text.isNotBlank() }) {
             val todo = n.allItems.filter { !it.checked && it.text.isNotBlank() }
             val words = n.blocks.filter { it.kind == Block.TEXT }.joinToString("\n") { it.text.trim() }.trim()
-            val title = n.title.ifBlank { words.lineSequence().firstOrNull()?.take(60) ?: "Reminder" }
+            val title = n.title.ifBlank { words.lineSequence().firstOrNull()?.take(60)?.ifBlank { null } ?: none }
             val left = when (todo.size) { 0 -> "Everything's ticked"; 1 -> "1 left: " + todo[0].text.trim(); else -> "${todo.size} left: " + todo.joinToString(", ") { it.text.trim() } }
             b.setContentTitle(title).setContentText(left)
             val v = android.widget.RemoteViews(ctx.packageName, R.layout.notify_list)
@@ -179,10 +193,7 @@ object Reminders {
             for (it in todo.take(ITEMS)) {
                 val row = android.widget.RemoteViews(ctx.packageName, R.layout.notify_row)
                 row.setTextViewText(R.id.notify_row, (if (it.indent > 0) "      " else "") + "○   " + it.text.trim())
-                // Tap an item to tick it.
-                row.setOnClickPendingIntent(R.id.notify_row, PendingIntent.getBroadcast(ctx, (n.id + it.id).hashCode(),
-                    Intent(ctx, ReminderReceiver::class.java).setAction(ACTION_TICK).putExtra(EXTRA_NOTE, n.id).putExtra(EXTRA_ITEM, it.id).putExtra(EXTRA_DUE, due),
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+                row.setOnClickPendingIntent(R.id.notify_row, tick(it))
                 v.addView(R.id.notify_items, row)
             }
             if (todo.size > ITEMS) {
@@ -194,11 +205,10 @@ object Reminders {
             b.setStyle(Notification.DecoratedCustomViewStyle()).setCustomBigContentView(v)
         } else {
             val text = n.plainBody()
-            b.setContentTitle(n.title.ifBlank { text.lineSequence().firstOrNull()?.take(60) ?: "Reminder" })
+            b.setContentTitle(n.title.ifBlank { text.lineSequence().firstOrNull()?.take(60)?.ifBlank { null } ?: none })
                 .setContentText(if (n.title.isBlank()) null else text.take(200))
                 .setStyle(Notification.BigTextStyle().bigText(text.take(1000)))
         }
-        try { ctx.getSystemService(NotificationManager::class.java)?.notify(n.id.hashCode(), b.build()) } catch (e: SecurityException) { }
     }
 
     /**
@@ -325,7 +335,10 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, i: Intent) {
         val pending = goAsync()
         Reminders.scheduleAll(ctx.applicationContext)
-        Store.whenLoaded { pending.finish() }
+        Store.whenLoaded {
+            Shade.showAll(ctx.applicationContext)
+            pending.finish()
+        }
     }
 }
 

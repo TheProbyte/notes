@@ -30,6 +30,8 @@ class NotesApp : Application() {
         CrashLog.install(this)
         Store.load(this)
         Reminders.channel(this)
+        // Notes pinned to the shade come back (after an update, or Notes being closed by the phone).
+        Store.whenLoaded { Shade.showAll(this) }
     }
 
     companion object {

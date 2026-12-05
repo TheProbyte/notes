@@ -9,8 +9,8 @@ import android.widget.ScrollView
 
 /**
  * Everything about a note, from the panel button at the right of its dock (tapped or pulled up): the colours along the top (tap one and the note
- * takes it), then the reminder, labels, pin and archive as glass tiles that say how they're set, a row
- * of round buttons (send, find, copy, lock, history), saving it out, and holding to move it to the trash.
+ * takes it), then the reminder, labels, pin, archive, the shade and the lock as glass tiles that say how they're set,
+ * a row of round buttons (send, find, copy, clean up, history), saving it out, and holding to move it to the trash.
  * Pull it down, tap outside or go back to close it.
  */
 @SuppressLint("ViewConstructor")
@@ -28,6 +28,8 @@ class NotePanel(ctx: Context, private val note: Note, edited: String, private va
         /** Capitals, spaces and spelling, across the whole note. */
         fun cleanUp()
         fun lock(on: Boolean)
+        /** Kept in the notification shade, a list's items to tick there. */
+        fun shade(on: Boolean)
         fun history()
         fun jumpTo()
         fun saveOut(pdf: Boolean)
@@ -67,6 +69,16 @@ class NotePanel(ctx: Context, private val note: Note, edited: String, private va
             tile(if (note.archived) Glyphs.G.UNARCHIVE else Glyphs.G.ARCHIVE, Retro.AVOCADO, if (note.archived) "Unarchive" else "Archive",
                 if (note.archived) "In the archive" else "Off the board, kept") { does.archive(!note.archived) },
         ))
+        // A locked note never shows outside Notes, so it can't go in the shade.
+        val inShade = Shade.has(ctx, note)
+        val shadeTile = if (Shade.can(note)) tile(Glyphs.G.SHADE, Retro.MUSTARD, if (inShade) "In the shade" else "Pin to shade",
+            if (inShade) "Tap to take it off" else if (note.isList || note.allItems.isNotEmpty()) "Tick items from there" else "Kept in view up there") { does.shade(!inShade) }
+        else tile(Glyphs.G.SHADE, Retro.FAINT, "Pin to shade", "Not for a locked note") { does.say("A locked note can't go in the shade") }
+        grid.addView(pair(
+            shadeTile,
+            tile(if (note.locked) Glyphs.G.LOCK_OPEN else Glyphs.G.LOCK, Retro.BRICK, if (note.locked) "Unlock" else "Lock",
+                if (note.locked) "Opens with your fingerprint" else "Only its title shows") { does.lock(!note.locked) },
+        ), Ui.lp(top = (10 * d).toInt()))
         inner.addView(grid, Ui.lp(bottom = (18 * d).toInt()))
 
         // Round buttons for the rest.
@@ -75,8 +87,6 @@ class NotePanel(ctx: Context, private val note: Note, edited: String, private va
         round.addView(roundTile(Glyphs.G.FIND, "Find") { does.find() }, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
         round.addView(roundTile(Glyphs.G.COPY, "Copy") { does.copy() }, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
         if (note.sealed == null) round.addView(roundTile(Glyphs.G.SPARKLE, "Clean up") { does.cleanUp() }, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
-        round.addView(roundTile(if (note.locked) Glyphs.G.LOCK_OPEN else Glyphs.G.LOCK, if (note.locked) "Unlock" else "Lock") { does.lock(!note.locked) },
-            LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
         round.addView(roundTile(Glyphs.G.HISTORY, "History") { does.history() }, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
         inner.addView(round, Ui.lp(bottom = (18 * d).toInt()))
 

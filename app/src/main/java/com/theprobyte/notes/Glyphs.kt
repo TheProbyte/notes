@@ -23,7 +23,7 @@ object Glyphs {
         DICE, QR, FOLDER, MORE, FINGER, EYE, LOCK, CHECK, CLOSE, COPY, ID, RESTORE,
         CHECKLIST, IMAGE, MIC, BELL, PALETTE, PIN, PIN_FILLED, ARCHIVE, UNARCHIVE, LABEL, SHARE, PLAY, PAUSE, STOP, GRID, ROWS,
         TEXT, CAMERA, DOWNLOAD, CLOCK, ROTATE, CROP, UNDO, REDO, PEN, ERASER, LAYERS, WIDTH, BRUSH, LASSO, LOCK_OPEN, FIND, HISTORY, QUOTE, HEADING, RULE, UNTICK,
-        TRIM, SORT, GRIP, CALENDAR, PANEL, OPEN, MENU, SPARKLE }
+        TRIM, SORT, GRIP, CALENDAR, PANEL, OPEN, MENU, SPARKLE, SHADE, CAPSULE, PILE }
 
     private val path = Path()
     private val r = RectF()
@@ -39,7 +39,7 @@ object Glyphs {
         G.ROTATE -> "Turn"; G.CROP -> "Crop"; G.ERASER -> "Eraser"; G.PEN -> "Pen"; G.LASSO -> "Lasso"; G.WIDTH -> "Pen size"
         G.FIND -> "Find"; G.HISTORY -> "Versions"; G.LOCK -> "Lock"; G.LOCK_OPEN -> "Unlock"; G.RESTORE -> "Bring back"
         G.DOWNLOAD -> "Save"; G.CALENDAR -> "Calendar"; G.TRIM -> "Trim"; G.SORT -> "Sort"; G.PANEL -> "More about this note"
-        G.OPEN -> "Open"; G.SPARKLE -> "Clean up"; G.GRID -> "Cards"; G.ROWS -> "Lines"; G.CLOCK -> "Time"
+        G.OPEN -> "Open"; G.SPARKLE -> "Clean up"; G.SHADE -> "Pin to the shade"; G.CAPSULE -> "Time capsule"; G.PILE -> "Sort the pile"; G.GRID -> "Cards"; G.ROWS -> "Lines"; G.CLOCK -> "Time"
         else -> g.name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }
     }
 
@@ -194,6 +194,16 @@ object Glyphs {
                 star(10.5f, 13f, 7.5f)
                 star(18f, 6f, 3f)
             }
+            // A phone with the shade pulled part way down, its handle showing.
+            G.SHADE -> { rect(6f, 3f, 18f, 21f, 2.5f); line(6f, 10f, 18f, 10f); line(10.5f, 12.5f, 13.5f, 12.5f) }
+            // An hourglass: sand that waits.
+            G.CAPSULE -> { line(7f, 3.5f, 17f, 3.5f); line(7f, 20.5f, 17f, 20.5f)
+                path.reset(); path.moveTo(x(8f), y(3.5f)); path.quadTo(x(8f), y(9f), x(12f), y(12f)); path.quadTo(x(16f), y(15f), x(16f), y(20.5f))
+                path.moveTo(x(16f), y(3.5f)); path.quadTo(x(16f), y(9f), x(12f), y(12f)); path.quadTo(x(8f), y(15f), x(8f), y(20.5f)); c.drawPath(path, p)
+                line(10.5f, 18f, 13.5f, 18f) }
+            // A pile: a card on top of another.
+            G.PILE -> { rect(4.5f, 8.5f, 16.5f, 20f, 2.5f)
+                path.reset(); path.moveTo(x(8f), y(5f)); path.lineTo(x(17.5f), y(5f)); path.quadTo(x(20f), y(5f), x(20f), y(7.5f)); path.lineTo(x(20f), y(16.5f)); c.drawPath(path, p) }
             G.MENU -> { line(4.5f, 7f, 19.5f, 7f); line(4.5f, 12f, 19.5f, 12f); line(4.5f, 17f, 19.5f, 17f) }
             G.GRIP -> { p.style = Paint.Style.FILL; for (gy in listOf(6f, 12f, 18f)) { circle(9f, gy, 1.7f); circle(15f, gy, 1.7f) }; p.style = Paint.Style.STROKE }
             G.UNDO, G.REDO -> {

@@ -1033,6 +1033,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             override fun copy() = copyNote()
             override fun cleanUp() = cleanNote()
             override fun lock(on: Boolean) { saveNow(); Locks.setLocked(host, note, on) }
+            override fun shade(on: Boolean) = this@NoteScreen.shade(on)
             override fun history() = this@NoteScreen.history()
             override fun jumpTo() = jumpMenu()
             override fun saveOut(pdf: Boolean) = this@NoteScreen.saveOut(pdf)
@@ -1497,6 +1498,25 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
                 keepMeta()
                 if (!Reminders.overdue(note) && dueRow.visibility == View.VISIBLE) Motion.show(dueRow, false, 12f)
             }
+        }
+    }
+
+    /** Into the notification shade (or out of it), with Undo. */
+    private fun shade(on: Boolean) {
+        host.hideKeyboard()
+        saveNow()
+        fun put(v: Boolean) { Store.get(note.id)?.let { Shade.pin(context, it, v) } }
+        if (!on) {
+            put(false)
+            Buzz.buzz(this, Buzz.Kind.SOFT)
+            host.undo.show("Taken out of the shade") { put(true) }
+            return
+        }
+        host.ask(android.Manifest.permission.POST_NOTIFICATIONS) { ok ->
+            if (!ok) { host.note("The shade needs notifications. Allow them in the phone's Settings"); return@ask }
+            put(true)
+            Buzz.buzz(this, Buzz.Kind.CONFIRM)
+            host.undo.show(if (note.allItems.isNotEmpty()) "In the shade. Tick items there as you go" else "In the shade, kept in view") { put(false) }
         }
     }
 

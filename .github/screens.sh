@@ -66,6 +66,16 @@ swipe_video() {
   speed 0
 }
 
+# Notes pinned to the shade, with the shade pulled down to see them.
+shade_shot() {
+  start shade_pin 4
+  "$A" shell cmd statusbar expand-notifications || true
+  sleep 3
+  timeout 30 "$A" exec-out screencap -p > "$OUT/shade.png"
+  echo "shot shade"
+  "$A" shell cmd statusbar collapse || true
+}
+
 "$A" shell am start -n $P/.MainActivity > /dev/null
 sleep 6
 
@@ -74,6 +84,7 @@ if [ -n "${SHOTS:-}" ]; then
   for s in $SHOTS; do
     case "$s" in
       swipe_video) swipe_video ;;
+      shade) shade_shot ;;
       *) shot "$s" 6 ;;
     esac
   done
@@ -87,6 +98,7 @@ for s in history export_pdf smoothness; do shot "$s"; done
 for s in page_side page_video crop_straight tap_below photo_add list_first tap_off photo_top; do shot "$s" 5; done
 for s in pdf_samsung pdf_android import_pdf pdf_progress clean_up clean_words clean_words_done new_colour list_rows; do shot "$s" 6; done
 for s in search_lit search_open_note search_pills ring_recent links_place note_link_typing note_link list_smart note_formats note_sizes jump_to; do shot "$s"; done
+shade_shot
 for s in backup_stopped backup_page import_page storage send answer_sum answer_convert answer_date answer_clock answer_web; do shot "$s"; done
 for s in ${EXTRA_SHOTS:-}; do shot "$s"; done
 # Sharing into a note, reminders (Overdue, Today and Later; the month; weekdays), the + ring's Today and templates.

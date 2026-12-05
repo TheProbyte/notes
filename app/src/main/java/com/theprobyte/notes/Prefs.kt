@@ -88,6 +88,11 @@ class Prefs(ctx: Context) {
         get() = long("lastBackup", 0L)
         set(v) = put("lastBackup", v)
 
+    /** Notes pinned to the shade (their ids), each kept there as a quiet card ([Shade]). */
+    var shade: Set<String>
+        get() = sp.getStringSet("shade", null)?.toSet() ?: emptySet()
+        set(v) = sp.edit().putStringSet("shade", HashSet(v)).apply()
+
     /** When any note last changed in any way (pinned, labelled, deleted for good too), so a backup sees it. */
     var changedAt: Long
         get() = long("changedAt", 0L)
