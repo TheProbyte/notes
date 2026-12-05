@@ -335,6 +335,7 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, i: Intent) {
         val pending = goAsync()
         Reminders.scheduleAll(ctx.applicationContext)
+        Capsule.scheduleAll(ctx.applicationContext)
         Store.whenLoaded {
             Shade.showAll(ctx.applicationContext)
             pending.finish()

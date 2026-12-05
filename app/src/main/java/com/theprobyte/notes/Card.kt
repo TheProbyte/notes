@@ -300,7 +300,8 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         meta.clear()
         items = 0; ticks = 0
         title = sl(if (note.title.isBlank()) Locks.name(note) else titleText(note.title), titlePaint, inner, 3, 1.05f)
-        meta.add(Meta(Glyphs.G.LOCK, "Locked"))
+        // A time capsule says when it opens instead.
+        meta.add(if (note.opensAt > 0) Meta(Glyphs.G.CAPSULE, Capsule.describe(note)) else Meta(Glyphs.G.LOCK, "Locked"))
     }
 
     private fun countTicks() {
@@ -342,7 +343,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         val n = note
         lineTitled = n.title.isNotBlank()
         marks.clear()
-        if (n.locked) { line = Locks.name(n); lineTitled = true; items = 0; ticks = 0; marks.add(Glyphs.G.LOCK); return }
+        if (n.locked) { line = Locks.name(n); lineTitled = true; items = 0; ticks = 0; marks.add(if (n.opensAt > 0) Glyphs.G.CAPSULE else Glyphs.G.LOCK); return }
         val made = if (madeTitles && !lineTitled) Titles.guess(n) else ""
         if (made.isNotEmpty()) lineTitled = true
         line = made.ifEmpty { Sort.name(n) }.ifEmpty { if (n.images.isNotEmpty()) "Photo" else if (n.drawn) "Drawing" else if (n.voices.isNotEmpty()) "Voice note" else "Empty note" }

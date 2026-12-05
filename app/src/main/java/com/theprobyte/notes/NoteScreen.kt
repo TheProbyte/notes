@@ -1034,6 +1034,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
             override fun cleanUp() = cleanNote()
             override fun lock(on: Boolean) { saveNow(); Locks.setLocked(host, note, on) }
             override fun shade(on: Boolean) = this@NoteScreen.shade(on)
+            override fun capsule() = this@NoteScreen.capsule()
             override fun history() = this@NoteScreen.history()
             override fun jumpTo() = jumpMenu()
             override fun saveOut(pdf: Boolean) = this@NoteScreen.saveOut(pdf)
@@ -1499,6 +1500,27 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
                 if (!Reminders.overdue(note) && dueRow.visibility == View.VISIBLE) Motion.show(dueRow, false, 12f)
             }
         }
+    }
+
+    /** For screenshots: the time capsule's choices. */
+    fun demoCapsule() = capsule()
+
+    /** Sealed as a time capsule: pick when it opens, and the note closes until then (Undo lets it out again). */
+    private fun capsule() {
+        host.hideKeyboard()
+        val rows = Capsule.choices().map { (name, at) ->
+            MenuPop.Row(name, Glyphs.G.CAPSULE, Retro.MUSTARD, detail = Capsule.day(at)) {
+                saveNow()
+                val n = Store.get(note.id) ?: note
+                Capsule.seal(context, n, at)
+                Buzz.buzz(this, Buzz.Kind.LONG)
+                host.pop()
+                host.undo.show("Sealed until ${Capsule.day(at)}. See you then", forMs = 8000L) { Capsule.unseal(host, n) }
+            }
+        }
+        menu?.close()
+        menu = MenuPop(context, panelButton, rows, { host.note(it) }, { menu = null })
+        menu?.open(this)
     }
 
     /** Into the notification shade (or out of it), with Undo. */

@@ -467,6 +467,7 @@ object Export {
 object Send {
     /** Asks for the fingerprint if [n] is locked, then opens the menu over [screen] from [anchor]. */
     fun choose(host: MainActivity, screen: Screen, anchor: android.view.View, n: Note) {
+        if (Capsule.closed(n)) { host.note("Sealed until ${Capsule.day(n.opensAt)}"); return }
         if (n.locked) Locks.unlock(host, Locks.name(n)) { menu(host, screen, anchor, n) } else menu(host, screen, anchor, n)
     }
 

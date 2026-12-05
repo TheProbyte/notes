@@ -125,6 +125,13 @@ object DebugHooks {
                 a.push(p)
                 if (shot == "pile_swipe") p.postDelayed({ p.demoDrag() }, 900)
             }
+            "capsule" -> {
+                val b = board(a)
+                val n = note("Trip ideas")
+                Capsule.seal(a, n, Capsule.choices()[2].second)
+                b.postDelayed({ b.open(n) }, 900)
+            }
+            "capsule_pick" -> open(a, "Sunday plan") { it.demoCapsule() }
             "shade_pin" -> { board(a); Shade.pin(a, note("Groceries"), true); Shade.pin(a, note("Sunday plan"), true) }
             "answer_sum" -> { val b = board(a); b.postDelayed({ b.demoSearch("18% tip on 54.30") }, 700) }
             "answer_convert" -> { val b = board(a); b.postDelayed({ b.demoSearch("100 f to c") }, 700) }

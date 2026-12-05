@@ -976,7 +976,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             tiles.add(MenuPop.Row("Labels", Glyphs.G.LABEL, Retro.TEAL) { only(n) { labelSelected() } })
             tiles.add(MenuPop.Row(if (n.archived) "Unarchive" else "Archive", if (n.archived) Glyphs.G.UNARCHIVE else Glyphs.G.ARCHIVE, Retro.AVOCADO) { only(n) { archiveSelected(!n.archived) } })
             // A locked note's Send asks for your fingerprint first; it isn't copied from here.
-            if (n.sealed == null) rows.add(MenuPop.Row("Send", Glyphs.G.SHARE) { post { Send.choose(host, this, plus, n) } })
+            if (Capsule.closed(n)) rows.add(MenuPop.Row("Open early", Glyphs.G.CAPSULE, Retro.MUSTARD, detail = Capsule.left(n), holdMs = 1200L) { openEarly(n) })
+            else if (n.sealed == null) rows.add(MenuPop.Row("Send", Glyphs.G.SHARE) { post { Send.choose(host, this, plus, n) } })
             if (n.sealed == null) rows.add(MenuPop.Row("Rename", Glyphs.G.EDIT) { post { rename(n) } })
             if (!n.locked && n.sealed == null) rows.add(MenuPop.Row("Make a copy", Glyphs.G.COPY) { copyOf(n) })
             rows.add(MenuPop.Row("Select", Glyphs.G.CHECK) { selected.add(n.id); c.chosen = true; Motion.squeeze(c, 1f, from = 0.95f); syncSelection() })
@@ -1484,8 +1485,28 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         // Restored from a backup and still sealed with its password: it opens from Settings › Backups.
         if (BackupFormat.waitingForPassword(n)) { host.undo.show("This note needs your backup password", "OPEN", forMs = 6000L) { host.push(SettingsPageScreen(host, SettingsPage.BACKUP, "waiting")) }; return }
         if (n.sealed != null) { host.note("Its lock couldn't be opened just now. Close Notes and try again"); return }
+        if (Capsule.closed(n)) { stillSealed(n); return }
+        // Its day has come: the capsule opens for good, and the note with it.
+        if (Capsule.ready(n)) {
+            Capsule.opened(context, n)
+            Buzz.buzz(this, Buzz.Kind.CONFIRM)
+            host.note("A time capsule from ${Capsule.day(n.created)}, opened")
+        }
         if (n.locked) { Locks.unlock(host, Locks.name(n)) { if (Store.get(n.id) === n) openNow(n) }; return }
         openNow(n)
+    }
+
+    /** A capsule tapped before its day: it shakes its head. */
+    private fun stillSealed(n: Note) {
+        Buzz.buzz(this, Buzz.Kind.REJECT)
+        cards[n.id]?.takeIf { it.isShown }?.let { Ui.shake(it) }
+        host.undo.show("Sealed until ${Capsule.day(n.opensAt)} · ${Capsule.left(n)}", "OPEN EARLY", forMs = 5000L) { openEarly(n) }
+    }
+
+    /** Broken open before its day (your fingerprint first, if the phone has a screen lock). */
+    private fun openEarly(n: Note) {
+        val go = { if (Store.get(n.id) === n) { Capsule.opened(context, n); Buzz.buzz(this, Buzz.Kind.CONFIRM); openNow(n) } }
+        if (Locks.canAsk(host)) Locks.unlock(host, "Open it early") { go() } else go()
     }
 
     private fun openNow(n: Note) {
@@ -1508,7 +1529,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             ns.landOn(l.field.block ?: "", l.field.item, l.start)
             host.push(ns)
         }
-        if (n.locked) Locks.unlock(host, Locks.name(n)) { if (Store.get(n.id) === n) go() } else go()
+        if (Capsule.closed(n)) stillSealed(n)
+        else if (n.locked) Locks.unlock(host, Locks.name(n)) { if (Store.get(n.id) === n) go() } else go()
     }
 
     /** A line in Links, held: the address opens in the browser. */

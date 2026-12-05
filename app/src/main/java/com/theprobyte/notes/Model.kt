@@ -486,6 +486,13 @@ class Note(
     /** A list's ticks are taken off each time its repeating reminder goes off. */
     var untick = false
 
+    /**
+     * A time capsule: sealed (as a locked note is) until this day, and not opened before it, not even with your
+     * fingerprint unless you break it open early. 0: not a capsule. [capsuleLocked]: it was locked before.
+     */
+    var opensAt = 0L
+    var capsuleLocked = false
+
     /** The reminder, as it is now, to put back with [putReminder] (the pill's Undo). */
     fun reminder(): LongArray = longArrayOf(remindAt, repeat.toLong(), repeatEvery.toLong(), repeatDays.toLong(), if (untick) 1L else 0L)
 
@@ -647,6 +654,7 @@ class Note(
             if (untick) o.put("untick", true)
         }
         if (locked) o.put("locked", true)
+        if (opensAt > 0) { o.put("opens", opensAt); if (capsuleLocked) o.put("opensLocked", true) }
         if (order != 0L) o.put("order", order)
         sealed?.let { o.put("sealed", JSONObject(it)) }
         if (attachments.isNotEmpty()) {
@@ -669,7 +677,7 @@ class Note(
     companion object {
         /** Everything this version reads (older notes' "list", "items", "body" and "spans" become blocks). */
         private val KNOWN = setOf("id", "title", "blocks", "page", "color", "labels", "pinned", "archived", "trashed", "created", "edited",
-            "remind", "repeat", "every", "days", "untick", "locked", "order", "sealed", "files", "list", "items", "body", "spans")
+            "remind", "repeat", "every", "days", "untick", "locked", "opens", "opensLocked", "order", "sealed", "files", "list", "items", "body", "spans")
 
         fun fromJson(o: JSONObject): Note {
             val n = Note(id = o.getString("id"))
@@ -688,6 +696,8 @@ class Note(
             n.repeatDays = o.optInt("days") and Repeat.ALL_DAYS
             n.untick = o.optBoolean("untick")
             n.locked = o.optBoolean("locked")
+            n.opensAt = o.optLong("opens")
+            n.capsuleLocked = o.optBoolean("opensLocked")
             n.order = o.optLong("order")
             n.sealed = o.optJSONObject("sealed")?.toString()
             val sizes = HashMap<String, Int>()

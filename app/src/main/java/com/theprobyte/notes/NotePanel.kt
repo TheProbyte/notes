@@ -28,6 +28,8 @@ class NotePanel(ctx: Context, private val note: Note, edited: String, private va
         /** Capitals, spaces and spelling, across the whole note. */
         fun cleanUp()
         fun lock(on: Boolean)
+        /** Sealed until a day to come. */
+        fun capsule()
         /** Kept in the notification shade, a list's items to tick there. */
         fun shade(on: Boolean)
         fun history()
@@ -101,6 +103,20 @@ class NotePanel(ctx: Context, private val note: Note, edited: String, private va
         // Held, never tapped: into the trash (and the pill can bring it back).
         inner.addView(HoldPill(ctx, "Hold to move to the trash", Retro.BRICK, 600L, { does.say(it) }) { go { does.trash() } }
             .apply { glyph = Glyphs.G.TRASH }, LinearLayout.LayoutParams(Ui.MATCH, (52 * d).toInt()))
+
+        // Something for later, tucked away at the very bottom.
+        if (!note.isEmpty && note.sealed == null) {
+            val line = Ui.hbox(ctx)
+            line.gravity = Gravity.CENTER
+            line.setPadding(0, (16 * d).toInt(), 0, (6 * d).toInt())
+            line.addView(GlyphView(ctx, Glyphs.G.CAPSULE, Retro.DIM), LinearLayout.LayoutParams((18 * d).toInt(), (18 * d).toInt()))
+            line.addView(Ui.text(ctx, "Seal it as a time capsule", 13.5f, Fonts.body, Retro.DIM), LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { leftMargin = (8 * d).toInt() })
+            line.isClickable = true
+            line.contentDescription = "Seal it as a time capsule"
+            Ui.pressable(line, 0.96f)
+            line.setOnClickListener { Buzz.buzz(it, Buzz.Kind.TICK); go { does.capsule() } }
+            inner.addView(line, Ui.lp())
+        }
 
         // A short screen: it scrolls inside the panel rather than running off the top.
         val sv = object : ScrollView(ctx) {
