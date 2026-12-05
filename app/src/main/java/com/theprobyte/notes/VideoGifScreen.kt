@@ -34,7 +34,7 @@ class VideoGifScreen(host: MainActivity, private val uri: Uri, private val done:
     private val ringSays = Ui.text(context, "Making your GIF…", 14f, Fonts.body, Retro.INK)
     private val dock = Ui.vbox(context)
     private val strip = RangeStrip(context)
-    private val says = Ui.text(context, "Reading the video…", 13.5f, Fonts.mono, Retro.DIM)
+    private val says = Ui.text(context, "Reading the video…", 13.5f, Fonts.mono, Retro.DIM).apply { fontFeatureSettings = "tnum" }
     private val make = Ui.button(context, "Make GIF", filled = true) { makeGif() }
     private var player: MediaPlayer? = null
     private var surface: Surface? = null

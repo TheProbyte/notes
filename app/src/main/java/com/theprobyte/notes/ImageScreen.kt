@@ -43,7 +43,7 @@ class ImageScreen(host: MainActivity, private val note: Note, private var a: Att
     private val editDock = Ui.hbox(context)
     private val trimDock = Ui.vbox(context)
     private val strip = RangeStrip(context)
-    private val trimSays = Ui.text(context, "Reading its frames…", 13.5f, Fonts.body, Retro.DIM)
+    private val trimSays = Ui.text(context, "Reading its frames…", 13.5f, Fonts.mono, Retro.DIM).apply { fontFeatureSettings = "tnum" }
     private var clip: Media.GifClip? = null
     private var clipJob: Media.Job? = null
     private var trimFrom = 0
