@@ -88,6 +88,11 @@ class Prefs(ctx: Context) {
         get() = long("lastBackup", 0L)
         set(v) = put("lastBackup", v)
 
+    /** Notes kept when sorting the pile: they don't come back to it. */
+    var pileKept: Set<String>
+        get() = sp.getStringSet("pileKept", null)?.toSet() ?: emptySet()
+        set(v) = sp.edit().putStringSet("pileKept", HashSet(v)).apply()
+
     /** Notes pinned to the shade (their ids), each kept there as a quiet card ([Shade]). */
     var shade: Set<String>
         get() = sp.getStringSet("shade", null)?.toSet() ?: emptySet()

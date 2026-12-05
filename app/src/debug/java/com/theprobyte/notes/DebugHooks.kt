@@ -114,6 +114,17 @@ object DebugHooks {
             "search" -> { val b = board(a); b.postDelayed({ b.demoSearch("tomato") }, 700) }
             // The line each note was found on, the words lit; then one opened on them, Find in note ready.
             "search_lit" -> { val b = board(a); b.postDelayed({ b.demoSearch("river walk") }, 700) }
+            "pile", "pile_swipe" -> {
+                board(a)
+                // A few loose notes made old, so the pile has something in it.
+                val old = System.currentTimeMillis() - 60L * 24 * 3600_000L
+                for (n in Store.all().filter { it.labels.isEmpty() && !it.pinned && !it.archived && !it.inTrash && !it.locked && it.remindAt == 0L }.take(5)) {
+                    n.edited = old; Store.put(a, n, touch = false)
+                }
+                val p = PileScreen(a)
+                a.push(p)
+                if (shot == "pile_swipe") p.postDelayed({ p.demoDrag() }, 900)
+            }
             "shade_pin" -> { board(a); Shade.pin(a, note("Groceries"), true); Shade.pin(a, note("Sunday plan"), true) }
             "answer_sum" -> { val b = board(a); b.postDelayed({ b.demoSearch("18% tip on 54.30") }, 700) }
             "answer_convert" -> { val b = board(a); b.postDelayed({ b.demoSearch("100 f to c") }, 700) }

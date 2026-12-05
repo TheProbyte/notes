@@ -374,13 +374,16 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             MenuPop.Row(if (f.place == Filter.Place.ALL) "All notes" else name, glyphOf(f), colourOf(f),
                 detail = if (n == 0) null else "$n", on = f.key() == filter.key()) { go(f) }
         }
+        // Old notes nothing holds on to, to go through one at a time.
+        val pile = Pile.of(all, prefs.pileKept).size
+        val rowsAll = if (pile == 0) rows else rows + MenuPop.Row("Sort the pile", Glyphs.G.PILE, Retro.AVOCADO, detail = "$pile") { host.push(PileScreen(host)) }
         // Two places to a line, and Sort, Cards and Settings as round buttons across the top: half as tall as a list.
         val tiles = listOf(
             MenuPop.Row("Sort", Glyphs.G.SORT, Retro.MUSTARD) { post { openSort() } },
             MenuPop.Row("Cards", if (compact) Glyphs.G.TEXT else if (prefs.columns == 1) Glyphs.G.ROWS else Glyphs.G.GRID, Retro.TEAL) { post { openLook() } },
             MenuPop.Row("Settings", Glyphs.G.GEAR, Retro.ORANGE) { host.push(SettingsScreen(host)) },
         )
-        return pop(rows, tiles = tiles, grid = true)
+        return pop(rowsAll, tiles = tiles, grid = true)
     }
 
     /** A small menu over the board from a dock button (the place button unless said); the board softens behind it. */
