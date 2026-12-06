@@ -86,7 +86,7 @@ code habits. Read this before changing anything.
 | `Safety.kt` | The copy of every note made before an update first reads them |
 | `Widget.kt` | The home screen widget and the quick settings tile |
 | `UndoPill.kt` | The pill above the dock (`Screen.dockHeight`); flick it away; a thin line drains while it waits |
-| `Theme.kt`, `Ui.kt`, `Motion.kt` (`Motion.show`: spring fades for bars and rows), `Spring.kt`, `Sheet.kt`, `Glyphs.kt`, `UndoPill.kt`, `Bits.kt` | The house kit, from Vault. Menus are `MenuPop` (Sheet.kt): nearly solid, dimming what's behind, kept above the phone's bar; tiles across the top, rows under (`gap` starts a group); opened by a tap, or by a hold (`Hold.attach`) where the same finger can slide onto a choice. No thumb ring in Notes |
+| `Theme.kt`, `Ui.kt`, `Motion.kt` (`Motion.show`: spring fades for bars and rows), `Spring.kt`, `Sheet.kt`, `Glyphs.kt`, `UndoPill.kt`, `Bits.kt` | The house kit, from Vault. Every `Page`'s `SpringScroll` can be pulled down to rest lower (`rest`, `restAt`: 30% of the height; a push up, a tap above, the keyboard or Back (`Screen.raise`) puts it back) and reaches its end above the dock (`fills`, its scroll extent above the padding), as in Files. Menus are `MenuPop` (Sheet.kt): nearly solid, dimming what's behind, kept above the phone's bar; tiles across the top, rows under (`gap` starts a group); opened by a tap, or by a hold (`Hold.attach`) where the same finger can slide onto a choice. No thumb ring in Notes |
 
 ## Kotlin traps (each one broke Bloom at least once)
 
