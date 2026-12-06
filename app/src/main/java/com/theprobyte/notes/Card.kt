@@ -600,13 +600,16 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         }
         if (meta.isNotEmpty()) {
             y += 10 * d
-            var x = if (asReminder) pad + REMIND_INSET else pad
+            val start = pad
+            var x = start
             for (m in meta) {
-                val s = m.text
                 val g = m.glyph
+                val extra = 18 * d + (if (g != null || m.ring >= 0f) 18 * d else if (m.tint != 0) 11 * d else 0f)
+                // The first chip always shows, cut short with … if it must be.
+                val s = if (x == start) android.text.TextUtils.ellipsize(m.text, metaPaint, width - pad - x - extra, android.text.TextUtils.TruncateAt.END).toString() else m.text
                 val tw = metaPaint.measureText(s)
-                val w = tw + 18 * d + (if (g != null || m.ring >= 0f) 18 * d else if (m.tint != 0) 11 * d else 0f)
-                if (x + w > width - pad && x > pad) break
+                val w = tw + extra
+                if (x + w > width - pad && x > start) break
                 rf.set(x, y, x + w, y + 26 * d)
                 ink.style = Paint.Style.FILL
                 ink.color = if (m.tint != 0) Retro.withAlpha(m.tint, 0.17f) else Retro.withAlpha(Retro.INK, 0.07f)

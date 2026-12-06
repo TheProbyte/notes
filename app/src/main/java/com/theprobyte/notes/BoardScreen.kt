@@ -662,7 +662,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             MenuPop.Row("Drawing", Glyphs.G.BRUSH, 0xFFC98BB0.toInt()) { newNote("draw") },
             MenuPop.Row("Voice", Glyphs.G.MIC, Retro.AVOCADO) { newNote("voice") },
         )
-        val rows = listOf(MenuPop.Row("Reminder", Glyphs.G.BELL, Retro.MUSTARD, detail = "Short, daily or weekly") { post { newReminder() } },
+        val rows = listOf(MenuPop.Row("Reminder", Glyphs.G.BELL, Retro.MUSTARD) { post { newReminder() } },
             MenuPop.Row("Today", Glyphs.G.CALENDAR, Retro.TEAL) { today() }) +
             (if (Templates.all(Store.all()).isEmpty()) emptyList() else listOf(MenuPop.Row("New from…", Glyphs.G.COPY, Retro.MUSTARD) { post { fromTemplate() } }))
         return pop(rows, plus, tiles)
