@@ -17,7 +17,7 @@ object Pile {
 
     fun fits(n: Note, kept: Set<String>, now: Long): Boolean =
         !n.inTrash && !n.archived && !n.pinned && !n.locked && n.sealed == null && n.labels.isEmpty() &&
-            n.remindAt == 0L && now - n.edited > AGE && n.id !in kept && !n.isEmpty
+            n.remindAt == 0L && !n.isReminder && now - n.edited > AGE && n.id !in kept && !n.isEmpty
 
     fun of(notes: Collection<Note>, kept: Set<String>, now: Long = System.currentTimeMillis()): List<Note> =
         notes.filter { fits(it, kept, now) }.sortedBy { it.edited }

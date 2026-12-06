@@ -172,7 +172,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private val closeSearch = GlyphTap(context, Glyphs.G.CLOSE) { closeSearch() }
     // The menu: tap for the places, how cards look, Sort and Settings, or hold it and slide to one.
     private val placeButton = RoundButton(context, Glyphs.G.MENU) { openPlaces() }.apply { size = 56 }
-    private val plus = RoundButton(context, Glyphs.G.PLUS, filled = true) { newNote("text") }.apply { size = 66 }
+    // In Reminders, the + makes a reminder.
+    private val plus = RoundButton(context, Glyphs.G.PLUS, filled = true) { if (filter.place == Filter.Place.REMINDERS) newReminder() else newNote("text") }.apply { size = 66 }
     private val searchButton = RoundButton(context, Glyphs.G.SEARCH) { openSearch() }.apply { size = 56 }
     // The three side by side in the middle of the dock, the same room between each.
     private val cluster = Ui.hbox(context)
@@ -651,7 +652,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
 
     // ---- Holding the + ----
 
-    /** Hold the +: the kinds of note across the top, then Today and New from… (a template). */
+    /** Hold the +: the kinds of note across the top, then a reminder, Today and New from… (a template). */
     private fun newMenu(): MenuPop {
         Buzz.buzz(plus, Buzz.Kind.LONG)
         val tiles = listOf(
@@ -661,7 +662,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             MenuPop.Row("Drawing", Glyphs.G.BRUSH, 0xFFC98BB0.toInt()) { newNote("draw") },
             MenuPop.Row("Voice", Glyphs.G.MIC, Retro.AVOCADO) { newNote("voice") },
         )
-        val rows = listOf(MenuPop.Row("Today", Glyphs.G.CALENDAR, Retro.TEAL) { today() }) +
+        val rows = listOf(MenuPop.Row("Reminder", Glyphs.G.BELL, Retro.MUSTARD, detail = "Short, daily or weekly") { post { newReminder() } },
+            MenuPop.Row("Today", Glyphs.G.CALENDAR, Retro.TEAL) { today() }) +
             (if (Templates.all(Store.all()).isEmpty()) emptyList() else listOf(MenuPop.Row("New from…", Glyphs.G.COPY, Retro.MUSTARD) { post { fromTemplate() } }))
         return pop(rows, plus, tiles)
     }
@@ -795,7 +797,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             filter.searching -> "Nothing matches that"
             filter.place == Filter.Place.TRASH -> "Nothing in the trash. What you delete rests here for 7 days"
             filter.place == Filter.Place.ARCHIVE -> "Nothing archived. Swipe a card sideways to archive it"
-            filter.place == Filter.Place.REMINDERS -> "No reminders. In a note, open the panel and tap Remind me"
+            filter.place == Filter.Place.REMINDERS -> "No reminders. Tap + for one, or set one in a note's panel"
             filter.place == Filter.Place.LABEL -> "Nothing labelled ${filter.label} yet"
             filter.place == Filter.Place.PHOTOS -> "No photos yet. Hold + for a photo note"
             filter.place == Filter.Place.DRAWINGS -> "No drawings yet. Hold + for a drawing"
@@ -957,7 +959,32 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
 
     override fun tap(c: NoteCard) {
         if (selecting) { toggle(c); return }
-        open(c.note)
+        val n = c.note
+        // A reminder opens as the small reminder sheet (As a note opens the whole note).
+        if (n.isReminder && !n.locked && !n.inTrash) { editReminder(n); return }
+        open(n)
+    }
+
+    /** A reminder's circle, tapped: ticked off (Undo puts it back as it was). */
+    override fun done(c: NoteCard) {
+        val n = c.note
+        val before = n.toJson().toString()
+        val said = QuickReminder.done(context, n)
+        host.undo.show(said) {
+            val o = Note.fromJson(org.json.JSONObject(before))
+            Store.put(context, o, touch = false)
+            Reminders.schedule(context, o)
+        }
+    }
+
+    /** A new reminder (the + menu's Reminder, or the + in Reminders). */
+    fun newReminder() {
+        clearSelection()
+        QuickReminder.open(host, this, null)
+    }
+
+    fun editReminder(n: Note) {
+        QuickReminder.open(host, this, n, asNote = { open(it) })
     }
 
     override fun hold(c: NoteCard) {

@@ -46,6 +46,8 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         fun dragTo(c: NoteCard, x: Float, y: Float)
         /** Let go (or the touch was taken away). */
         fun drop(c: NoteCard)
+        /** A reminder's circle tapped: it's done. */
+        fun done(c: NoteCard) {}
     }
 
     private val d = resources.displayMetrics.density
@@ -226,6 +228,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         val inner = (w - 2 * pad).toInt()
         val n = note
         if (n.locked) { layLocked(inner); return }
+        if (asReminder) { layReminder(inner); return }
         art = n.pageBlocks().firstOrNull { it.kind == Block.CANVAS } ?: n.blocks.firstOrNull { it.kind == Block.CANVAS && !it.isBlank }
         val pics = n.canvases.flatMap { b -> b.pics.sortedWith(compareBy({ it.y }, { it.x })) }
         cover = pics.firstNotNullOfOrNull { n.attachment(it.id) }
@@ -290,6 +293,27 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         for (l in n.labels.take(2)) meta.add(Meta(null, l, tint = Store.labelTint(l)))
         if (n.labels.size > 2) meta.add(Meta(null, "+${n.labels.size - 2}"))
     }
+
+    /** A reminder: a circle to tick it off, what to remember, and when (in brick once it's gone off). */
+    private fun layReminder(inner: Int) {
+        art = null
+        cover = null
+        photoH = 0
+        rows.clear()
+        meta.clear()
+        items = 0; ticks = 0
+        title = sl(titleText(note.title.ifBlank { "Reminder" }), titlePaint, (inner - REMIND_INSET).toInt(), 3, 1.05f)
+        val words = if (note.repeat == Repeat.NONE) Reminders.describe(note)
+            else Reminders.repeating(note.remindAt, note.repeat, note.repeatEvery, note.repeatDays)
+        meta.add(Meta(if (note.repeat == Repeat.NONE) Glyphs.G.BELL else Glyphs.G.CLOCK, words, tint = if (Reminders.overdue(note)) Reminders.PAST else 0))
+        for (l in note.labels.take(2)) meta.add(Meta(null, l, tint = Store.labelTint(l)))
+    }
+
+    /** Shown as a reminder: made as one, with a time still to come (or gone by), not locked or in the trash. */
+    private val asReminder get() = note.isReminder && note.remindAt > 0 && !note.locked && !note.inTrash
+    private val REMIND_INSET get() = 32 * d
+    /** Where a reminder's circle is, for a tap to find it. */
+    private val tickRect = RectF()
 
     /** Locked: its title (or "Locked note") and a lock; nothing of what's in it, not even its labels. */
     private fun layLocked(inner: Int) {
@@ -510,7 +534,19 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         if (!bodyish) return
         y += pad
         title?.let {
-            c.save(); c.translate(pad, y); it.draw(c); c.restore()
+            val reminder = asReminder
+            if (reminder) {
+                // The circle to tick it off, by the first line.
+                val cy = y + it.getLineBottom(0) / 2f
+                val cx = pad + 11 * d
+                tickRect.set(0f, cy - 26 * d, pad + REMIND_INSET, cy + 26 * d)
+                ink.style = Paint.Style.STROKE
+                ink.strokeWidth = 1.8f * d
+                ink.color = if (Reminders.overdue(note)) Reminders.PAST else Retro.withAlpha(Retro.INK, 0.5f)
+                c.drawCircle(cx, cy, 10 * d, ink)
+            }
+            val x = if (reminder) pad + REMIND_INSET else pad
+            c.save(); c.translate(x, y); it.draw(c); c.restore()
             y += it.height + (if (rows.isNotEmpty()) 7 * d else 0f)
         }
         for (r in rows) {
@@ -564,7 +600,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
         }
         if (meta.isNotEmpty()) {
             y += 10 * d
-            var x = pad
+            var x = if (asReminder) pad + REMIND_INSET else pad
             for (m in meta) {
                 val s = m.text
                 val g = m.glyph
@@ -678,6 +714,8 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
                     val dx = translationX
                     if (abs(dx) > width * 0.36f || (abs(vx) > 1400 * d && vx * dx > 0)) flyOff(dx) else settle()
                 } else if (!held && abs(e.x - downX) < slop && abs(e.y - downY) < slop) {
+                    // A reminder's circle: ticked off, rather than opened.
+                    if (asReminder && !compact && !events.selecting && tickRect.contains(e.x, e.y)) { Buzz.buzz(this, Buzz.Kind.CONFIRM); events.done(this); return true }
                     Buzz.buzz(this, Buzz.Kind.TICK)
                     events.tap(this)
                 }

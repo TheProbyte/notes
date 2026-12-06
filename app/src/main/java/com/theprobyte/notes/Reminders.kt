@@ -296,9 +296,13 @@ class ReminderReceiver : BroadcastReceiver() {
                         }
                     }
                     Reminders.ACTION_DONE -> {
-                        Reminders.cancel(ctx, n)
-                        // A one-off reminder is done with; a repeating one keeps its next time.
-                        if (n.repeat == Repeat.NONE) { n.remindAt = 0; Store.put(ctx, n, touch = false) }
+                        // A reminder made as one is ticked off (a one-off to the trash); a note's one-off reminder is
+                        // done with; a repeating one keeps its next time.
+                        if (n.isReminder) QuickReminder.done(ctx, n)
+                        else {
+                            Reminders.cancel(ctx, n)
+                            if (n.repeat == Repeat.NONE) { n.remindAt = 0; Store.put(ctx, n, touch = false) }
+                        }
                     }
                     Reminders.ACTION_SNOOZE -> later(ctx, n, Reminders.snoozeAt(NotesApp.prefs(ctx).snooze, System.currentTimeMillis()))
                     Reminders.ACTION_TOMORROW -> later(ctx, n, Reminders.tomorrow(i.getLongExtra(Reminders.EXTRA_DUE, n.remindAt), System.currentTimeMillis()))

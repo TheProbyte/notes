@@ -493,6 +493,12 @@ class Note(
     var opensAt = 0L
     var capsuleLocked = false
 
+    /**
+     * A reminder rather than a note: just what to remember (its title) and when. Made from a small sheet
+     * ([QuickReminder]), kept in Reminders (not on the board), ticked off when done.
+     */
+    var isReminder = false
+
     /** The reminder, as it is now, to put back with [putReminder] (the pill's Undo). */
     fun reminder(): LongArray = longArrayOf(remindAt, repeat.toLong(), repeatEvery.toLong(), repeatDays.toLong(), if (untick) 1L else 0L)
 
@@ -655,6 +661,7 @@ class Note(
         }
         if (locked) o.put("locked", true)
         if (opensAt > 0) { o.put("opens", opensAt); if (capsuleLocked) o.put("opensLocked", true) }
+        if (isReminder) o.put("reminder", true)
         if (order != 0L) o.put("order", order)
         sealed?.let { o.put("sealed", JSONObject(it)) }
         if (attachments.isNotEmpty()) {
@@ -677,7 +684,7 @@ class Note(
     companion object {
         /** Everything this version reads (older notes' "list", "items", "body" and "spans" become blocks). */
         private val KNOWN = setOf("id", "title", "blocks", "page", "color", "labels", "pinned", "archived", "trashed", "created", "edited",
-            "remind", "repeat", "every", "days", "untick", "locked", "opens", "opensLocked", "order", "sealed", "files", "list", "items", "body", "spans")
+            "remind", "repeat", "every", "days", "untick", "locked", "opens", "opensLocked", "reminder", "order", "sealed", "files", "list", "items", "body", "spans")
 
         fun fromJson(o: JSONObject): Note {
             val n = Note(id = o.getString("id"))
@@ -698,6 +705,7 @@ class Note(
             n.locked = o.optBoolean("locked")
             n.opensAt = o.optLong("opens")
             n.capsuleLocked = o.optBoolean("opensLocked")
+            n.isReminder = o.optBoolean("reminder")
             n.order = o.optLong("order")
             n.sealed = o.optJSONObject("sealed")?.toString()
             val sizes = HashMap<String, Int>()

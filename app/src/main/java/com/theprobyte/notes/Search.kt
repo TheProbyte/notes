@@ -338,7 +338,8 @@ object Search {
             Filter.Place.TRASH -> n.inTrash
             Filter.Place.ARCHIVE -> !n.inTrash && n.archived
             // Searching from All looks through the archive too, as Keep does.
-            Filter.Place.ALL -> !n.inTrash && (!n.archived || f.searching)
+            // Reminders made as reminders live in Reminders, not on the board (search finds them).
+            Filter.Place.ALL -> !n.inTrash && (!n.archived || f.searching) && (!n.isReminder || f.searching || n.remindAt == 0L)
             Filter.Place.LABEL -> !n.inTrash && f.label in n.labels
             Filter.Place.REMINDERS -> !n.inTrash && n.remindAt > 0
             // Every web address in every note, archived ones too (never a locked note's).
