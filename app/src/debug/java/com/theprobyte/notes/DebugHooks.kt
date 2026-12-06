@@ -174,6 +174,8 @@ object DebugHooks {
             "archive" -> { val b = board(a); b.postDelayed({ b.demoPlace("archive") }, 500) }
             "trash" -> { val b = board(a); b.postDelayed({ b.demoPlace("trash") }, 500) }
             "reminders" -> { val b = board(a); b.postDelayed({ b.demoPlace("reminders") }, 500) }
+            "quick_reminder" -> { val b = board(a); b.postDelayed({ b.newReminder() }, 600) }
+            "reminder_edit" -> { val b = board(a); b.postDelayed({ Store.all().firstOrNull { it.title == "Take vitamins" }?.let { b.editReminder(it) } }, 600) }
             "places_smart" -> { val b = board(a); b.postDelayed({ b.demoPlace("photos") }, 500) }
             "label" -> { val b = board(a); b.postDelayed({ b.demoPlace("label:Home") }, 500) }
             "note" -> open(a, "Sunday plan")
@@ -385,6 +387,10 @@ object DebugHooks {
                 transcript = said, words = Speech.spread(Speech.words(said), 600, 13_200)))
         }, 30 * h)
         add(Note(title = "Dentist", remindAt = now + 26 * h, body = "Bring the insurance card"), 50 * h)
+        // Reminders made as reminders: every morning, the bins every week, and one that has gone off.
+        add(Note(title = "Take vitamins").apply { isReminder = true; QuickReminder.put(this, QuickReminder.DAILY, QuickReminder.firstRepeat(QuickReminder.DAILY, 8 * 60, now)) }, 52 * h)
+        add(Note(title = "Bins out").apply { isReminder = true; QuickReminder.put(this, QuickReminder.WEEKLY, QuickReminder.firstRepeat(QuickReminder.WEEKLY, 21 * 60, now)) }, 54 * h)
+        add(Note(title = "Water the plants", remindAt = now - h).apply { isReminder = true }, 56 * h)
         add(Note(title = "", body = "The best ideas arrive while walking. Keep a pen."), 70 * h)
         add(Note(title = "Tomato sauce", color = 9, labels = mutableListOf("Home"), body = "Olive oil, 2 cloves garlic, a tin of tomatoes, salt. 25 minutes, low heat. Basil at the end."), 90 * h)
         add(Note(title = "Book list", isList = true, color = 6, labels = mutableListOf("Ideas")).apply {

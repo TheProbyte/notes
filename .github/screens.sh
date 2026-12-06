@@ -102,7 +102,7 @@ shade_shot
 for s in backup_stopped backup_page import_page storage send answer_sum answer_convert answer_date answer_clock answer_web note_answer pile pile_swipe capsule capsule_pick; do shot "$s"; done
 for s in ${EXTRA_SHOTS:-}; do shot "$s"; done
 # Sharing into a note, reminders (Overdue, Today and Later; the month; weekdays), the + ring's Today and templates.
-for s in put_in reminders_due overdue_note month_grid repeat_days plus_today plus_templates templates; do shot "$s"; done
+for s in put_in quick_reminder reminder_edit reminders_due overdue_note month_grid repeat_days plus_today plus_templates templates; do shot "$s"; done
 
 # Reminders in the shade: a list to tick, a plain note, a locked one.
 wake
