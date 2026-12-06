@@ -76,6 +76,21 @@ shade_shot() {
   "$A" shell cmd statusbar collapse || true
 }
 
+# Pages pulled down with a real swipe (everything lower, nearer the thumb), and a long page dragged slowly
+# to its end, as a person reads (the last row comes out from under the dock).
+low_shots() {
+  for s in board settings; do
+    start "$s" 4
+    "$A" shell input swipe 540 520 540 1500 450
+    sleep 2
+    timeout 30 "$A" exec-out screencap -p > "$OUT/${s}_low.png"; echo "shot ${s}_low"
+  done
+  start settings_look 5
+  for i in 1 2 3; do "$A" shell input swipe 540 1900 540 900 2500; sleep 1; done
+  sleep 2
+  timeout 30 "$A" exec-out screencap -p > "$OUT/settings_look_end.png"; echo "shot settings_look_end"
+}
+
 "$A" shell am start -n $P/.MainActivity > /dev/null
 sleep 6
 
@@ -85,6 +100,7 @@ if [ -n "${SHOTS:-}" ]; then
     case "$s" in
       swipe_video) swipe_video ;;
       shade) shade_shot ;;
+      low) low_shots ;;
       *) shot "$s" 6 ;;
     esac
   done
@@ -99,6 +115,7 @@ for s in page_side page_video crop_straight tap_below photo_add list_first tap_o
 for s in pdf_samsung pdf_android import_pdf pdf_progress clean_up clean_words clean_words_done new_colour list_rows; do shot "$s" 6; done
 for s in search_lit search_open_note search_pills ring_recent links_place note_link_typing note_link list_smart note_formats note_sizes jump_to; do shot "$s"; done
 shade_shot
+low_shots
 for s in backup_stopped backup_page import_page storage send answer_sum answer_convert answer_date answer_clock answer_web note_answer pile pile_swipe capsule capsule_pick; do shot "$s"; done
 for s in ${EXTRA_SHOTS:-}; do shot "$s"; done
 # Sharing into a note, reminders (Overdue, Today and Later; the month; weekdays), the + ring's Today and templates.
