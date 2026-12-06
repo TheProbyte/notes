@@ -114,7 +114,10 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
         // What scrolls out at the top fades away softly instead of being cut off (the dock does the bottom).
         scroll.isVerticalFadingEdgeEnabled = true
         scroll.setFadingEdgeLength((48 * d).toInt())
-        scroll.isFillViewport = true
+        // Fills the screen (so a short page can sit low) through the holder's least height, not ScrollView's
+        // own filling: that measures against the whole height, dock and all, and squeezed a page about a
+        // screen tall into the room above the dock, cutting off its end with nothing to scroll.
+        scroll.fills = true
         scroll.clipToPadding = false
         scroll.addView(holder, LayoutParams(Ui.MATCH, Ui.WRAP))
         addView(scroll, LayoutParams(Ui.MATCH, Ui.MATCH))
@@ -264,6 +267,17 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
  */
 open class SpringScroll(ctx: Context) : ScrollView(ctx) {
     private val d = resources.displayMetrics.density
+    /** What it holds is at least as tall as the room it shows (above its padding, so above the dock). */
+    var fills = false
+
+    override fun onMeasure(w: Int, h: Int) {
+        val c = getChildAt(0)
+        if (fills && c != null && MeasureSpec.getMode(h) != MeasureSpec.UNSPECIFIED) {
+            val want = (MeasureSpec.getSize(h) - paddingTop - paddingBottom).coerceAtLeast(0)
+            if (c.minimumHeight != want) c.minimumHeight = want
+        }
+        super.onMeasure(w, h)
+    }
     private val slop = android.view.ViewConfiguration.get(ctx).scaledTouchSlop
     private var downX = 0f
     private var downY = 0f
@@ -282,7 +296,26 @@ open class SpringScroll(ctx: Context) : ScrollView(ctx) {
     /** Past the top: how far ([over], in pixels) and whether it was just let go. */
     var onPull: ((Float, Boolean) -> Unit)? = null
 
+    /**
+     * How far down a pull past the top can leave what's in it (everything lower, nearer the thumb); 0 where
+     * it always springs back. Pulled past a little of it and let go, it stays there ([rest]) until it's pushed
+     * back up, the space above it is tapped, the keyboard comes up, Back, or [unrest].
+     */
+    var restAt: () -> Float = { height * 0.3f }
+    /** Where it sits now: 0, or lowered to [restAt]. */
+    var rest = 0f
+        private set
+    /** Lowered (true) or back in its place (false). */
+    var onRest: ((Boolean) -> Unit)? = null
+    private var moved = false
+    private var pastKeep = false
+
     init { overScrollMode = OVER_SCROLL_NEVER }
+
+    // The room it shows is above its padding (above the dock). ScrollView counts its range that way but
+    // leaves View's extent at the whole height, so canScrollVertically said "the end" a dock's height early:
+    // a slow drag stopped with the last card under the dock and gave like rubber there (only flings got by).
+    override fun computeVerticalScrollExtent(): Int = (height - paddingTop - paddingBottom).coerceAtLeast(0)
 
     /**
      * Where the page scrolls to show something (the line you're typing on, a field you tapped): never
@@ -311,8 +344,8 @@ open class SpringScroll(ctx: Context) : ScrollView(ctx) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        // The keyboard came up (or got taller): keep the cursor in sight.
-        if (oldh > 0 && h < oldh) post { revealFocus() }
+        // The keyboard came up (or got taller): back in place if it was lowered, and the cursor in sight.
+        if (oldh > 0 && h < oldh) { if (rest > 0f && findFocus() != null) unrest(); post { revealFocus() } }
     }
 
     private fun put(v: Float) {
@@ -337,10 +370,25 @@ open class SpringScroll(ctx: Context) : ScrollView(ctx) {
 
     private fun canMove() = canScrollVertically(-1) || canScrollVertically(1)
 
+    /** Lowered, the page follows the thumb up one to one (and gives below where it rests). */
+    private fun offset(r: Float): Float = if (rest > 0f) rest + (if (r <= 0f) r else give(r)) else give(r)
+    private fun unoffset(o: Float): Float = if (rest > 0f) (o - rest).let { if (it <= 0f) it else ungive(it) } else ungive(o)
+
+    /** How far a pull has to go to stay lowered. */
+    private fun keepAt(r: Float) = minOf(r * 0.3f, 80 * d)
+
+    /** Back in its place, gliding. */
+    fun unrest() {
+        if (rest == 0f) return
+        rest = 0f
+        onRest?.invoke(false)
+        springBack(0f)
+    }
+
     override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
         if (e.actionMasked == MotionEvent.ACTION_DOWN) { downX = e.x; downY = e.y; lastY = e.y; touching = true }
-        // Something that can't scroll still gives when it's dragged.
-        if (!canMove() && e.actionMasked == MotionEvent.ACTION_MOVE) {
+        // Something that can't scroll still gives when it's dragged (and lowered, it's moved, not scrolled).
+        if ((!canMove() || over != 0f) && e.actionMasked == MotionEvent.ACTION_MOVE) {
             val dy = e.y - downY
             if (abs(dy) > slop && abs(dy) > abs(e.x - downX)) { lastY = e.y; return true }
         }
@@ -353,14 +401,34 @@ open class SpringScroll(ctx: Context) : ScrollView(ctx) {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 touching = true
+                moved = false
+                downX = e.x; downY = e.y
                 lastY = e.y
                 back?.cancel()
                 back = null
-                if (over != 0f) { pulling = true; raw = ungive(over) }
+                if (over != 0f) { pulling = true; raw = unoffset(over) }
             }
             MotionEvent.ACTION_MOVE -> {
                 val dy = e.y - lastY
                 lastY = e.y
+                if (abs(e.y - downY) > slop || abs(e.x - downX) > slop) moved = true
+                // Caught (by a card, say) while lowered or springing: carry on from where it is.
+                if (!pulling && over != 0f) { pulling = true; raw = unoffset(over) }
+                if (pulling && rest > 0f) {
+                    raw += dy
+                    if (offset(raw) <= 0f) {
+                        // Pushed all the way back up: in its place again, and it scrolls from here.
+                        rest = 0f
+                        onRest?.invoke(false)
+                        pulling = false
+                        put(0f)
+                        val down = MotionEvent.obtain(e)
+                        down.action = MotionEvent.ACTION_DOWN
+                        super.onTouchEvent(down)
+                        down.recycle()
+                    } else put(offset(raw))
+                    return true
+                }
                 if (pulling) {
                     val was = raw
                     raw += dy
@@ -372,7 +440,15 @@ open class SpringScroll(ctx: Context) : ScrollView(ctx) {
                         down.action = MotionEvent.ACTION_DOWN
                         super.onTouchEvent(down)
                         down.recycle()
-                    } else put(give(raw))
+                    } else {
+                        put(give(raw))
+                        // Where it can rest lower, a tick says it will stay once let go.
+                        val r = restAt()
+                        if (r > 0f) {
+                            val past = over > keepAt(r)
+                            if (past != pastKeep) { pastKeep = past; if (past) Buzz.buzz(this, Buzz.Kind.TICK) }
+                        }
+                    }
                     return true
                 }
                 if ((dy > 0f && !canScrollVertically(-1)) || (dy < 0f && !canScrollVertically(1))) {
@@ -385,8 +461,18 @@ open class SpringScroll(ctx: Context) : ScrollView(ctx) {
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 touching = false
                 pulling = false
+                pastKeep = false
                 if (over != 0f) {
                     if (over > 0f) onPull?.invoke(over, true)
+                    val r = restAt()
+                    val keep = when {
+                        r <= 0f || e.actionMasked == MotionEvent.ACTION_CANCEL && rest == 0f -> false
+                        // Lowered, a tap on the space above puts it back, and so does any real push up: a page
+                        // left lowered keeps its end under the dock, so a short push mustn't spring it down again.
+                        rest > 0f -> moved && over > r - minOf(r * 0.12f, 28 * d)
+                        else -> over > keepAt(r)
+                    }
+                    if (keep != (rest > 0f)) { rest = if (keep) r else 0f; onRest?.invoke(keep); if (keep) Buzz.buzz(this, Buzz.Kind.SOFT) }
                     springBack(0f)
                 }
             }
@@ -398,7 +484,7 @@ open class SpringScroll(ctx: Context) : ScrollView(ctx) {
         back?.cancel()
         val s = if (speed == 0f) Motion.sheet(over) else Motion.arrive(over)
         if (speed != 0f) s.snap(over, speed)
-        s.to(0f)
+        s.to(rest)
         back = Motion.run(this, s, { v -> put(v) }, { back = null })
     }
 
