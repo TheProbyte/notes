@@ -31,6 +31,8 @@ object Motion {
     /** Something landing back where it came from (the item page into its row): smooth, no bounce. */
     fun settle(v: Float = 0f) = Spring(v, 380f, 1f)
     /** How long a hold takes to count as a hold (the ring around your thumb). */
+    /** Things coming in as a page opens: slower and softer than a sheet, settling without a bounce (as in Chime). */
+    fun gentle(v: Float = 0f) = Spring(v, 150f, 0.94f)
     const val HOLD_MS = 300L
 
     /** The phone's animation speed (Developer options, or Remove animations in Accessibility): 0 means off. */
@@ -69,28 +71,101 @@ object Motion {
         run(parent, s, { k -> v.alpha = k.coerceIn(0f, 1f) }, { parent.overlay.remove(v); v.alpha = 1f })
     }
 
-    private class Shown(val s: Spring) { var run: Runner? = null }
+    private class Shown(var s: Spring) { var run: Runner? = null }
     private val showing = java.util.WeakHashMap<View, Shown>()
 
     /**
      * Shows or hides [v] on the house springs, carrying on from wherever it is: it rises [lift] into
      * place as it fades in, and sinks a little as it fades out, then is GONE. A quick show-hide-show
-     * never jumps.
+     * never jumps. [after] holds a showing back a moment, [quick] lets a hiding go fast (together: one
+     * thing fading through to another, never both half there), and [grow] has it come in from a little smaller.
      */
-    fun show(v: View, on: Boolean, lift: Float = 10f) {
+    fun show(v: View, on: Boolean, lift: Float = 10f, after: Long = 0L, quick: Boolean = false, grow: Float = 0f) {
         val d = v.resources.displayMetrics.density
         val q = showing.getOrPut(v) { Shown(text(if (v.visibility == View.VISIBLE) v.alpha else 0f)) }
         q.run?.cancel()
         if (on && v.visibility != View.VISIBLE) q.s.snap(0f)
+        // Going quickly: the same place and speed, on the leaving spring.
+        if (!on && quick) q.s = leave(q.s.value).also { it.snap(q.s.value, q.s.speed) }
+        else if (on && q.s.target != 1f) q.s = text(q.s.value).also { it.snap(q.s.value, q.s.speed) }
         if (on) v.visibility = View.VISIBLE
-        q.s.to(if (on) 1f else 0f)
+        // The page it's on draws the glass under its buttons: told each frame, or the glass keeps the old
+        // buttons' outlines a few frames (a fading view alone doesn't redraw what's around it).
+        val page = generateSequence(v.parent) { it.parent }.firstOrNull { it is Page } as? View
         val frame: (Float) -> Unit = { k ->
             val c = k.coerceIn(0f, 1f)
-            v.alpha = c
+            // Going quickly, it's gone before the spring's last stretch (no faint outline under what comes in).
+            v.alpha = if (!on && quick) ((c - 0.15f) / 0.85f).coerceAtLeast(0f) else c
             v.translationY = lift * d * (1f - c) * (if (on) 1f else 0.7f)
+            if (grow > 0f) { val sc = 1f - grow * (1f - c); v.scaleX = sc; v.scaleY = sc }
+            page?.invalidate()
         }
         if (!this.on) { q.s.snap(if (on) 1f else 0f); frame(q.s.value); if (!on) v.visibility = View.GONE; return }
-        q.run = run(v, q.s, frame) { q.run = null; if (!on) v.visibility = View.GONE }
+        val clock = Clock()
+        q.s.to(if (on) 1f else 0f, if (on) after else 0L, clock.nowMs)
+        // Fading through, the row is drawn once into a layer and only that layer fades and moves.
+        val layered = (quick || after > 0L || grow > 0f) && v is android.view.ViewGroup
+        if (layered && v.layerType != View.LAYER_TYPE_HARDWARE) v.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        q.run = run(v, q.s, frame) {
+            q.run = null
+            if (layered) v.setLayerType(View.LAYER_TYPE_NONE, null)
+            if (!on) v.visibility = View.GONE
+        }
+    }
+
+    /** Words on their way out, and what they'll say once they're gone. */
+    private class Telling(var change: (() -> Unit)?) { var run: Runner? = null }
+    private val telling = java.util.WeakHashMap<View, Telling>()
+
+    /**
+     * Words changing in place ([change] sets them): they dip out quickly and come back as the new ones, rather
+     * than popping. A change while one is under way just changes them: still on their way out, they come back
+     * saying the newest; already coming back, they carry on from where they are.
+     */
+    fun retell(views: List<View>, change: () -> Unit) {
+        val first = views.firstOrNull()
+        if (first == null || !on || views.none { it.isShown }) {
+            if (first != null) told(first, views)
+            change()
+            return
+        }
+        val t = telling[first]
+        if (t != null) {
+            // Still going out: both changes are made when they're gone, in the order they were asked for.
+            val before = t.change
+            if (before != null) t.change = { before(); change() } else change()
+            return
+        }
+        for (v in views) v.animate().cancel()
+        val now = Telling(change)
+        telling[first] = now
+        // Taken off the screen part way: the words are simply the new ones, in full.
+        val gone = object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {}
+            override fun onViewDetachedFromWindow(v: View) { v.removeOnAttachStateChangeListener(this); told(v, views) }
+        }
+        first.addOnAttachStateChangeListener(gone)
+        val s = leave(first.alpha)
+        s.to(0f)
+        now.run = run(first, s, { k -> for (v in views) v.alpha = k.coerceIn(0f, 1f) }) {
+            now.change?.invoke()
+            now.change = null
+            val b = text(0f)
+            b.to(1f)
+            now.run = run(first, b, { k -> for (v in views) v.alpha = k.coerceIn(0f, 1f) }) {
+                first.removeOnAttachStateChangeListener(gone)
+                telling.remove(first)
+            }
+        }
+    }
+
+    /** Ends a [retell] under way on [first] at once: the words changed and showing in full. */
+    private fun told(first: View, views: List<View>) {
+        val t = telling.remove(first) ?: return
+        t.run?.cancel()
+        t.change?.invoke()
+        t.change = null
+        for (v in views) v.alpha = 1f
     }
 
     /** [v] shown or hidden at once, with what [show] remembers about it put right too (so the next show fades). */
@@ -98,6 +173,8 @@ object Motion {
         showing[v]?.let { q -> q.run?.cancel(); q.run = null; q.s.snap(if (on) 1f else 0f) }
         v.alpha = if (on) 1f else 0f
         v.translationY = 0f
+        v.scaleX = 1f; v.scaleY = 1f
+        if (v.layerType == View.LAYER_TYPE_HARDWARE) v.setLayerType(View.LAYER_TYPE_NONE, null)
         v.visibility = if (on) View.VISIBLE else View.GONE
     }
 
@@ -130,20 +207,69 @@ object Motion {
         }, { t.text = format(to) })
     }
 
-    /** New content rises into place: each view comes up 18dp and fades in on the sheet spring, 34ms after the one before. */
-    fun enter(views: List<View>, step: Long = 34L, startDelay: Long = 0L) {
+    /**
+     * A move that takes [ms] and eases in and out (smootherstep), 0 → 1: for things drawing themselves in, where a
+     * spring's quick start shows. Stepped with a [Clock]'s dt, so it follows the phone's animation speed.
+     */
+    class Glide(private val ms: Float) {
+        private var t = 1f
+        private var wait = 0f
+        fun start(delayMs: Long = 0L) { t = 0f; wait = delayMs / 1000f }
+        fun end() { t = 1f; wait = 0f }
+        val running get() = t < 1f
+        /** True while it's still moving. */
+        fun step(dt: Float): Boolean {
+            if (t >= 1f) return false
+            if (wait > 0f) { wait -= dt; return true }
+            t = (t + dt * 1000f / ms).coerceAtMost(1f)
+            return true
+        }
+        val value: Float get() = t * t * t * (t * (t * 6f - 15f) + 10f)
+    }
+
+    /** New content rises into place: each view comes up 24dp and fades in on the gentle spring, 46ms after the one before. */
+    fun enter(views: List<View>, step: Long = 46L, startDelay: Long = 0L) {
         val now = System.nanoTime() / 1_000_000
         for ((i, v) in views.withIndex()) {
             val d = v.resources.displayMetrics.density
             v.alpha = 0f
-            v.translationY = 18 * d
-            val s = sheet(0f)
+            v.translationY = 24 * d
+            val s = gentle(0f)
             s.to(1f, startDelay + i * step, now)
             run(v, s, { k ->
-                v.alpha = (k * 1.4f).coerceIn(0f, 1f)
-                v.translationY = 18 * d * (1f - k)
+                v.alpha = (k * 1.25f).coerceIn(0f, 1f)
+                v.translationY = 24 * d * (1f - k)
             })
         }
+    }
+
+    /**
+     * Something comes or goes and what's around it moves: [change] runs, then each of [views] that moved
+     * glides from where it was to where it is now (nothing jumps).
+     */
+    fun flip(views: List<View>, change: () -> Unit) {
+        val at = IntArray(2)
+        val before = HashMap<View, Int>()
+        for (v in views) if (v.isAttachedToWindow && v.isShown) { v.getLocationInWindow(at); before[v] = at[1] - v.translationY.toInt() }
+        change()
+        if (!on || before.isEmpty()) return
+        val root = before.keys.first().rootView
+        root.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                root.viewTreeObserver.removeOnPreDrawListener(this)
+                for ((v, y0) in before) {
+                    if (!v.isAttachedToWindow) continue
+                    v.getLocationInWindow(at)
+                    val dy = (y0 - (at[1] - v.translationY.toInt())).toFloat()
+                    if (kotlin.math.abs(dy) < 1f) continue
+                    val s = sheet(dy)
+                    s.to(0f)
+                    v.translationY = dy
+                    run(v, s, { k -> v.translationY = k })
+                }
+                return true
+            }
+        })
     }
 
     private class Squeeze(val s: Spring) { var run: Runner? = null }
