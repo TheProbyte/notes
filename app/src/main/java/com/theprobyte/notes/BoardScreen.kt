@@ -131,6 +131,11 @@ class Masonry(ctx: Context) : ViewGroup(ctx) {
 class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private val d = resources.displayMetrics.density
     private val page = Page(context, bottomAlign = false)
+    /** The light behind the board: pools in the notes' own colours, or in Reminders the day's arc. */
+    private val scene = BoardScene(context, this)
+    private val lit = FloatArray(NoteColor.ALL.size)
+    // Once scrolling settles (never per scroll frame), the light follows the cards now on the screen.
+    private val relight = Runnable { light() }
     private val title = Ui.title(context, "Notes", 40f)
     private val sub = Ui.text(context, "", 14f, Fonts.body, Retro.DIM).apply { fontFeatureSettings = "tnum" }
     /** The title and count; low on the screen normally, small at the top while searching (the results need the room). */
@@ -187,8 +192,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private var searchOpen = false
     private val revealRect = android.graphics.Rect()
     // The dock swapping between its usual buttons and the tools for what's selected.
-    private val selectK = Motion.sheet(0f)
-    private var selectRun: Motion.Runner? = null
+    private val dockRows = FrameLayout(context)
+    private var selectShown = false
     // Covered by a note, the board waits (it would only be blurred); it catches up when it's back on top.
     private var stale = false
     private val listen: () -> Unit = { if (host.top() === this) refreshSoon() else stale = true }
@@ -201,9 +206,12 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     override val way: Way get() = Way.FADE
 
     init {
+        addView(scene, LayoutParams(Ui.MATCH, Ui.MATCH))
         addView(page, LayoutParams(Ui.MATCH, Ui.MATCH))
+        scene.start()
+        page.scroll.onScrolled { removeCallbacks(relight); postDelayed(relight, 240L) }
         val col = page.content
-        col.setPadding((12 * d).toInt(), (30 * d).toInt(), (12 * d).toInt(), (16 * d).toInt())
+        col.setPadding((14 * d).toInt(), (30 * d).toInt(), (14 * d).toInt(), (16 * d).toInt())
         // The title sits low, so the first notes start where a thumb reaches (it scrolls away with them).
         head.gravity = Gravity.BOTTOM
         headFor(false)
@@ -213,6 +221,9 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         col.addView(answerCard, Ui.lp(bottom = (12 * d).toInt()).apply { leftMargin = (4 * d).toInt(); rightMargin = (4 * d).toInt() })
         col.addView(grid, Ui.lp())
         col.addView(emptyMark, Ui.lp(top = (70 * d).toInt()))
+        emptyMark.setOnClickListener {
+            if (emptyMark.asks) { Buzz.buzz(it, Buzz.Kind.TICK); if (filter.place == Filter.Place.REMINDERS) newReminder() else newNote("text") }
+        }
         col.addView(empty, Ui.lp(top = (14 * d).toInt()).apply { leftMargin = (30 * d).toInt(); rightMargin = (30 * d).toInt() })
         grid.columns = columns()
         // A card being moved can be carried past the board's edges.
@@ -246,7 +257,10 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         normalRow.addView(searchWell, FrameLayout.LayoutParams(Ui.MATCH, (54 * d).toInt(), mid))
         searchWell.visibility = View.INVISIBLE
         normalRow.minimumHeight = (66 * d).toInt()
-        dock.addView(normalRow, Ui.lp())
+        // The usual row and the selecting one sit in one frame and fade through each other.
+        dockRows.addView(normalRow, FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP, Gravity.CENTER_VERTICAL))
+        dockRows.minimumHeight = (66 * d).toInt()
+        dock.addView(dockRows, Ui.lp())
         emptyTrash.visibility = View.GONE
         // Hold any of the three and its menu opens: slide onto a choice and let go, or lift and tap.
         // The +: what to make. The place button: the same places as a tap. Search: the 5 notes opened last.
@@ -260,7 +274,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         // (The title says how many are chosen.)
         selectRow.gravity = Gravity.CENTER_VERTICAL
         selectRow.addView(RoundButton(context, Glyphs.G.CLOSE) { clearSelection() }.apply { size = 48; contentDescription = "Done selecting" })
-        dock.addView(selectRow, Ui.lp())
+        dockRows.addView(selectRow, FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP, Gravity.CENTER_VERTICAL))
         selectRow.visibility = View.GONE
         searchWell.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> searchFrame() }
 
@@ -286,7 +300,32 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     override fun onAttachedToWindow() { super.onAttachedToWindow(); Store.listen(listen) }
     override fun onDetachedFromWindow() { Store.unlisten(listen); super.onDetachedFromWindow() }
 
+    /**
+     * What lights the board: the colours of the cards on the screen or near it, pinned ones counting for
+     * more. Only a card's colour, which the board shows for a locked note too; nothing else of any note.
+     */
+    private fun light() {
+        // Under a note: left as it is (the board is told again when it's back on top).
+        if (host.top() !== this) return
+        java.util.Arrays.fill(lit, 0f)
+        if (demoPlain) { scene.light(lit); return }
+        val sv = page.scroll
+        val top = sv.scrollY - page.content.top - grid.top
+        val near = sv.height * 0.35f
+        for (i in 0 until grid.childCount) {
+            val c = grid.getChildAt(i) as? NoteCard ?: continue
+            val col = c.note.color
+            if (col <= 0 || col >= lit.size) continue
+            if (c.bottom < top - near || c.top > top + sv.height + near) continue
+            val seen = c.bottom > top && c.top < top + sv.height
+            lit[col] += (if (seen) 1f else 0.4f) * (if (c.note.pinned) 1.5f else 1f)
+        }
+        scene.light(lit)
+    }
+
     override fun onShown() {
+        scene.go()
+        removeCallbacks(relight); postDelayed(relight, 240L)
         // Settings › Look may have changed how cards are laid out.
         if (compact != prefs.compact || (!compact && grid.columns != prefs.columns)) { compact = prefs.compact; stale = false; grid.landAll(); refresh(); return }
         if (Store.loaded && stale) { stale = false; refresh() }
@@ -761,9 +800,9 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         cards.keys.retainAll(list.map { it.id }.toSet())
         bound.keys.retainAll(cards.keys)
         // Headings and counts.
-        title.text = placeTitle()
         val count = list.size
-        sub.text = when {
+        val name = placeTitle()
+        val says = when {
             linking -> "$lines ${if (lines == 1) "address" else "addresses"} in $count ${plural(count)}"
             filter.searching -> "$count found"
             filter.place == Filter.Place.TRASH -> if (count == 0) "Empty" else "$count ${plural(count)} · each is deleted 7 days after it came here"
@@ -772,7 +811,11 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         }
         showAnswer(count)
         // Only an answer: say where it came from rather than "0 found".
-        answerCard.answer?.let { a -> if (count == 0 && a.kind != Answers.Kind.WEB) sub.text = "Worked out on the phone" }
+        val under = if (count == 0 && answerCard.answer?.let { it.kind != Answers.Kind.WEB } == true) "Worked out on the phone" else says
+        // Another place: its name and count dip out and come back as the new ones, rather than popping.
+        if (builtOnce && selected.isEmpty() && title.text.toString() != name) {
+            Motion.retell(listOf(title, sub)) { if (selected.isEmpty()) title.text = name; sub.text = under }
+        } else { title.text = name; sub.text = under }
         // An answer with nothing found: the answer is enough.
         empty.visibility = if (count == 0 && answerCard.answer == null) View.VISIBLE else View.GONE
         // Each empty place has its own mark, which breathes in as the place empties.
@@ -790,6 +833,10 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
                 else -> Glyphs.G.NOTE
             }
         }
+        // Where a tap can fill the place, the mark asks for it: lit, with a small + (as in Chime).
+        val asks = !filter.searching && !linking && (filter.place == Filter.Place.ALL || filter.place == Filter.Place.REMINDERS)
+        if (emptyMark.asks != asks) emptyMark.asks = asks
+        emptyMark.contentDescription = if (asks) (if (filter.place == Filter.Place.REMINDERS) "New reminder" else "New note") else null
         val markWas = emptyMark.visibility == View.VISIBLE
         emptyMark.visibility = empty.visibility
         if (count == 0 && !markWas) emptyMark.breathe()
@@ -815,6 +862,10 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             val want = if (trash && count == 0) (18 * d).toInt() else 0
             if (lp.leftMargin != want) { lp.leftMargin = want; searchButton.layoutParams = lp }
         }
+        scene.reminders(filter.place == Filter.Place.REMINDERS && !filter.searching)
+        scene.changed()
+        // Once the cards are laid out where they'll be.
+        removeCallbacks(relight); postDelayed(relight, if (builtOnce) 240L else 60L)
         syncSelection()
         if (!builtOnce) {
             builtOnce = true
@@ -1447,19 +1498,13 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             selectRow.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
             selectRow.addView(menuButton, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP))
         }
-        if (on == (selectRow.visibility == View.VISIBLE)) return
+        if (on == selectShown) return
+        selectShown = on
         if (on && searchOpen && filter.query.isEmpty()) closeSearch()
-        selectRow.visibility = if (on) View.VISIBLE else View.GONE
-        normalRow.visibility = if (on) View.GONE else View.VISIBLE
-        // The places fade rather than vanish, so the dock keeps its height.
-        val showing = if (on) selectRow else normalRow
-        selectRun?.cancel()
-        selectK.snap(0f)
-        selectK.to(1f)
-        selectRun = Motion.run(showing, selectK, { k ->
-            showing.alpha = k.coerceIn(0f, 1f)
-            showing.translationY = 12 * d * (1f - k)
-        }, { selectRun = null })
+        // One row fades through to the other (as in Crate): the old one goes quickly, the new one rises in a
+        // beat later, so the two are never both half there.
+        Motion.show(if (on) normalRow else selectRow, false, quick = true)
+        Motion.show(if (on) selectRow else normalRow, true, lift = 8f, after = 90L, grow = 0.04f)
     }
 
     /** Every note showing on the board, chosen. */
@@ -1742,6 +1787,13 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         }, 400)
     }
     fun demoPlaces() { openPlaces() }
+    /** For screenshots: the board's light at a given hour, with no coloured notes if [plain]. */
+    fun demoLight(hour: Float, plain: Boolean) {
+        scene.demoHour = hour
+        demoPlain = plain
+        light()
+    }
+    private var demoPlain = false
     fun demoSort() { openSort() }
     fun demoLabels() { firstCard()?.let { Sheets.labels(host, this, listOf(it.note)) { } } }
     /** A card carried over another's middle long enough that the other glows, ready to merge. */

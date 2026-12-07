@@ -348,10 +348,11 @@ class TouchLight {
     }
 }
 
-class Glass(private val radius: Float, private val density: Float, fill: Int? = null, private val depth: Depth = Depth.PANEL) : Drawable(), Lit {
+class Glass(var radius: Float, private val density: Float, fill: Int? = null, private val depth: Depth = Depth.PANEL) : Drawable(), Lit {
     override val touch = TouchLight()
     enum class Depth { WELL, PANEL, FLOAT }
 
+    private val fixedFill: Int? = fill
     private val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = fill ?: when (depth) {
             Depth.WELL -> Retro.withAlpha(Color.BLACK, 0.30f)
@@ -359,7 +360,9 @@ class Glass(private val radius: Float, private val density: Float, fill: Int? = 
             Depth.FLOAT -> Retro.withAlpha(Retro.CHIP, 0.96f)
         }
     }
-    private val grain = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = noise(); alpha = if (depth == Depth.WELL) 10 else 16 }
+    // Frost's fine grain, as Pane's glass has it.
+    private val grain = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = noise(); alpha = if (depth == Depth.WELL) 10 else 26 }
+    private val veil = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = density }
     private val glint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.3f * density }
     private val shade = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -409,9 +412,9 @@ class Glass(private val radius: Float, private val density: Float, fill: Int? = 
                 val strong = depth == Depth.FLOAT
                 if (fixedRim == null) rim.shader = android.graphics.LinearGradient(0f, top, 0f, top + h,
                     intArrayOf(Retro.withAlpha(Retro.INK, if (strong) 0.16f else 0.10f), Retro.withAlpha(Retro.INK, 0.04f)), null, Shader.TileMode.CLAMP)
-                // Bloom's glint: a little light catching the top edge, fading down.
-                glint.shader = android.graphics.LinearGradient(0f, top, 0f, top + minOf((if (strong) 34f else 60f) * density, h),
-                    intArrayOf(Retro.withAlpha(Color.WHITE, if (strong) 0.20f else 0.12f), clear), null, Shader.TileMode.CLAMP)
+                // Pane's glint: light catching the top edge, fading down its sides.
+                glint.shader = android.graphics.LinearGradient(0f, top, 0f, top + minOf((if (strong) 70f else 90f) * density, h),
+                    intArrayOf(Retro.withAlpha(Color.WHITE, if (strong) 0.40f else 0.30f), clear), null, Shader.TileMode.CLAMP)
             }
         }
         val g = glow
@@ -432,7 +435,21 @@ class Glass(private val radius: Float, private val density: Float, fill: Int? = 
         val rr = if (flatBottom) radius else minOf(radius, r.height() / 2f)
         if (flatBottom) r.bottom += rr
         if (builtTop != bounds.top || builtH != bounds.height() || builtLeft != bounds.left || builtW != bounds.width()) build()
-        c.drawRoundRect(r, rr, rr, bg)
+        // Over a sky: frost (the sky behind, blurred) under a dark veil, a breath of light over it.
+        // Elsewhere: the plain glass colour.
+        val frosted = depth != Depth.WELL && Frost.draw(c, callback as? android.view.View, r, rr, bg.alpha)
+        val ff = fixedFill
+        if (frosted && ff != null) {
+            // A sheet or menu: frost under most of its own colour, to read easily over anything.
+            veil.color = Retro.withAlpha(ff, 0.78f * (bg.alpha / 255f))
+            c.drawRoundRect(r, rr, rr, veil)
+        } else if (frosted) {
+            val k = bg.alpha / 255f
+            veil.color = Retro.withAlpha(Retro.BG, (if (depth == Depth.FLOAT) 0.30f else 0.40f) * k)
+            c.drawRoundRect(r, rr, rr, veil)
+            veil.color = Retro.withAlpha(Retro.INK, (if (depth == Depth.FLOAT) 0.075f else 0.05f) * k)
+            c.drawRoundRect(r, rr, rr, veil)
+        } else c.drawRoundRect(r, rr, rr, bg)
         if (glow != null) c.drawRoundRect(r, rr, rr, light)
         c.drawRoundRect(r, rr, rr, grain)
         if (depth == Depth.WELL) c.drawRoundRect(r, rr, rr, shade)
@@ -578,4 +595,84 @@ class Backdrop : Drawable() {
     override fun setColorFilter(colorFilter: ColorFilter?) {}
     @Deprecated("Deprecated in Java")
     override fun getOpacity(): Int = PixelFormat.OPAQUE
+}
+
+/**
+ * Pane's frosted glass, as Chime has it: a sky behind a screen drawn again a quarter size, blurred, a
+ * little grey and dimmed, and shown through each panel lined up with what's behind it. Where nothing has
+ * registered a sky, panels are their plain glass.
+ */
+class Frost(private val sky: android.view.View) {
+    private val node = android.graphics.RenderNode("frost")
+    private var ready = false
+
+    /** The sky drew itself into [skyNode]: the frost follows it, small. */
+    fun update(skyNode: android.graphics.RenderNode) {
+        val sw = (sky.width / SMALL).coerceAtLeast(1)
+        val sh = (sky.height / SMALL).coerceAtLeast(1)
+        node.setPosition(0, 0, sw, sh)
+        if (!ready) { node.setRenderEffect(effect); ready = true }
+        val c = node.beginRecording()
+        c.drawColor(Retro.BG)
+        c.scale(1f / SMALL, 1f / SMALL)
+        c.drawRenderNode(skyNode)
+        node.endRecording()
+    }
+
+    companion object {
+        private const val SMALL = 4
+        private val skies = ArrayList<Frost>(2)
+        private val a = IntArray(2)
+        private val clip = android.graphics.Path()
+
+        fun add(f: Frost) { if (f !in skies) skies.add(f) }
+        fun remove(f: Frost) { skies.remove(f) }
+
+        /** Made once: the blur and the frosted colour (Pane's: less colour, a little darker). */
+        private val effect: android.graphics.RenderEffect by lazy {
+            val blur = android.graphics.RenderEffect.createBlurEffect(7f, 7f, Shader.TileMode.CLAMP)
+            val tone = android.graphics.ColorMatrix().apply {
+                setSaturation(0.6f)
+                postConcat(android.graphics.ColorMatrix(floatArrayOf(
+                    0.78f, 0f, 0f, 0f, 10f,
+                    0f, 0.78f, 0f, 0f, 9f,
+                    0f, 0f, 0.78f, 0f, 8f,
+                    0f, 0f, 0f, 1f, 0f,
+                )))
+            }
+            android.graphics.RenderEffect.createColorFilterEffect(android.graphics.ColorMatrixColorFilter(tone), blur)
+        }
+
+        /** Draws the frost behind [host] into its rounded shape [r]; false where there's no sky behind it. */
+        fun draw(c: Canvas, host: android.view.View?, r: RectF, radius: Float, alpha: Int): Boolean {
+            if (host == null || !c.isHardwareAccelerated || alpha < 4 || skies.isEmpty()) return false
+            // The sky of the screen the panel is on (home's, or the alarm editor's), and where the panel
+            // sits on it as laid out (not where a slide or an entrance has it for now: the frost is
+            // recorded once, so it lines up once everything is at rest).
+            var x = 0
+            var y = 0
+            var v: android.view.View = host
+            var found: Frost? = null
+            while (true) {
+                val p = v.parent as? android.view.View ?: break
+                x += v.left; y += v.top
+                x -= p.scrollX; y -= p.scrollY
+                v = p
+                found = skies.firstOrNull { it.sky.parent === p }
+                if (found != null) break
+            }
+            val f = found ?: return false
+            a[0] = x - f.sky.left; a[1] = y - f.sky.top
+            val n = c.save()
+            clip.reset()
+            clip.addRoundRect(r, radius, radius, android.graphics.Path.Direction.CW)
+            c.clipPath(clip)
+            if (alpha < 255) c.saveLayerAlpha(r, alpha)
+            c.translate(-a[0].toFloat(), -a[1].toFloat())
+            c.scale(SMALL.toFloat(), SMALL.toFloat())
+            c.drawRenderNode(f.node)
+            c.restoreToCount(n)
+            return true
+        }
+    }
 }
