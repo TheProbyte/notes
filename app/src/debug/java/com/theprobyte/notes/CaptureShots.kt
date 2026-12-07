@@ -64,8 +64,35 @@ object CaptureShots {
         }, 320 * h)
     }
 
+    /** Reminders in 40 minutes, 5 hours and 13 hours, for the day's arc behind Reminders. */
+    private fun seedArc(a: MainActivity) {
+        val now = System.currentTimeMillis()
+        val h = 3600_000L
+        val want = listOf("Water the plants" to 40 * 60_000L, "Call mum" to 5 * h, "Bins out" to 13 * h)
+        for ((title, ahead) in want) {
+            val n = Store.all().firstOrNull { it.title == title } ?: Note(title = title).also { it.isReminder = true; it.created = now - 30 * h }
+            n.remindAt = now + ahead
+            n.edited = now - 20 * h
+            Store.put(a, n, touch = false)
+        }
+    }
+
     /** True if [shot] is one of these. */
     fun go(a: MainActivity, shot: String): Boolean {
+        when (shot) {
+            // The light behind the board with no coloured notes on it: the hour's own, here late evening.
+            "board_plain" -> { val b = board(a); b.postDelayed({ b.demoLight(22f, true) }, 700); return true }
+            // The day's arc behind Reminders: the sun at now, what's due along it, one under an hour away; and at night.
+            "reminders_arc", "reminders_arc_night" -> {
+                seed(a); seedArc(a)
+                val b = board(a)
+                b.postDelayed({ b.demoPlace("reminders"); b.demoLight(if (shot == "reminders_arc") 10.5f else 22.5f, false) }, 500)
+                return true
+            }
+            // Rings behind a note from the stop button while it records, and from a voice note while it plays.
+            "voice_rings" -> { open(a, "Song idea") { it.demoRecord(); it.postDelayed({ it.demoRings(0.75f, false) }, 400) }; return true }
+            "voice_playing" -> { open(a, "Song idea") { it.demoRings(0.6f, true) }; return true }
+        }
         when (shot) {
             "put_in", "recording_notify", "reminders_due", "overdue_note", "month_grid", "repeat_days", "plus_today", "plus_templates", "templates" -> seed(a)
             else -> return false
