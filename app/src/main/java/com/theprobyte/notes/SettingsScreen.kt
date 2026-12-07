@@ -135,7 +135,7 @@ object SettingsUi {
         Buzz.buzz(v, Buzz.Kind.SOFT)
     }
 
-    fun ago(t: Long): String = if (t <= 0L) "never" else android.text.format.DateUtils.getRelativeTimeSpanString(t).toString().lowercase()
+    fun ago(t: Long): String = if (t <= 0L) "never" else Ago.say(t)
 }
 
 /** A line drawing from [Glyphs], in one colour, for a Settings tile. */
