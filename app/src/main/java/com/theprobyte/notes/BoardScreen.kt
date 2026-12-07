@@ -213,6 +213,9 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         col.addView(answerCard, Ui.lp(bottom = (12 * d).toInt()).apply { leftMargin = (4 * d).toInt(); rightMargin = (4 * d).toInt() })
         col.addView(grid, Ui.lp())
         col.addView(emptyMark, Ui.lp(top = (70 * d).toInt()))
+        emptyMark.setOnClickListener {
+            if (emptyMark.asks) { Buzz.buzz(it, Buzz.Kind.TICK); if (filter.place == Filter.Place.REMINDERS) newReminder() else newNote("text") }
+        }
         col.addView(empty, Ui.lp(top = (14 * d).toInt()).apply { leftMargin = (30 * d).toInt(); rightMargin = (30 * d).toInt() })
         grid.columns = columns()
         // A card being moved can be carried past the board's edges.
@@ -796,6 +799,10 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         empty.text = when {
             filter.searching -> "Nothing matches that"
             filter.place == Filter.Place.TRASH -> "Nothing in the trash. What you delete rests here for 7 days"
+        // Where a tap can fill the place, the mark asks for it: lit, with a small + (as in Chime).
+        val asks = !filter.searching && !linking && (filter.place == Filter.Place.ALL || filter.place == Filter.Place.REMINDERS)
+        if (emptyMark.asks != asks) emptyMark.asks = asks
+        emptyMark.contentDescription = if (asks) (if (filter.place == Filter.Place.REMINDERS) "New reminder" else "New note") else null
             filter.place == Filter.Place.ARCHIVE -> "Nothing archived. Swipe a card sideways to archive it"
             filter.place == Filter.Place.REMINDERS -> "No reminders. Tap + for one, or set one in a note's panel"
             filter.place == Filter.Place.LABEL -> "Nothing labelled ${filter.label} yet"

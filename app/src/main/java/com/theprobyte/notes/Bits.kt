@@ -373,6 +373,9 @@ class EmptyMark(ctx: Context) : View(ctx) {
     var glyph = Glyphs.G.NOTE
         set(v) { if (field != v) { field = v; invalidate() } }
 
+    /** A mark that makes something (an empty room's): lit in the accent, a small + on it, pressed like a button. */
+    var asks = false
+        set(v) { field = v; if (v) Ui.pressable(this, 0.9f); isClickable = v; invalidate() }
     /** Swells into place (on the bloom spring). */
     fun breathe() {
         run?.cancel()
@@ -397,9 +400,27 @@ class EmptyMark(ctx: Context) : View(ctx) {
         well.strokeWidth = 1f * d
         well.color = Retro.withAlpha(Retro.INK, 0.08f)
         c.drawCircle(cx, cy, 38 * d, well)
-        line.color = Retro.withAlpha(Retro.DIM, 0.9f)
+        if (asks) {
+            well.style = Paint.Style.FILL
+            well.color = Retro.withAlpha(Retro.MUSTARD, 0.13f)
+            c.drawCircle(cx, cy, 38 * d, well)
+            well.style = Paint.Style.STROKE
+            well.color = Retro.withAlpha(Retro.MUSTARD, 0.45f)
+            c.drawCircle(cx, cy, 38 * d, well)
+        }
+        line.color = if (asks) Retro.INK else Retro.withAlpha(Retro.DIM, 0.9f)
         line.strokeWidth = 1.8f * d
         Glyphs.draw(c, glyph, cx, cy, 34 * d, line)
         c.restore()
+        if (asks) {
+            // The small + at its lower right says a tap makes one.
+            val bx = cx + 27 * d; val by = cy + 27 * d
+            well.style = Paint.Style.FILL
+            well.color = Retro.MUSTARD
+            c.drawCircle(bx, by, 12 * d, well)
+            line.color = Lens.on(Retro.MUSTARD)
+            line.strokeWidth = 2f * d
+            Glyphs.draw(c, Glyphs.G.PLUS, bx, by, 14 * d, line)
+        }
     }
 }
