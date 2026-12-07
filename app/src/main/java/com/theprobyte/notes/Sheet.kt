@@ -128,7 +128,7 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
         dock.isClickable = true
         addView(dock, LayoutParams(Ui.MATCH, Ui.WRAP, Gravity.BOTTOM))
         // The frost is redrawn as the content moves under it.
-        scroll.viewTreeObserver.addOnScrollChangedListener { if (frosted) invalidate() }
+        scroll.onScrolled { if (frosted) invalidate() }
     }
 
     // ---- The frosted dock ----
@@ -150,7 +150,10 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
         var glass = android.graphics.RenderEffect.createBlurEffect(r, r, android.graphics.Shader.TileMode.CLAMP)
         // Liquid glass: each button bends the frost at its edges (see [LiquidGlass]).
         LiquidGlass.shader()?.let { sh ->
-            for (i in 0 until LiquidGlass.MAX) sh.setFloatUniform("rect$i", shapes[i * 4], shapes[i * 4 + 1], shapes[i * 4 + 2], shapes[i * 4 + 3])
+            for (i in 0 until LiquidGlass.MAX) {
+                sh.setFloatUniform("rect$i", shapes[i * 4], shapes[i * 4 + 1], shapes[i * 4 + 2], shapes[i * 4 + 3])
+                sh.setFloatUniform("w$i", shapes[LiquidGlass.MAX * 4 + i])
+            }
             sh.setFloatUniform("band", 11 * d)
             sh.setFloatUniform("bend", 16 * d)
             glass = android.graphics.RenderEffect.createChainEffect(android.graphics.RenderEffect.createRuntimeShaderEffect(sh, "content"), glass)
@@ -159,9 +162,10 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
         return android.graphics.RenderEffect.createBlendModeEffect(glass, mask, android.graphics.BlendMode.DST_IN)
     }
 
-    // Where the dock's glass buttons are, in the frost's own pixels (left, top, right, bottom each).
-    private val shapes = FloatArray(LiquidGlass.MAX * 4)
-    private val shapesWere = FloatArray(LiquidGlass.MAX * 4)
+    // Where the dock's glass buttons are, in the frost's own pixels (left, top, right, bottom each), then
+    // how much each shows (a row fading out bends the frost less and less, rather than stopping at once).
+    private val shapes = FloatArray(LiquidGlass.MAX * 5)
+    private val shapesWere = FloatArray(LiquidGlass.MAX * 5)
     private val at = android.graphics.Rect()
     private var found = 0
 
@@ -170,15 +174,17 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
         if (LiquidGlass.shader() == null) return false
         java.util.Arrays.fill(shapes, 0f)
         found = 0
-        look(dock, off)
+        look(dock, off, 1f)
         val moved = !shapes.contentEquals(shapesWere)
         if (moved) shapes.copyInto(shapesWere)
         return moved
     }
 
-    private fun look(v: View, off: Int) {
-        // A button fading away (the + under the opening search field) stops bending the frost.
-        if (found >= LiquidGlass.MAX || v.visibility != View.VISIBLE || v.alpha < 0.4f) return
+    private fun look(v: View, off: Int, seen: Float) {
+        // A button fading away (the + under the opening search field, a dock row giving way to another)
+        // bends the frost as much as it shows, so its glass fades with it.
+        val a = seen * v.alpha
+        if (found >= LiquidGlass.MAX || v.visibility != View.VISIBLE || a < 0.02f) return
         if ((v is Lit && v !is ViewGroup) || v.background is Lens) {
             if (v.width > 0 && v.height > 0) {
                 at.set(0, 0, v.width, v.height)
@@ -187,11 +193,13 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
                 shapes[found * 4 + 1] = (at.top + off).toFloat()
                 shapes[found * 4 + 2] = at.right.toFloat()
                 shapes[found * 4 + 3] = (at.bottom + off).toFloat()
+                // Quantised, so a fade asks for a new effect only when the difference shows.
+                shapes[LiquidGlass.MAX * 4 + found] = Math.round(a * 20f) / 20f
                 found++
             }
             return
         }
-        if (v is ViewGroup) for (i in 0 until v.childCount) look(v.getChildAt(i), off)
+        if (v is ViewGroup) for (i in 0 until v.childCount) look(v.getChildAt(i), off, a)
     }
 
     /** How much of the frost under the dock shows (a glass page fades it in and out with its dock). */
@@ -266,7 +274,6 @@ class Page(ctx: Context, bottomAlign: Boolean = true) : FrameLayout(ctx) {
  * an end bounces a little. [onPull] hears how far past the top it's pulled, and when it's let go.
  */
 open class SpringScroll(ctx: Context) : ScrollView(ctx) {
-    private val d = resources.displayMetrics.density
     /** What it holds is at least as tall as the room it shows (above its padding, so above the dock). */
     var fills = false
 
@@ -278,6 +285,11 @@ open class SpringScroll(ctx: Context) : ScrollView(ctx) {
         }
         super.onMeasure(w, h)
     }
+
+    /** Told each time it scrolls (its own, so they go with it: the window's would outlive the screen). */
+    private val heard = ArrayList<() -> Unit>()
+    fun onScrolled(f: () -> Unit) { heard.add(f) }
+    private val d = resources.displayMetrics.density
     private val slop = android.view.ViewConfiguration.get(ctx).scaledTouchSlop
     private var downX = 0f
     private var downY = 0f
@@ -316,6 +328,74 @@ open class SpringScroll(ctx: Context) : ScrollView(ctx) {
     // leaves View's extent at the whole height, so canScrollVertically said "the end" a dock's height early:
     // a slow drag stopped with the last card under the dock and gave like rubber there (only flings got by).
     override fun computeVerticalScrollExtent(): Int = (height - paddingTop - paddingBottom).coerceAtLeast(0)
+
+    // ---- The bar on the right of a long page: shows while it scrolls, and can be held and dragged ----
+
+    private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val barRect = RectF()
+    /** Showing (0 to 1) and held (0 to 1). */
+    private val barK = Motion.text(0f)
+    private val grabK = Motion.pop(0f)
+    private var barRun: Motion.Runner? = null
+    private var grabRun: Motion.Runner? = null
+    private var grabbing = false
+    private var grabFrom = 0f
+    private var grabTop = 0f
+    private val hideBar = Runnable { if (!grabbing) bar(false) }
+
+    /** A page worth a bar: more than 2 and a half screens of it. */
+    private fun long(): Boolean { val c = getChildAt(0) ?: return false; return c.height > (height - paddingTop - paddingBottom) * 2.5f }
+    private fun range(): Int { val c = getChildAt(0) ?: return 0; return (c.height - (height - paddingTop - paddingBottom)).coerceAtLeast(0) }
+    private fun trackTop() = paddingTop + 18 * d
+    private fun trackBottom() = height - paddingBottom - 14 * d
+    private fun thumbLen(): Float {
+        val c = getChildAt(0) ?: return 0f
+        val track = trackBottom() - trackTop()
+        return (track * (height - paddingTop - paddingBottom) / c.height.coerceAtLeast(1)).coerceIn(52 * d, track * 0.5f)
+    }
+    /** Where the thumb's top is, in the page's own coordinates (not scrolled). */
+    private fun thumbAt(): Float {
+        val r = range()
+        val k = if (r > 0) (scrollY.toFloat() / r).coerceIn(0f, 1f) else 0f
+        return trackTop() + (trackBottom() - trackTop() - thumbLen()) * k
+    }
+
+    /** For screenshots: the bar showing and held, as under a thumb. */
+    fun demoBar() { removeCallbacks(hideBar); barRun?.cancel(); grabRun?.cancel(); barK.snap(1f); grabK.snap(1f); invalidate() }
+
+    private fun bar(on: Boolean) {
+        if ((barK.target == 1f) == on && barRun != null) return
+        barRun?.cancel()
+        barK.to(if (on) 1f else 0f)
+        barRun = Motion.run(this, barK, { invalidate() }, { barRun = null })
+    }
+
+    private fun grab(on: Boolean) {
+        grabRun?.cancel()
+        grabK.to(if (on) 1f else 0f)
+        grabRun = Motion.run(this, grabK, { invalidate() }, { grabRun = null })
+    }
+
+    /** A touch on the thumb (a little room around it, it's thin), while it shows. */
+    private fun onThumb(x: Float, y: Float): Boolean {
+        if (barK.value < 0.4f || !long() || rest > 0f) return false
+        val t = thumbAt()
+        return x > width - 34 * d && y > t - 18 * d && y < t + thumbLen() + 18 * d
+    }
+
+    override fun draw(c: Canvas) {
+        super.draw(c)
+        val k = barK.value.coerceIn(0f, 1f)
+        if (k <= 0.01f || !long()) return
+        val g = grabK.value.coerceAtLeast(0f)
+        val w = 4 * d + 4 * d * g
+        val right = width - 5 * d
+        val top = scrollY + thumbAt()
+        barRect.set(right - w, top, right, top + thumbLen())
+        // Glass: quiet while it shows, brighter in the hand.
+        barPaint.color = Retro.withAlpha(Retro.INK, (0.24f + 0.3f * g) * k)
+        c.drawRoundRect(barRect, w / 2, w / 2, barPaint)
+    }
 
     /**
      * Where the page scrolls to show something (the line you're typing on, a field you tapped): never
@@ -386,6 +466,8 @@ open class SpringScroll(ctx: Context) : ScrollView(ctx) {
     }
 
     override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+        // The bar held: the page is the thumb's, not the rows'.
+        if (e.actionMasked == MotionEvent.ACTION_DOWN && onThumb(e.x, e.y)) return true
         if (e.actionMasked == MotionEvent.ACTION_DOWN) { downX = e.x; downY = e.y; lastY = e.y; touching = true }
         // Something that can't scroll still gives when it's dragged (and lowered, it's moved, not scrolled).
         if ((!canMove() || over != 0f) && e.actionMasked == MotionEvent.ACTION_MOVE) {
@@ -396,8 +478,35 @@ open class SpringScroll(ctx: Context) : ScrollView(ctx) {
         return super.onInterceptTouchEvent(e)
     }
 
+    /** The thumb follows the finger, the page with it: the whole page in one drag. */
+    private fun dragBar(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                grabbing = true; grabFrom = e.y; grabTop = thumbAt()
+                removeCallbacks(hideBar)
+                back?.cancel(); back = null
+                fling(0)
+                parent?.requestDisallowInterceptTouchEvent(true)
+                Buzz.buzz(this, Buzz.Kind.TICK)
+                grab(true)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val span = trackBottom() - trackTop() - thumbLen()
+                val k = if (span > 0f) ((grabTop + e.y - grabFrom - trackTop()) / span).coerceIn(0f, 1f) else 0f
+                scrollTo(0, (k * range()).toInt())
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                grabbing = false
+                grab(false)
+                postDelayed(hideBar, 1200L)
+            }
+        }
+        return true
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (grabbing || (e.actionMasked == MotionEvent.ACTION_DOWN && onThumb(e.x, e.y))) return dragBar(e)
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 touching = true
@@ -491,6 +600,9 @@ open class SpringScroll(ctx: Context) : ScrollView(ctx) {
     // A fling that reaches an end bounces off it a little, as fast as it was going.
     override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
         super.onScrollChanged(l, t, oldl, oldt)
+        for (f in heard) f()
+        // A long page: the bar shows while it moves, and goes a moment after.
+        if (t != oldt && long()) { bar(true); removeCallbacks(hideBar); if (!grabbing) postDelayed(hideBar, 1200L) }
         val now = System.nanoTime()
         val dt = (now - lastT) / 1e9f
         if (dt in 0.001f..0.1f) flingV = (t - lastScroll) / dt
@@ -853,6 +965,8 @@ class HoldPill(ctx: Context, text: String, private val accent: Int, private val 
 /** Something opened by holding (see [Hold]) that follows the same finger until it lifts. */
 interface Held {
     fun track(rawX: Float, rawY: Float, up: Boolean)
+    /** The touch was taken away (the list scrolled, say): stop without choosing anything. */
+    fun cancel() {}
 }
 
 /**
@@ -861,7 +975,8 @@ interface Held {
  */
 object Hold {
     @SuppressLint("ClickableViewAccessibility")
-    fun attach(v: View, open: (Float, Float) -> Held?) {
+    /** [tap]: a tap opens it too (things whose details are all there is to them). */
+    fun attach(v: View, tap: Boolean = false, open: (Float, Float) -> Held?) {
         val slop = ViewConfiguration.get(v.context).scaledTouchSlop
         var held: Held? = null
         var fired = false
@@ -881,31 +996,30 @@ object Hold {
                 MotionEvent.ACTION_DOWN -> {
                     held = null; fired = false
                     downX = e.rawX; downY = e.rawY; lastX = e.rawX; lastY = e.rawY
-                    Motion.squeeze(v, 0.9f)
-                    Press.light(v, e.x, e.y, true)
+                    Press.down(v, e.x, e.y, 0.9f)
                     v.postDelayed(fire, Motion.HOLD_MS)
                 }
                 MotionEvent.ACTION_MOVE -> {
                     lastX = e.rawX; lastY = e.rawY
                     val h = held
                     if (h != null) h.track(e.rawX, e.rawY, false)
-                    else if (!fired && kotlin.math.hypot(e.rawX - downX, e.rawY - downY) > slop) { v.removeCallbacks(fire); Motion.squeeze(v, 1f) }
+                    else if (!fired && kotlin.math.hypot(e.rawX - downX, e.rawY - downY) > slop) { v.removeCallbacks(fire); Press.up(v, e.x, e.y, false) }
                 }
                 MotionEvent.ACTION_UP -> {
                     v.removeCallbacks(fire)
-                    Press.light(v, e.x, e.y, false)
                     val h = held
+                    Press.up(v, e.x, e.y, h == null && !fired && kotlin.math.hypot(e.rawX - downX, e.rawY - downY) <= slop)
                     if (h != null) h.track(e.rawX, e.rawY, true)
                     else if (!fired) {
-                        Motion.squeeze(v, 1f)
-                        if (kotlin.math.hypot(e.rawX - downX, e.rawY - downY) <= slop) v.performClick()
+                        if (kotlin.math.hypot(e.rawX - downX, e.rawY - downY) <= slop) {
+                            if (tap) { Buzz.buzz(v, Buzz.Kind.TICK); open(e.rawX, e.rawY) } else v.performClick()
+                        }
                     }
                     held = null
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     v.removeCallbacks(fire)
-                    Press.light(v, e.x, e.y, false)
-                    Motion.squeeze(v, 1f)
+                    Press.up(v, e.x, e.y, false)
                     held = null
                 }
             }
@@ -925,7 +1039,8 @@ object Hold {
  */
 class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private val note: (String) -> Unit,
               private val onClosed: () -> Unit = {}, tiles: List<Row> = emptyList(),
-              private val beside: Boolean = false, private val grid: Boolean = false) : FrameLayout(ctx), Held {
+              private val beside: Boolean = false, private val grid: Boolean = false,
+              header: View? = null) : FrameLayout(ctx), Held {
     /** [detail] is said quietly on the right (a count); [on] is where you are now; [gap] draws a rule above it. */
     class Row(val label: String, val glyph: Glyphs.G, val color: Int = Retro.INK, val holdMs: Long = 0L,
               val detail: String? = null, val on: Boolean = false, val gap: Boolean = false, val run: () -> Unit)
@@ -952,6 +1067,14 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
         // Nearly solid: whatever is under it (cards, words) mustn't read through the rows.
         card.background = Glass(24 * d, d, Retro.withAlpha(Retro.SHEET, 0.985f), Glass.Depth.FLOAT)
         card.setPadding((6 * d).toInt(), (6 * d).toInt(), (6 * d).toInt(), (6 * d).toInt())
+        // Held for details: what there is to know about it at the top, what can be done under it.
+        if (header != null) {
+            card.addView(header, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
+            lines.add(header)
+            if (rows.isNotEmpty() || tiles.isNotEmpty()) card.addView(View(ctx).apply { setBackgroundColor(Retro.withAlpha(Retro.INK, 0.08f)) }, LinearLayout.LayoutParams(Ui.MATCH, d.toInt().coerceAtLeast(1)).apply {
+                topMargin = (2 * d).toInt(); bottomMargin = (4 * d).toInt(); leftMargin = (14 * d).toInt(); rightMargin = (14 * d).toInt()
+            })
+        }
         if (tiles.isNotEmpty()) {
             val strip = Ui.hbox(ctx)
             strip.clipChildren = false
@@ -979,11 +1102,11 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
         val groups = if (!grid) emptyList() else rows.fold(ArrayList<ArrayList<Row>>()) { acc, r ->
             if (acc.isEmpty() || r.gap) acc.add(ArrayList()); acc.last().add(r); acc
         }
-        fun rule() = View(ctx).apply { setBackgroundColor(Retro.withAlpha(Retro.INK, 0.08f)) }
         if (grid) for ((g, group) in groups.withIndex()) for ((p, pair) in group.chunked(2).withIndex()) {
-            if (g > 0 && p == 0) into.addView(rule(), LinearLayout.LayoutParams(Ui.MATCH, d.toInt().coerceAtLeast(1)).apply {
-                topMargin = (4 * d).toInt(); bottomMargin = (4 * d).toInt(); leftMargin = (14 * d).toInt(); rightMargin = (14 * d).toInt()
-            })
+            if (g > 0 && p == 0) into.addView(View(ctx).apply { setBackgroundColor(Retro.withAlpha(Retro.INK, 0.08f)) },
+                LinearLayout.LayoutParams(Ui.MATCH, d.toInt().coerceAtLeast(1)).apply {
+                    topMargin = (4 * d).toInt(); bottomMargin = (4 * d).toInt(); leftMargin = (14 * d).toInt(); rightMargin = (14 * d).toInt()
+                })
             val line = Ui.hbox(ctx)
             for (r in pair) {
                 val v = MenuRow(ctx, r, note, compact = true) { close(); r.run() }
@@ -994,8 +1117,10 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
             into.addView(line, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
             if (!many) lines.add(line)
         }
-        else for (r in rows) {
-            if ((r.holdMs > 0 || r.gap) && into.childCount > 0) {
+        else for ((i, r) in rows.withIndex()) {
+            // Never a second rule straight under the tiles' own.
+            val underTiles = i == 0 && into === card && tiles.isNotEmpty()
+            if ((r.holdMs > 0 || r.gap) && into.childCount > 0 && !underTiles) {
                 val rule = View(ctx).apply { setBackgroundColor(Retro.withAlpha(Retro.INK, 0.08f)) }
                 into.addView(rule, LinearLayout.LayoutParams(Ui.MATCH, d.toInt().coerceAtLeast(1)).apply {
                     topMargin = (4 * d).toInt(); bottomMargin = (4 * d).toInt(); leftMargin = (14 * d).toInt(); rightMargin = (14 * d).toInt()
@@ -1015,7 +1140,7 @@ class MenuPop(ctx: Context, private val anchor: View, rows: List<Row>, private v
             lines.add(sv)
         }
         card.alpha = 0f
-        addView(card, LayoutParams(((if (grid) 320 else if (tiles.isEmpty()) 232 else 292) * d).toInt(), Ui.WRAP))
+        addView(card, LayoutParams(((if (grid) 320 else if (header != null) 300 else if (tiles.isEmpty()) 232 else 292) * d).toInt(), Ui.WRAP))
     }
 
     /** Opens over [parent] (a full-screen layer), springing out of the anchor. */
@@ -1277,6 +1402,12 @@ object LiquidGlass {
         uniform float4 rect3;
         uniform float4 rect4;
         uniform float4 rect5;
+        uniform float w0;
+        uniform float w1;
+        uniform float w2;
+        uniform float w3;
+        uniform float w4;
+        uniform float w5;
         uniform float band;
         uniform float bend;
 
@@ -1301,7 +1432,7 @@ object LiquidGlass {
         }
 
         half4 main(float2 p) {
-            float2 off = pull(p, rect0) + pull(p, rect1) + pull(p, rect2) + pull(p, rect3) + pull(p, rect4) + pull(p, rect5);
+            float2 off = pull(p, rect0) * w0 + pull(p, rect1) * w1 + pull(p, rect2) * w2 + pull(p, rect3) * w3 + pull(p, rect4) * w4 + pull(p, rect5) * w5;
             if (off.x == 0.0 && off.y == 0.0) return content.eval(p);
             half4 g = content.eval(p + off);
             half r = content.eval(p + off * 1.35).r;
