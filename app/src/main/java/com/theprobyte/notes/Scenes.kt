@@ -385,6 +385,6 @@ class VoiceScene(ctx: Context, screen: Screen, private val from: () -> View?) : 
         val toneB = Retro.blend(Retro.ORANGE, Retro.blend(Retro.TEAL, Retro.INK, 0.35f), k)
         val soft = a * p * (1f - 0.3f * k)
         sky.soft(c, x, y, 230 * d, toneA, (0.03f + 0.05f * lv) * soft)
-        sky.rings(c, x, y, 30 * d, maxOf(width, height) * 0.85f, phase, 5, toneA, toneB, (0.07f + 0.15f * lv) * soft)
+        sky.rings(c, x, y, 30 * d, maxOf(width, height) * 0.85f, phase, 5, toneA, toneB, (0.1f + 0.18f * lv) * soft)
     }
 }
