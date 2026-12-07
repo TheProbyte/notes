@@ -403,7 +403,8 @@ class Toggle(ctx: Context, on: Boolean, private val onChange: (Boolean) -> Unit)
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val r = RectF()
     private val spring = Spring(if (on) 1f else 0f)
-    private var last = 0L
+    // The phone's animation speed counts here too: with animations off, the knob is simply across.
+    private val clock = Motion.Clock()
     var on = on
         private set
 
@@ -416,7 +417,7 @@ class Toggle(ctx: Context, on: Boolean, private val onChange: (Boolean) -> Unit)
         if (v == on) return
         on = v
         spring.to(if (v) 1f else 0f)
-        last = 0L
+        clock.rest()
         if (fromUser) {
             Buzz.buzz(this, Buzz.Kind.SOFT)
             onChange(v)
@@ -427,10 +428,7 @@ class Toggle(ctx: Context, on: Boolean, private val onChange: (Boolean) -> Unit)
     override fun onMeasure(w: Int, h: Int) = setMeasuredDimension((52 * d).toInt(), (32 * d).toInt())
 
     override fun onDraw(c: Canvas) {
-        val now = System.nanoTime()
-        val dt = if (last == 0L) 1f / 60f else ((now - last) / 1e9f).coerceAtMost(0.05f)
-        last = now
-        val moving = spring.step(dt, now / 1_000_000)
+        val moving = spring.step(clock.dt(), clock.nowMs)
         val f = spring.value.coerceIn(-0.1f, 1.1f)
         val h = 26 * d
         r.set(3 * d, (height - h) / 2f, width - 3 * d, (height + h) / 2f)
@@ -441,7 +439,7 @@ class Toggle(ctx: Context, on: Boolean, private val onChange: (Boolean) -> Unit)
         val x = r.left + h / 2 + (r.width() - h) * f
         p.color = if (f > 0.5f) Retro.BG else Retro.INK
         c.drawCircle(x, r.centerY(), kr, p)
-        if (moving) postInvalidateOnAnimation() else last = 0L
+        if (moving) postInvalidateOnAnimation() else clock.rest()
     }
 }
 
