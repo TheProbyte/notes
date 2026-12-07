@@ -147,6 +147,12 @@
             </intent-filter>
         </receiver>
         <receiver android:name=".InstallReceiver" android:exported="false" />
+        <!-- Pane's scratchpad, saved as a new note when it closes (only Pane is listened to). -->
+        <receiver android:name=".FromPaneReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="com.theprobyte.notes.FROM_PANE" />
+            </intent-filter>
+        </receiver>
         <receiver android:name=".UpdatedReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
