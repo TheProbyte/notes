@@ -300,6 +300,7 @@ class HoldRound(ctx: Context, private val glyph: Glyphs.G, private val accent: I
         return true
     }
 
+    /** The ring empties from where it got to, quick and straight (the house's leaving spring). */
     private fun drainLater() {
         drain?.cancel()
         val s = Motion.leave(k)
@@ -372,10 +373,10 @@ class EmptyMark(ctx: Context) : View(ctx) {
     private var run: Motion.Runner? = null
     var glyph = Glyphs.G.NOTE
         set(v) { if (field != v) { field = v; invalidate() } }
-
     /** A mark that makes something (an empty room's): lit in the accent, a small + on it, pressed like a button. */
     var asks = false
         set(v) { field = v; if (v) Ui.pressable(this, 0.9f); isClickable = v; invalidate() }
+
     /** Swells into place (on the bloom spring). */
     fun breathe() {
         run?.cancel()
@@ -411,7 +412,6 @@ class EmptyMark(ctx: Context) : View(ctx) {
         line.color = if (asks) Retro.INK else Retro.withAlpha(Retro.DIM, 0.9f)
         line.strokeWidth = 1.8f * d
         Glyphs.draw(c, glyph, cx, cy, 34 * d, line)
-        c.restore()
         if (asks) {
             // The small + at its lower right says a tap makes one.
             val bx = cx + 27 * d; val by = cy + 27 * d

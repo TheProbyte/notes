@@ -327,9 +327,9 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
     private var built = false
 
     // Updates: what it says, and the button (Check, then Update, then its progress).
-    private val updateWords = Ui.text(context, "", 13.5f, Fonts.body, Retro.DIM)
+    private val updateWords = Ui.text(context, "", 13.5f, Fonts.body, Retro.DIM).apply { fontFeatureSettings = "tnum" }
     private val updateRing = RingView(context)
-    private val updateButton = Ui.button(context, "Check for updates", filled = true, glyph = Glyphs.G.DOWNLOAD) { updateTapped() }
+    private val updateButton = Ui.button(context, "Check for updates", filled = true, glyph = Glyphs.G.DOWNLOAD) { updateTapped() }.apply { fontFeatureSettings = "tnum" }
 
     init {
         val head = Ui.vbox(context)

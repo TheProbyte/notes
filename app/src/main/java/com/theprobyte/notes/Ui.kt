@@ -676,6 +676,8 @@ object Press {
     private val springs = java.util.WeakHashMap<View, Spring>()
     private val runs = java.util.WeakHashMap<View, Motion.Runner>()
 
+    private fun lightOf(v: View): TouchLight? = (v as? Lit)?.touch ?: (v.background as? Lit)?.touch
+
     private val waiting = java.util.WeakHashMap<View, Runnable>()
     /** How long a finger rests before the press shows: a scroll passing over is gone by then and lights nothing. */
     private const val WAIT_MS = 90L
@@ -702,8 +704,6 @@ object Press {
         Motion.squeeze(v, 1f)
         light(v, x, y, false)
     }
-
-    private fun lightOf(v: View): TouchLight? = (v as? Lit)?.touch ?: (v.background as? Lit)?.touch
 
     fun light(v: View, x: Float, y: Float, down: Boolean) {
         val l = lightOf(v) ?: return

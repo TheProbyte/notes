@@ -677,6 +677,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         rowsRow.addView(GlyphTap(context, Glyphs.G.CLOSE, Retro.DIM) { rowsList?.clearPicked() }.apply { contentDescription = "Stop picking" },
             LinearLayout.LayoutParams((40 * d).toInt(), (40 * d).toInt()))
         rowsCount = Ui.text(context, "", 14f, Fonts.bodyMedium, Retro.DIM).also {
+            it.fontFeatureSettings = "tnum"
             it.setPadding((2 * d).toInt(), 0, (10 * d).toInt(), 0)
             rowsRow.addView(it, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP))
         }

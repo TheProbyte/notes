@@ -799,16 +799,16 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
                 else -> Glyphs.G.NOTE
             }
         }
+        // Where a tap can fill the place, the mark asks for it: lit, with a small + (as in Chime).
+        val asks = !filter.searching && !linking && (filter.place == Filter.Place.ALL || filter.place == Filter.Place.REMINDERS)
+        if (emptyMark.asks != asks) emptyMark.asks = asks
+        emptyMark.contentDescription = if (asks) (if (filter.place == Filter.Place.REMINDERS) "New reminder" else "New note") else null
         val markWas = emptyMark.visibility == View.VISIBLE
         emptyMark.visibility = empty.visibility
         if (count == 0 && !markWas) emptyMark.breathe()
         empty.text = when {
             filter.searching -> "Nothing matches that"
             filter.place == Filter.Place.TRASH -> "Nothing in the trash. What you delete rests here for 7 days"
-        // Where a tap can fill the place, the mark asks for it: lit, with a small + (as in Chime).
-        val asks = !filter.searching && !linking && (filter.place == Filter.Place.ALL || filter.place == Filter.Place.REMINDERS)
-        if (emptyMark.asks != asks) emptyMark.asks = asks
-        emptyMark.contentDescription = if (asks) (if (filter.place == Filter.Place.REMINDERS) "New reminder" else "New note") else null
             filter.place == Filter.Place.ARCHIVE -> "Nothing archived. Swipe a card sideways to archive it"
             filter.place == Filter.Place.REMINDERS -> "No reminders. Tap + for one, or set one in a note's panel"
             filter.place == Filter.Place.LABEL -> "Nothing labelled ${filter.label} yet"
@@ -1460,17 +1460,10 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         if (on == selectShown) return
         selectShown = on
         if (on && searchOpen && filter.query.isEmpty()) closeSearch()
-        selectRow.visibility = if (on) View.VISIBLE else View.GONE
-        normalRow.visibility = if (on) View.GONE else View.VISIBLE
-        // The places fade rather than vanish, so the dock keeps its height.
-        val showing = if (on) selectRow else normalRow
-        selectRun?.cancel()
-        selectK.snap(0f)
-        selectK.to(1f)
-        selectRun = Motion.run(showing, selectK, { k ->
-            showing.alpha = k.coerceIn(0f, 1f)
-            showing.translationY = 12 * d * (1f - k)
-        }, { selectRun = null })
+        // One row fades through to the other (as in Crate): the old one goes quickly, the new one rises in a
+        // beat later, so the two are never both half there.
+        Motion.show(if (on) normalRow else selectRow, false, quick = true)
+        Motion.show(if (on) selectRow else normalRow, true, lift = 8f, after = 90L, grow = 0.04f)
     }
 
     /** Every note showing on the board, chosen. */
