@@ -652,8 +652,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
     private var vt: android.view.VelocityTracker? = null
     private val holdLater = Runnable {
         held = true
-        Motion.squeeze(this, 1f)
-        Press.light(this, downX, downY, false)
+        Press.up(this, downX, downY, false)
         events.hold(this)
         // From here a move picks it up, rather than scrolling the board.
         canLift = events.canDrag(this)
@@ -672,8 +671,8 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
                 downX = e.x; downY = e.y; sliding = false; held = false; canLift = false; dragging = false
                 downRawX = e.rawX; downRawY = e.rawY
                 vt?.recycle(); vt = android.view.VelocityTracker.obtain(); track(e)
-                Motion.squeeze(this, 0.965f)
-                Press.light(this, e.x, e.y, true)
+                // Lit after a breath (as in Chime): a scroll passing over the board lights no card.
+                Press.down(this, e.x, e.y, 0.965f)
                 postDelayed(holdLater, ViewConfiguration.getLongPressTimeout().toLong())
             }
             MotionEvent.ACTION_MOVE -> {
@@ -692,8 +691,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
                     sliding = true
                     removeCallbacks(holdLater)
                     parent?.requestDisallowInterceptTouchEvent(true)
-                    Press.light(this, e.x, e.y, false)
-                    Motion.squeeze(this, 1f)
+                    Press.up(this, e.x, e.y, false)
                 }
                 if (sliding) {
                     translationX = slideFrom + dx
@@ -709,8 +707,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
             MotionEvent.ACTION_UP -> {
                 removeCallbacks(holdLater)
                 if (dragging) { dragging = false; events.drop(this); return true }
-                Motion.squeeze(this, 1f)
-                Press.light(this, e.x, e.y, false)
+                Press.up(this, e.x, e.y, !sliding && !held && abs(e.x - downX) < slop && abs(e.y - downY) < slop)
                 vt?.computeCurrentVelocity(1000)
                 val vx = vt?.xVelocity ?: 0f
                 if (sliding) {
@@ -726,8 +723,7 @@ class NoteCard(ctx: Context, var note: Note, private val events: Events) : View(
             MotionEvent.ACTION_CANCEL -> {
                 removeCallbacks(holdLater)
                 if (dragging) { dragging = false; events.drop(this); return true }
-                Motion.squeeze(this, 1f)
-                Press.light(this, e.x, e.y, false)
+                Press.up(this, e.x, e.y, false)
                 if (sliding) settle()
             }
         }

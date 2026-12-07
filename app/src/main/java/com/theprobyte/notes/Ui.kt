@@ -83,9 +83,10 @@ object Ui {
     fun pressable(v: View, scale: Float = 0.93f) {
         v.setOnTouchListener { view, e ->
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { Motion.squeeze(view, scale); Press.light(view, e.x, e.y, true) }
+                MotionEvent.ACTION_DOWN -> Press.down(view, e.x, e.y, scale)
                 MotionEvent.ACTION_MOVE -> Press.follow(view, e.x, e.y)
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { Motion.squeeze(view, 1f); Press.light(view, e.x, e.y, false) }
+                MotionEvent.ACTION_UP -> Press.up(view, e.x, e.y, true)
+                MotionEvent.ACTION_CANCEL -> Press.up(view, e.x, e.y, false)
             }
             false
         }
@@ -676,6 +677,33 @@ class LensButton(ctx: Context) : TextView(ctx) {
 object Press {
     private val springs = java.util.WeakHashMap<View, Spring>()
     private val runs = java.util.WeakHashMap<View, Motion.Runner>()
+
+    private val waiting = java.util.WeakHashMap<View, Runnable>()
+    /** How long a finger rests before the press shows: a scroll passing over is gone by then and lights nothing. */
+    private const val WAIT_MS = 90L
+
+    /**
+     * A finger down on [v]: after a moment it presses in to [scale] and the light gathers under it. A scroll
+     * that starts on it cancels it first, so nothing it passes lights up (as in Chime).
+     */
+    fun down(v: View, x: Float, y: Float, scale: Float) {
+        waiting.remove(v)?.let { v.removeCallbacks(it) }
+        val r = Runnable { waiting.remove(v); Motion.squeeze(v, scale); light(v, x, y, true) }
+        waiting[v] = r
+        v.postDelayed(r, WAIT_MS)
+    }
+
+    /** The finger up: a tap too quick to have shown the press gets a short one; a scroll ([tapped] false) none. */
+    fun up(v: View, x: Float, y: Float, tapped: Boolean) {
+        val r = waiting.remove(v)
+        if (r != null) {
+            v.removeCallbacks(r)
+            if (!tapped) return
+            light(v, x, y, true)
+        }
+        Motion.squeeze(v, 1f)
+        light(v, x, y, false)
+    }
 
     private fun lightOf(v: View): TouchLight? = (v as? Lit)?.touch ?: (v.background as? Lit)?.touch
 
