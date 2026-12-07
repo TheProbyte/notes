@@ -203,7 +203,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     init {
         addView(page, LayoutParams(Ui.MATCH, Ui.MATCH))
         val col = page.content
-        col.setPadding((12 * d).toInt(), (30 * d).toInt(), (12 * d).toInt(), (16 * d).toInt())
+        col.setPadding((14 * d).toInt(), (30 * d).toInt(), (14 * d).toInt(), (16 * d).toInt())
         // The title sits low, so the first notes start where a thumb reaches (it scrolls away with them).
         head.gravity = Gravity.BOTTOM
         headFor(false)
