@@ -236,6 +236,9 @@ abstract class Scene(ctx: Context, private val screen: Screen) : View(ctx) {
         wake()
     }
 
+    /** For a background that brings itself in and out (rings only while there's sound): no fade of the whole, no drift on opening. */
+    protected fun present() { shown.snap(1f) }
+
     /** Something changed, or the page arrived: it moves for [ms], then eases to still. */
     fun wake(ms: Long = 5000L) {
         awakeUntil = SystemClock.uptimeMillis() + ms

@@ -222,10 +222,10 @@ class BoardScene(ctx: Context, screen: Screen) : Scene(ctx, screen) {
     /** No colours to light the board: the sky's own colour at this hour, faintly, and stars once it's dark. */
     private fun hourLight(c: Canvas, w: Float, h: Float, t: Float, a: Float) {
         val tone = Sky.hourTone(hour)
-        sky.wash(c, w, h, tone, 0.2f * a, 0.5f)
+        sky.wash(c, w, h, tone, 0.26f * a, 0.5f)
         sky.soft(c, w * 0.86f, inset + h * 0.05f, w * 0.62f, tone, 0.07f * a)
         val dark = Sky.dark(hour)
-        if (dark > 0f) sky.stars(c, w, h, t, a * dark * 0.55f, 34, 0.4f)
+        if (dark > 0f) sky.stars(c, w, h, t, a * dark * 0.55f, 30, 0.3f)
     }
 
     private fun day(c: Canvas, w: Float, h: Float, t: Float, a: Float) {
@@ -235,8 +235,9 @@ class BoardScene(ctx: Context, screen: Screen) : Scene(ctx, screen) {
         if (dark > 0f) sky.stars(c, w, h, t, a * dark * 0.5f, 28, 0.3f)
         val left = 26 * d
         val span = w - 52 * d
-        val base = inset + 132 * d
-        val rise = 62 * d
+        // Clear of the place's name under it.
+        val base = inset + 92 * d
+        val rise = 56 * d
         val key = width.toLong() * 100000L + inset
         if (key != arcFor) {
             arcFor = key
@@ -323,6 +324,8 @@ class VoiceScene(ctx: Context, screen: Screen, private val from: () -> View?) : 
 
     override val lookEvery: Long get() = 80L
     override val busy: Boolean get() = sounding
+
+    init { present() }
 
     // Sound starting or stopping wakes it (Voice tells often while playing: only a change counts).
     private val heard: () -> Unit = {

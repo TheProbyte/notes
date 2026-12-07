@@ -259,6 +259,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         normalRow.minimumHeight = (66 * d).toInt()
         // The usual row and the selecting one sit in one frame and fade through each other.
         dockRows.addView(normalRow, FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP, Gravity.CENTER_VERTICAL))
+        dockRows.minimumHeight = (66 * d).toInt()
         dock.addView(dockRows, Ui.lp())
         emptyTrash.visibility = View.GONE
         // Hold any of the three and its menu opens: slide onto a choice and let go, or lift and tap.
