@@ -29,6 +29,8 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <queries>
+        <!-- Kite, the sibling browser: "search the web" goes there first. -->
+        <package android:name="com.theprobyte.browser" />
         <!-- Taking a photo with the camera app. -->
         <intent>
             <action android:name="android.media.action.IMAGE_CAPTURE" />

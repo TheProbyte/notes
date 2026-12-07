@@ -861,15 +861,18 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
                 Buzz.buzz(this, Buzz.Kind.TICK)
             }
             Answers.Kind.WEB -> {
-                // Handed to the phone's browser or search app: Notes itself sends nothing.
+                // Handed to Kite, Notes' sibling browser, when it's on the phone; else the phone's browser or search app.
+                // Notes itself sends nothing.
                 Buzz.buzz(this, Buzz.Kind.LONG)
                 val web = if (a.label.startsWith("Website")) android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(a.copy))
                 else android.content.Intent(android.content.Intent.ACTION_WEB_SEARCH).putExtra(android.app.SearchManager.QUERY, a.copy)
-                try { host.startActivity(web) }
+                val kite = android.content.Intent(web).setPackage("com.theprobyte.browser")
+                try { host.startActivity(kite) }
+                catch (_: android.content.ActivityNotFoundException) { try { host.startActivity(web) }
                 catch (_: android.content.ActivityNotFoundException) {
                     try { host.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://www.google.com/search?q=" + android.net.Uri.encode(a.copy)))) }
                     catch (_: android.content.ActivityNotFoundException) { host.note("Nothing on the phone opens that") }
-                }
+                } }
             }
             else -> {
                 val cm = context.getSystemService(android.content.ClipboardManager::class.java)

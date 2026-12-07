@@ -36,8 +36,8 @@ code habits. Read this before changing anything.
 
 - Internet is for updates (`Updater`: this repo's GitHub releases) and for a YouTube video you press play on
   (`VideoCard`: only the video's id goes to YouTube, through youtube-nocookie; nothing loads before you press
-  play). Notes never sends a note anywhere. Search's "search the web" hands the typed words to the phone's browser
-  or search app; Notes itself sends nothing.
+  play). Notes never sends a note anywhere. Search's "search the web" hands the typed words to Kite (the sibling
+  browser) when it's on the phone, else the phone's browser or search app; Notes itself sends nothing.
   Voice notes are written out on the phone (`Transcribe`: the offline recognizer only).
 - A locked note (`Locks`) shows nothing but its title on the board and in search, and nothing at all in the widget,
   a notification or the shade (`Shade` never pins one). A time capsule (`Capsule`) is a locked note with an `opensAt`:
