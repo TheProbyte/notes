@@ -766,9 +766,9 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         cards.keys.retainAll(list.map { it.id }.toSet())
         bound.keys.retainAll(cards.keys)
         // Headings and counts.
-        title.text = placeTitle()
         val count = list.size
-        sub.text = when {
+        val name = placeTitle()
+        val says = when {
             linking -> "$lines ${if (lines == 1) "address" else "addresses"} in $count ${plural(count)}"
             filter.searching -> "$count found"
             filter.place == Filter.Place.TRASH -> if (count == 0) "Empty" else "$count ${plural(count)} · each is deleted 7 days after it came here"
@@ -777,7 +777,11 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         }
         showAnswer(count)
         // Only an answer: say where it came from rather than "0 found".
-        answerCard.answer?.let { a -> if (count == 0 && a.kind != Answers.Kind.WEB) sub.text = "Worked out on the phone" }
+        val under = if (count == 0 && answerCard.answer?.let { it.kind != Answers.Kind.WEB } == true) "Worked out on the phone" else says
+        // Another place: its name and count dip out and come back as the new ones, rather than popping.
+        if (builtOnce && selected.isEmpty() && title.text.toString() != name) {
+            Motion.retell(listOf(title, sub)) { if (selected.isEmpty()) title.text = name; sub.text = under }
+        } else { title.text = name; sub.text = under }
         // An answer with nothing found: the answer is enough.
         empty.visibility = if (count == 0 && answerCard.answer == null) View.VISIBLE else View.GONE
         // Each empty place has its own mark, which breathes in as the place empties.
