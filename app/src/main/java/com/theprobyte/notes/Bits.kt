@@ -257,6 +257,7 @@ class HoldRound(ctx: Context, private val glyph: Glyphs.G, private val accent: I
     private var k = 0f
     private var start = 0L
     private var holding = false
+    private var drain: Motion.Runner? = null
     var size = 52
     private val tick = object : Runnable {
         override fun run() {
@@ -280,6 +281,8 @@ class HoldRound(ctx: Context, private val glyph: Glyphs.G, private val accent: I
     override fun onTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                // Pressed again while the ring was still draining: the drain stops, so the two never fight over it.
+                drain?.cancel(); drain = null
                 holding = true; start = System.currentTimeMillis()
                 Motion.squeeze(this, 0.9f); Press.light(this, e.x, e.y, true)
                 Buzz.buzz(this, Buzz.Kind.SOFT)
@@ -298,11 +301,10 @@ class HoldRound(ctx: Context, private val glyph: Glyphs.G, private val accent: I
     }
 
     private fun drainLater() {
-        val from = k
-        val a = android.animation.ValueAnimator.ofFloat(from, 0f)
-        a.duration = 220
-        a.addUpdateListener { k = it.animatedValue as Float; invalidate() }
-        a.start()
+        drain?.cancel()
+        val s = Motion.leave(k)
+        s.to(0f)
+        drain = Motion.run(this, s, { v -> k = v.coerceIn(0f, 1f); invalidate() }, { drain = null })
     }
 
     override fun onDraw(c: Canvas) {
