@@ -131,6 +131,11 @@ class Masonry(ctx: Context) : ViewGroup(ctx) {
 class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private val d = resources.displayMetrics.density
     private val page = Page(context, bottomAlign = false)
+    /** The light behind the board: pools in the notes' own colours, or in Reminders the day's arc. */
+    private val scene = BoardScene(context, this)
+    private val lit = FloatArray(NoteColor.ALL.size)
+    // Once scrolling settles (never per scroll frame), the light follows the cards now on the screen.
+    private val relight = Runnable { light() }
     private val title = Ui.title(context, "Notes", 40f)
     private val sub = Ui.text(context, "", 14f, Fonts.body, Retro.DIM).apply { fontFeatureSettings = "tnum" }
     /** The title and count; low on the screen normally, small at the top while searching (the results need the room). */
@@ -201,7 +206,10 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     override val way: Way get() = Way.FADE
 
     init {
+        addView(scene, LayoutParams(Ui.MATCH, Ui.MATCH))
         addView(page, LayoutParams(Ui.MATCH, Ui.MATCH))
+        scene.start()
+        page.scroll.onScrolled { removeCallbacks(relight); postDelayed(relight, 240L) }
         val col = page.content
         col.setPadding((14 * d).toInt(), (30 * d).toInt(), (14 * d).toInt(), (16 * d).toInt())
         // The title sits low, so the first notes start where a thumb reaches (it scrolls away with them).
@@ -291,7 +299,32 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     override fun onAttachedToWindow() { super.onAttachedToWindow(); Store.listen(listen) }
     override fun onDetachedFromWindow() { Store.unlisten(listen); super.onDetachedFromWindow() }
 
+    /**
+     * What lights the board: the colours of the cards on the screen or near it, pinned ones counting for
+     * more. Only a card's colour, which the board shows for a locked note too; nothing else of any note.
+     */
+    private fun light() {
+        // Under a note: left as it is (the board is told again when it's back on top).
+        if (host.top() !== this) return
+        java.util.Arrays.fill(lit, 0f)
+        if (demoPlain) { scene.light(lit); return }
+        val sv = page.scroll
+        val top = sv.scrollY - page.content.top - grid.top
+        val near = sv.height * 0.35f
+        for (i in 0 until grid.childCount) {
+            val c = grid.getChildAt(i) as? NoteCard ?: continue
+            val col = c.note.color
+            if (col <= 0 || col >= lit.size) continue
+            if (c.bottom < top - near || c.top > top + sv.height + near) continue
+            val seen = c.bottom > top && c.top < top + sv.height
+            lit[col] += (if (seen) 1f else 0.4f) * (if (c.note.pinned) 1.5f else 1f)
+        }
+        scene.light(lit)
+    }
+
     override fun onShown() {
+        scene.go()
+        removeCallbacks(relight); postDelayed(relight, 240L)
         // Settings › Look may have changed how cards are laid out.
         if (compact != prefs.compact || (!compact && grid.columns != prefs.columns)) { compact = prefs.compact; stale = false; grid.landAll(); refresh(); return }
         if (Store.loaded && stale) { stale = false; refresh() }
@@ -828,6 +861,10 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             val want = if (trash && count == 0) (18 * d).toInt() else 0
             if (lp.leftMargin != want) { lp.leftMargin = want; searchButton.layoutParams = lp }
         }
+        scene.reminders(filter.place == Filter.Place.REMINDERS && !filter.searching)
+        scene.changed()
+        // Once the cards are laid out where they'll be.
+        removeCallbacks(relight); postDelayed(relight, if (builtOnce) 240L else 60L)
         syncSelection()
         if (!builtOnce) {
             builtOnce = true
@@ -1746,6 +1783,13 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         }, 400)
     }
     fun demoPlaces() { openPlaces() }
+    /** For screenshots: the board's light at a given hour, with no coloured notes if [plain]. */
+    fun demoLight(hour: Float, plain: Boolean) {
+        scene.demoHour = hour
+        demoPlain = plain
+        light()
+    }
+    private var demoPlain = false
     fun demoSort() { openSort() }
     fun demoLabels() { firstCard()?.let { Sheets.labels(host, this, listOf(it.note)) { } } }
     /** A card carried over another's middle long enough that the other glows, ready to merge. */

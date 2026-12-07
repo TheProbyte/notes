@@ -176,6 +176,8 @@ class Wave(ctx: Context) : View(ctx) {
 class VoiceRow(ctx: Context, val a: Attachment, onRemove: ((Attachment) -> Unit)?) : android.widget.LinearLayout(ctx) {
     private val d = resources.displayMetrics.density
     private val play = RoundButton(ctx, Glyphs.G.PLAY, filled = true, accent = Retro.ORANGE) { Voice.toggle(ctx, a) }.apply { size = 42 }
+    /** Where its sound comes from (the rings behind the page go out from here while it plays). */
+    val button: View get() = play
     private val wave = Wave(ctx).apply { bars = a.wave }
     private val time = Ui.text(ctx, Voice.duration(a.ms), 13f, Fonts.mono, Retro.DIM)
     private val listen: () -> Unit = { sync() }
