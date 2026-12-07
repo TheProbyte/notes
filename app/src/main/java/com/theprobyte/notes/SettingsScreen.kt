@@ -785,7 +785,8 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
     private fun storage() {
         val r = room
         if (r == null) {
-            list.addView(keep("room", note("Counting…")), Ui.lp())
+            // Rows shaped like the ones coming, a light passing over them, while everything is counted.
+            list.addView(keep("room", Waiting(context, "Counting…")), Ui.lp())
             if (!counting) {
                 counting = true
                 Storage.count(context) { got -> counting = false; room = got; if (isAttachedToWindow) build() }

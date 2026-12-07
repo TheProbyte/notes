@@ -422,5 +422,63 @@ class EmptyMark(ctx: Context) : View(ctx) {
             line.strokeWidth = 2f * d
             Glyphs.draw(c, Glyphs.G.PLUS, bx, by, 14 * d, line)
         }
+        c.restore()
+    }
+}
+
+/**
+ * Something being read (a backup, a file being brought in): a few rows shaped like the ones coming, quiet glass, a soft
+ * light passing over them again and again, and a line saying what's happening, so an empty page never
+ * looks like an empty answer. It fades in a beat late (a quick read never shows it) and goes when told.
+ */
+class Waiting(ctx: Context, words: String) : View(ctx) {
+    private val d = resources.displayMetrics.density
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val light = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val text = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Fonts.body; textSize = 13.5f * d * resources.configuration.fontScale; color = Retro.DIM
+    }
+    private val r = RectF()
+    private val rows = 5
+    private val rowH = 64 * d
+    private var started = 0L
+    var words = words
+        set(v) { field = v; invalidate() }
+
+    override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(MeasureSpec.getSize(w), (rows * rowH + 40 * d).toInt())
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        started = android.os.SystemClock.uptimeMillis()
+    }
+
+    override fun onDraw(c: Canvas) {
+        val t = android.os.SystemClock.uptimeMillis() - started
+        // With animations off: the rows and the words, still, once the wait is worth saying.
+        val moving = Motion.on
+        // Shown only once the wait is worth saying, faded in.
+        val a = if (moving) ((t - 180L) / 260f).coerceIn(0f, 1f) else if (t >= 180L) 1f else 0f
+        if (a > 0f) {
+            text.alpha = (255 * a).toInt()
+            c.drawText(words, 14 * d, 22 * d, text)
+            // The light: a soft band crossing from left to right every 1.4 s.
+            val sweep = if (moving) ((t % 1400L) / 1400f) * (width + 240 * d) - 120 * d else -1000 * d
+            for (i in 0 until rows) {
+                val top = 40 * d + i * rowH
+                val fade = a * (1f - i * 0.16f)
+                fun bar(x0: Float, y0: Float, x1: Float, y1: Float, rad: Float) {
+                    r.set(x0, y0, x1, y1)
+                    fill.color = Retro.withAlpha(Retro.INK, 0.05f * fade)
+                    c.drawRoundRect(r, rad, rad, fill)
+                    val k = (1f - kotlin.math.abs(r.centerX() - sweep) / (180 * d)).coerceIn(0f, 1f)
+                    if (k > 0f) { light.color = Retro.withAlpha(Retro.INK, 0.06f * k * fade); c.drawRoundRect(r, rad, rad, light) }
+                }
+                bar(14 * d, top + 10 * d, 58 * d, top + 54 * d, 12 * d)
+                bar(72 * d, top + 18 * d, 72 * d + (width - 150 * d) * (0.75f - (i % 3) * 0.12f), top + 30 * d, 6 * d)
+                bar(72 * d, top + 38 * d, 72 * d + (width - 150 * d) * 0.4f, top + 46 * d, 4 * d)
+            }
+        }
+        if (!isShown) return
+        if (moving) postInvalidateOnAnimation() else if (a == 0f) postInvalidateDelayed(190L - t)
     }
 }
