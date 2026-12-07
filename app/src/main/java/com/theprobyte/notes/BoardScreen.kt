@@ -187,8 +187,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
     private var searchOpen = false
     private val revealRect = android.graphics.Rect()
     // The dock swapping between its usual buttons and the tools for what's selected.
-    private val selectK = Motion.sheet(0f)
-    private var selectRun: Motion.Runner? = null
+    private val dockRows = FrameLayout(context)
+    private var selectShown = false
     // Covered by a note, the board waits (it would only be blurred); it catches up when it's back on top.
     private var stale = false
     private val listen: () -> Unit = { if (host.top() === this) refreshSoon() else stale = true }
@@ -249,7 +249,9 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         normalRow.addView(searchWell, FrameLayout.LayoutParams(Ui.MATCH, (54 * d).toInt(), mid))
         searchWell.visibility = View.INVISIBLE
         normalRow.minimumHeight = (66 * d).toInt()
-        dock.addView(normalRow, Ui.lp())
+        // The usual row and the selecting one sit in one frame and fade through each other.
+        dockRows.addView(normalRow, FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP, Gravity.CENTER_VERTICAL))
+        dock.addView(dockRows, Ui.lp())
         emptyTrash.visibility = View.GONE
         // Hold any of the three and its menu opens: slide onto a choice and let go, or lift and tap.
         // The +: what to make. The place button: the same places as a tap. Search: the 5 notes opened last.
@@ -263,7 +265,7 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         // (The title says how many are chosen.)
         selectRow.gravity = Gravity.CENTER_VERTICAL
         selectRow.addView(RoundButton(context, Glyphs.G.CLOSE) { clearSelection() }.apply { size = 48; contentDescription = "Done selecting" })
-        dock.addView(selectRow, Ui.lp())
+        dockRows.addView(selectRow, FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP, Gravity.CENTER_VERTICAL))
         selectRow.visibility = View.GONE
         searchWell.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> searchFrame() }
 
@@ -1451,7 +1453,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
             selectRow.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
             selectRow.addView(menuButton, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP))
         }
-        if (on == (selectRow.visibility == View.VISIBLE)) return
+        if (on == selectShown) return
+        selectShown = on
         if (on && searchOpen && filter.query.isEmpty()) closeSearch()
         selectRow.visibility = if (on) View.VISIBLE else View.GONE
         normalRow.visibility = if (on) View.GONE else View.VISIBLE
