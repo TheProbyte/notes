@@ -251,6 +251,9 @@ class GlyphMark(ctx: android.content.Context, private val glyph: Glyphs.G, priva
  * it into a note you already have instead. Anything else is said, not silently dropped.
  */
 object Shared {
+    /** Kite's extra: the start of the shared text that was picked on a page, to keep as a quote. */
+    private const val QUOTE = "com.theprobyte.notes.extra.QUOTE"
+
     private fun isText(type: String, name: String) =
         type == "text/plain" || type == "text/markdown" || type == "text/x-markdown" ||
             name.endsWith(".txt", true) || name.endsWith(".md", true) || name.endsWith(".markdown", true)
@@ -266,7 +269,10 @@ object Shared {
         val subject = i.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty()
         val text = i.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
         n.title = subject.takeIf { it.isNotBlank() && !text.startsWith(it) }.orEmpty()
-        n.blocks = arrayListOf(Block.text(text))
+        // Words picked on a page in Kite: a quote, and under it the page's link (the rest of the text).
+        val quote = i.getStringExtra(QUOTE)?.trim().orEmpty()
+        n.blocks = if (quote.isNotEmpty() && text.startsWith(quote)) arrayListOf(Block.styled(Block.QUOTE, quote), Block.text(text.removePrefix(quote).trim()))
+            else arrayListOf(Block.text(text))
         val uris = ArrayList<Uri>()
         if (i.action == Intent.ACTION_SEND_MULTIPLE) i.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)?.let { uris.addAll(it) }
         else i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)?.let { uris.add(it) }
