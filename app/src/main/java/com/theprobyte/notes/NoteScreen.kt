@@ -237,6 +237,11 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     private val recWave = Wave(context).apply { color = Retro.BRICK }
     private val recTime = Ui.text(context, "0:00", 14f, Fonts.mono, Retro.INK)
     private val recLevels = ArrayList<Float>()
+    private val recStop = RoundButton(context, Glyphs.G.STOP, filled = true, accent = Retro.BRICK) { stopRecording(keep = true) }.apply { size = 48 }
+    /** The room listening: rings behind the page while this note records or one of its voice notes plays. */
+    private val rings = VoiceScene(context, this) { soundFrom() }
+    private var soundFile: String? = null
+    private var soundRow: View? = null
     private val recPause = RoundButton(context, Glyphs.G.PAUSE) { if (Voice.paused) Voice.resume() else Voice.pause() }.apply { size = 48 }
     // Paused, carried on or stopped from the notification: the row follows; a voice note kept there shows here.
     private val recWatch: () -> Unit = { recState() }
@@ -285,6 +290,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     override val glass: Boolean get() = from != null
 
     init {
+        addView(rings, LayoutParams(Ui.MATCH, Ui.MATCH))
         addView(page, LayoutParams(Ui.MATCH, Ui.MATCH))
         page.wash = glow
         glow.color = NoteColor.ALL.getOrElse(note.color) { 0 }
@@ -730,7 +736,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         well.addView(recTime)
         recRow.addView(well, LinearLayout.LayoutParams(0, (48 * d).toInt(), 1f).apply { leftMargin = (8 * d).toInt(); rightMargin = (8 * d).toInt() })
         recRow.addView(recPause, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { rightMargin = (8 * d).toInt() })
-        recRow.addView(RoundButton(context, Glyphs.G.STOP, filled = true, accent = Retro.BRICK) { stopRecording(keep = true) }.apply { size = 48 })
+        recRow.addView(recStop)
         recRow.visibility = View.GONE
         dock.addView(recRow, Ui.lp())
         recRow.tag = dot
@@ -1722,7 +1728,30 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
         }
     }
 
+    /** Where the sound is on this page: the stop button while it records, the voice note that's playing; null if neither is here. */
+    private fun soundFrom(): View? {
+        if (recRow.visibility == View.VISIBLE) return recStop
+        if (Voice.recording) return null
+        val f = Voice.playing ?: return null
+        if (f != soundFile || soundRow?.isAttachedToWindow != true) { soundFile = f; soundRow = voiceRow(page.content, f) }
+        return soundRow
+    }
+
+    private fun voiceRow(v: View, file: String): View? {
+        if (v is VoiceRow) return if (v.a.file == file) v.button else null
+        if (v is ViewGroup) for (i in 0 until v.childCount) voiceRow(v.getChildAt(i), file)?.let { return it }
+        return null
+    }
+
+    /** For screenshots: the rings at [level], as if recording (the row showing) or playing the first voice note. */
+    fun demoRings(level: Float, playing: Boolean) {
+        if (playing) note.voices.firstOrNull()?.let { soundFile = "demo"; soundRow = voiceRow(page.content, it.file) }
+        rings.demoSource = if (playing) soundRow else recStop
+        rings.demo(level, playing)
+    }
+
     override fun onShown() {
+        rings.go()
         // Back from a photo: it may have been cropped or taken out there.
         if (photoOpen) { photoOpen = false; reload() }
         if (opened) return
