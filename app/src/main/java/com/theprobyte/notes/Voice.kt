@@ -28,6 +28,9 @@ object Voice {
     private var app: Context? = null
     /** Hears the loudness (0 to 1) and how long it's been, every 60ms while recording. */
     var onLevel: ((Float, Long) -> Unit)? = null
+    /** How loud it is right now (0 to 1) while recording; 0 while paused or not recording. */
+    var level = 0f
+        private set
     val recording get() = rec != null
     /** Paused (the time stands still until you carry on). */
     var paused = false
@@ -60,8 +63,9 @@ object Voice {
                 // A soft curve, so quiet speech still shows as more than a flat line.
                 val v = Math.sqrt((amp / 32767.0).coerceIn(0.0, 1.0)).toFloat()
                 levels.add(v)
+                level = v
                 onLevel?.invoke(v, elapsed())
-            }
+            } else level = 0f
             main.postDelayed(this, 60)
         }
     }
@@ -170,6 +174,7 @@ object Voice {
     }
 
     private fun ended() {
+        level = 0f
         app?.let { RecordService.end(it) }
         told()
     }
@@ -264,6 +269,15 @@ object Voice {
     // ---- Playing ----
 
     private var player: MediaPlayer? = null
+    private var playWave: FloatArray? = null
+
+    /** How loud the playing voice note is where it's got to (0 to 1, from its kept waveform); 0 if none is playing. */
+    fun playLevel(): Float {
+        val w = playWave ?: return 0f
+        if (player == null) return 0f
+        if (w.isEmpty()) return 0.4f
+        return w[(progress() * w.size).toInt().coerceIn(0, w.size - 1)]
+    }
     /** Which voice note is playing (its file), or null. */
     var playing: String? = null
         private set
@@ -313,6 +327,7 @@ object Voice {
             mp.start()
             player = mp
             playing = a.file
+            playWave = a.wave
             main.post(ticking)
         } catch (e: Exception) {
             mp.release()

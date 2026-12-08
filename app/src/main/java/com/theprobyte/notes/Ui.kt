@@ -83,9 +83,10 @@ object Ui {
     fun pressable(v: View, scale: Float = 0.93f) {
         v.setOnTouchListener { view, e ->
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { Motion.squeeze(view, scale); Press.light(view, e.x, e.y, true) }
+                MotionEvent.ACTION_DOWN -> Press.down(view, e.x, e.y, scale)
                 MotionEvent.ACTION_MOVE -> Press.follow(view, e.x, e.y)
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { Motion.squeeze(view, 1f); Press.light(view, e.x, e.y, false) }
+                MotionEvent.ACTION_UP -> Press.up(view, e.x, e.y, true)
+                MotionEvent.ACTION_CANCEL -> Press.up(view, e.x, e.y, false)
             }
             false
         }
@@ -402,7 +403,8 @@ class Toggle(ctx: Context, on: Boolean, private val onChange: (Boolean) -> Unit)
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val r = RectF()
     private val spring = Spring(if (on) 1f else 0f)
-    private var last = 0L
+    // The phone's animation speed counts here too: with animations off, the knob is simply across.
+    private val clock = Motion.Clock()
     var on = on
         private set
 
@@ -415,7 +417,7 @@ class Toggle(ctx: Context, on: Boolean, private val onChange: (Boolean) -> Unit)
         if (v == on) return
         on = v
         spring.to(if (v) 1f else 0f)
-        last = 0L
+        clock.rest()
         if (fromUser) {
             Buzz.buzz(this, Buzz.Kind.SOFT)
             onChange(v)
@@ -426,10 +428,7 @@ class Toggle(ctx: Context, on: Boolean, private val onChange: (Boolean) -> Unit)
     override fun onMeasure(w: Int, h: Int) = setMeasuredDimension((52 * d).toInt(), (32 * d).toInt())
 
     override fun onDraw(c: Canvas) {
-        val now = System.nanoTime()
-        val dt = if (last == 0L) 1f / 60f else ((now - last) / 1e9f).coerceAtMost(0.05f)
-        last = now
-        val moving = spring.step(dt, now / 1_000_000)
+        val moving = spring.step(clock.dt(), clock.nowMs)
         val f = spring.value.coerceIn(-0.1f, 1.1f)
         val h = 26 * d
         r.set(3 * d, (height - h) / 2f, width - 3 * d, (height + h) / 2f)
@@ -440,7 +439,7 @@ class Toggle(ctx: Context, on: Boolean, private val onChange: (Boolean) -> Unit)
         val x = r.left + h / 2 + (r.width() - h) * f
         p.color = if (f > 0.5f) Retro.BG else Retro.INK
         c.drawCircle(x, r.centerY(), kr, p)
-        if (moving) postInvalidateOnAnimation() else last = 0L
+        if (moving) postInvalidateOnAnimation() else clock.rest()
     }
 }
 
@@ -679,6 +678,33 @@ object Press {
 
     private fun lightOf(v: View): TouchLight? = (v as? Lit)?.touch ?: (v.background as? Lit)?.touch
 
+    private val waiting = java.util.WeakHashMap<View, Runnable>()
+    /** How long a finger rests before the press shows: a scroll passing over is gone by then and lights nothing. */
+    private const val WAIT_MS = 90L
+
+    /**
+     * A finger down on [v]: after a moment it presses in to [scale] and the light gathers under it. A scroll
+     * that starts on it cancels it first, so nothing it passes lights up (as in Chime).
+     */
+    fun down(v: View, x: Float, y: Float, scale: Float) {
+        waiting.remove(v)?.let { v.removeCallbacks(it) }
+        val r = Runnable { waiting.remove(v); Motion.squeeze(v, scale); light(v, x, y, true) }
+        waiting[v] = r
+        v.postDelayed(r, WAIT_MS)
+    }
+
+    /** The finger up: a tap too quick to have shown the press gets a short one; a scroll ([tapped] false) none. */
+    fun up(v: View, x: Float, y: Float, tapped: Boolean) {
+        val r = waiting.remove(v)
+        if (r != null) {
+            v.removeCallbacks(r)
+            if (!tapped) return
+            light(v, x, y, true)
+        }
+        Motion.squeeze(v, 1f)
+        light(v, x, y, false)
+    }
+
     fun light(v: View, x: Float, y: Float, down: Boolean) {
         val l = lightOf(v) ?: return
         if (down) { l.x = x; l.y = y }
@@ -702,4 +728,52 @@ object Press {
         l.y = y
         v.invalidate()
     }
+}
+
+/** Dates in words, as Vault says them: "just now", "today, 3:06 PM", "3 days ago", "Mar 4". */
+object Ago {
+    private const val DAY = 86_400_000L
+
+    // Date formats are slow to make (each reads the language's rules): made once per thread, kind, language and
+    // time zone, and kept. A list's first rows would each make two or three.
+    private val kept = ThreadLocal.withInitial { HashMap<String, java.text.DateFormat>() }
+    private val calendars = ThreadLocal.withInitial { HashMap<String, java.util.Calendar>() }
+    private fun format(kind: String, zone: java.util.TimeZone, locale: java.util.Locale, make: () -> java.text.DateFormat): java.text.DateFormat =
+        kept.get()!!.getOrPut("$kind|${zone.id}|$locale") { make().apply { timeZone = zone } }
+    private fun time(zone: java.util.TimeZone, locale: java.util.Locale) = format("time", zone, locale) { java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT, locale) }
+    private fun pattern(p: String, zone: java.util.TimeZone, locale: java.util.Locale) = format(p, zone, locale) { java.text.SimpleDateFormat(p, locale) }
+    private fun calendar(zone: java.util.TimeZone): java.util.Calendar = calendars.get()!!.getOrPut(zone.id) { java.util.Calendar.getInstance(zone) }
+
+    fun say(at: Long, now: Long = System.currentTimeMillis(), zone: java.util.TimeZone = java.util.TimeZone.getDefault(),
+            locale: java.util.Locale = java.util.Locale.getDefault()): String {
+        val ms = now - at
+        if (ms in 0 until 60_000L) return "just now"
+        if (ms in 0 until 3_600_000L) return (ms / 60_000L).let { if (it == 1L) "1 minute ago" else "$it minutes ago" }
+        val days = if (ms < 0) -1L else Math.round((midnight(now, zone) - midnight(at, zone)) / DAY.toDouble())
+        val time = { time(zone, locale).format(java.util.Date(at)) }
+        return when {
+            days == 0L -> "today, " + time()
+            days == 1L -> "yesterday, " + time()
+            days in 2L..6L -> "$days days ago"
+            year(at, zone) == year(now, zone) -> pattern("MMM d", zone, locale).format(java.util.Date(at))
+            else -> format("date", zone, locale) { java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM, locale) }.format(java.util.Date(at))
+        }
+    }
+
+    /** A date as short as it can be, for the side of a line: "3:06 PM" today, "Nov 9" this year, "Nov 2024" before. */
+    fun short(at: Long, now: Long = System.currentTimeMillis(), zone: java.util.TimeZone = java.util.TimeZone.getDefault(),
+              locale: java.util.Locale = java.util.Locale.getDefault()): String = when {
+        at in (midnight(now, zone))..(now + 60_000L) -> time(zone, locale).format(java.util.Date(at))
+        year(at, zone) == year(now, zone) -> pattern("MMM d", zone, locale).format(java.util.Date(at))
+        else -> pattern("MMM yyyy", zone, locale).format(java.util.Date(at))
+    }
+
+    private fun midnight(t: Long, zone: java.util.TimeZone): Long = calendar(zone).run {
+        timeInMillis = t
+        set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0)
+        set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+        timeInMillis
+    }
+
+    private fun year(t: Long, zone: java.util.TimeZone) = calendar(zone).run { timeInMillis = t; get(java.util.Calendar.YEAR) }
 }

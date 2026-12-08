@@ -389,7 +389,7 @@ object Sheets {
         col.addView(Ui.label(ctx, "Repeat"), Ui.lp(top = (16 * d).toInt(), bottom = (8 * d).toInt()))
         // Weekly: which weekdays. Daily or weekly: every how many.
         val weekdays = DayPicks(ctx, days) { m -> days = m; daysTouched = true; say() }
-        val everyText = Ui.text(ctx, "", 15f, Fonts.body, Retro.INK)
+        val everyText = Ui.text(ctx, "", 15f, Fonts.body, Retro.INK).apply { fontFeatureSettings = "tnum" }
         fun sayEvery() {
             val unit = if (repeat == Repeat.DAILY) "day" else "week"
             everyText.text = if (every == 1) "Every $unit" else "Every $every ${unit}s"
@@ -768,7 +768,7 @@ object Sheets {
         box.setPadding(0, (10 * d).toInt(), 0, 0)
         val head = Ui.hbox(ctx)
         head.addView(Ui.label(ctx, name), LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
-        val value = Ui.text(ctx, format(current), 13f, Fonts.bodyMedium)
+        val value = Ui.text(ctx, format(current), 13f, Fonts.bodyMedium).apply { fontFeatureSettings = "tnum" }
         head.addView(value)
         box.addView(head)
         val sl = GlassSlider(ctx, min, max, current) { v, _ -> value.text = format(v); onChange(v) }

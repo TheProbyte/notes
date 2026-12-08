@@ -101,7 +101,8 @@ object SettingsUi {
         t.setPadding((16 * d).toInt(), (16 * d).toInt(), (14 * d).toInt(), (14 * d).toInt())
         t.minimumHeight = (132 * d).toInt()
         t.addView(GlyphView(ctx, glyph, color), LinearLayout.LayoutParams((30 * d).toInt(), (30 * d).toInt()))
-        t.addView(View(ctx), LinearLayout.LayoutParams(1, 0, 1f).apply { topMargin = (14 * d).toInt() })
+        // Space, not a plain View: a plain one measures to all the room offered, and the tiles could grow to the screen's height.
+        t.addView(android.widget.Space(ctx), LinearLayout.LayoutParams(1, 0, 1f).apply { topMargin = (14 * d).toInt() })
         t.addView(Ui.text(ctx, name, 16f, Fonts.bodyMedium, Retro.INK).apply { isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.END })
         t.addView(Ui.text(ctx, blurb, 12.5f, Fonts.body, Retro.DIM).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }, Ui.lp(top = (2 * d).toInt()))
         Ui.pressable(t, 0.96f)
@@ -135,7 +136,7 @@ object SettingsUi {
         Buzz.buzz(v, Buzz.Kind.SOFT)
     }
 
-    fun ago(t: Long): String = if (t <= 0L) "never" else android.text.format.DateUtils.getRelativeTimeSpanString(t).toString().lowercase()
+    fun ago(t: Long): String = if (t <= 0L) "never" else Ago.say(t)
 }
 
 /** A line drawing from [Glyphs], in one colour, for a Settings tile. */
@@ -326,9 +327,9 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
     private var built = false
 
     // Updates: what it says, and the button (Check, then Update, then its progress).
-    private val updateWords = Ui.text(context, "", 13.5f, Fonts.body, Retro.DIM)
+    private val updateWords = Ui.text(context, "", 13.5f, Fonts.body, Retro.DIM).apply { fontFeatureSettings = "tnum" }
     private val updateRing = RingView(context)
-    private val updateButton = Ui.button(context, "Check for updates", filled = true, glyph = Glyphs.G.DOWNLOAD) { updateTapped() }
+    private val updateButton = Ui.button(context, "Check for updates", filled = true, glyph = Glyphs.G.DOWNLOAD) { updateTapped() }.apply { fontFeatureSettings = "tnum" }
 
     init {
         val head = Ui.vbox(context)
@@ -785,7 +786,8 @@ class SettingsPageScreen(host: MainActivity, private val which: SettingsPage, pr
     private fun storage() {
         val r = room
         if (r == null) {
-            list.addView(keep("room", note("Counting…")), Ui.lp())
+            // Rows shaped like the ones coming, a light passing over them, while everything is counted.
+            list.addView(keep("room", Waiting(context, "Counting…")), Ui.lp())
             if (!counting) {
                 counting = true
                 Storage.count(context) { got -> counting = false; room = got; if (isAttachedToWindow) build() }

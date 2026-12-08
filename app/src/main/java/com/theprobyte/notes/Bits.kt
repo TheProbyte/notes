@@ -176,6 +176,8 @@ class Wave(ctx: Context) : View(ctx) {
 class VoiceRow(ctx: Context, val a: Attachment, onRemove: ((Attachment) -> Unit)?) : android.widget.LinearLayout(ctx) {
     private val d = resources.displayMetrics.density
     private val play = RoundButton(ctx, Glyphs.G.PLAY, filled = true, accent = Retro.ORANGE) { Voice.toggle(ctx, a) }.apply { size = 42 }
+    /** Where its sound comes from (the rings behind the page go out from here while it plays). */
+    val button: View get() = play
     private val wave = Wave(ctx).apply { bars = a.wave }
     private val time = Ui.text(ctx, Voice.duration(a.ms), 13f, Fonts.mono, Retro.DIM)
     private val listen: () -> Unit = { sync() }
@@ -257,6 +259,7 @@ class HoldRound(ctx: Context, private val glyph: Glyphs.G, private val accent: I
     private var k = 0f
     private var start = 0L
     private var holding = false
+    private var drain: Motion.Runner? = null
     var size = 52
     private val tick = object : Runnable {
         override fun run() {
@@ -280,6 +283,8 @@ class HoldRound(ctx: Context, private val glyph: Glyphs.G, private val accent: I
     override fun onTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                // Pressed again while the ring was still draining: the drain stops, so the two never fight over it.
+                drain?.cancel(); drain = null
                 holding = true; start = System.currentTimeMillis()
                 Motion.squeeze(this, 0.9f); Press.light(this, e.x, e.y, true)
                 Buzz.buzz(this, Buzz.Kind.SOFT)
@@ -297,12 +302,12 @@ class HoldRound(ctx: Context, private val glyph: Glyphs.G, private val accent: I
         return true
     }
 
+    /** The ring empties from where it got to, quick and straight (the house's leaving spring). */
     private fun drainLater() {
-        val from = k
-        val a = android.animation.ValueAnimator.ofFloat(from, 0f)
-        a.duration = 220
-        a.addUpdateListener { k = it.animatedValue as Float; invalidate() }
-        a.start()
+        drain?.cancel()
+        val s = Motion.leave(k)
+        s.to(0f)
+        drain = Motion.run(this, s, { v -> k = v.coerceIn(0f, 1f); invalidate() }, { drain = null })
     }
 
     override fun onDraw(c: Canvas) {
@@ -370,6 +375,9 @@ class EmptyMark(ctx: Context) : View(ctx) {
     private var run: Motion.Runner? = null
     var glyph = Glyphs.G.NOTE
         set(v) { if (field != v) { field = v; invalidate() } }
+    /** A mark that makes something (an empty room's): lit in the accent, a small + on it, pressed like a button. */
+    var asks = false
+        set(v) { field = v; if (v) Ui.pressable(this, 0.9f); isClickable = v; invalidate() }
 
     /** Swells into place (on the bloom spring). */
     fun breathe() {
@@ -395,9 +403,84 @@ class EmptyMark(ctx: Context) : View(ctx) {
         well.strokeWidth = 1f * d
         well.color = Retro.withAlpha(Retro.INK, 0.08f)
         c.drawCircle(cx, cy, 38 * d, well)
-        line.color = Retro.withAlpha(Retro.DIM, 0.9f)
+        if (asks) {
+            well.style = Paint.Style.FILL
+            well.color = Retro.withAlpha(Retro.MUSTARD, 0.13f)
+            c.drawCircle(cx, cy, 38 * d, well)
+            well.style = Paint.Style.STROKE
+            well.color = Retro.withAlpha(Retro.MUSTARD, 0.45f)
+            c.drawCircle(cx, cy, 38 * d, well)
+        }
+        line.color = if (asks) Retro.INK else Retro.withAlpha(Retro.DIM, 0.9f)
         line.strokeWidth = 1.8f * d
         Glyphs.draw(c, glyph, cx, cy, 34 * d, line)
+        if (asks) {
+            // The small + at its lower right says a tap makes one.
+            val bx = cx + 27 * d; val by = cy + 27 * d
+            well.style = Paint.Style.FILL
+            well.color = Retro.MUSTARD
+            c.drawCircle(bx, by, 12 * d, well)
+            line.color = Lens.on(Retro.MUSTARD)
+            line.strokeWidth = 2f * d
+            Glyphs.draw(c, Glyphs.G.PLUS, bx, by, 14 * d, line)
+        }
         c.restore()
+    }
+}
+
+/**
+ * Something being read (a backup, a file being brought in): a few rows shaped like the ones coming, quiet glass, a soft
+ * light passing over them again and again, and a line saying what's happening, so an empty page never
+ * looks like an empty answer. It fades in a beat late (a quick read never shows it) and goes when told.
+ */
+class Waiting(ctx: Context, words: String) : View(ctx) {
+    private val d = resources.displayMetrics.density
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val light = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val text = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Fonts.body; textSize = 13.5f * d * resources.configuration.fontScale; color = Retro.DIM
+    }
+    private val r = RectF()
+    private val rows = 5
+    private val rowH = 64 * d
+    private var started = 0L
+    var words = words
+        set(v) { field = v; invalidate() }
+
+    override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(MeasureSpec.getSize(w), (rows * rowH + 40 * d).toInt())
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        started = android.os.SystemClock.uptimeMillis()
+    }
+
+    override fun onDraw(c: Canvas) {
+        val t = android.os.SystemClock.uptimeMillis() - started
+        // With animations off: the rows and the words, still, once the wait is worth saying.
+        val moving = Motion.on
+        // Shown only once the wait is worth saying, faded in.
+        val a = if (moving) ((t - 180L) / 260f).coerceIn(0f, 1f) else if (t >= 180L) 1f else 0f
+        if (a > 0f) {
+            text.alpha = (255 * a).toInt()
+            c.drawText(words, 14 * d, 22 * d, text)
+            // The light: a soft band crossing from left to right every 1.4 s.
+            val sweep = if (moving) ((t % 1400L) / 1400f) * (width + 240 * d) - 120 * d else -1000 * d
+            for (i in 0 until rows) {
+                val top = 40 * d + i * rowH
+                val fade = a * (1f - i * 0.16f)
+                fun bar(x0: Float, y0: Float, x1: Float, y1: Float, rad: Float) {
+                    r.set(x0, y0, x1, y1)
+                    fill.color = Retro.withAlpha(Retro.INK, 0.05f * fade)
+                    c.drawRoundRect(r, rad, rad, fill)
+                    val k = (1f - kotlin.math.abs(r.centerX() - sweep) / (180 * d)).coerceIn(0f, 1f)
+                    if (k > 0f) { light.color = Retro.withAlpha(Retro.INK, 0.06f * k * fade); c.drawRoundRect(r, rad, rad, light) }
+                }
+                bar(14 * d, top + 10 * d, 58 * d, top + 54 * d, 12 * d)
+                bar(72 * d, top + 18 * d, 72 * d + (width - 150 * d) * (0.75f - (i % 3) * 0.12f), top + 30 * d, 6 * d)
+                bar(72 * d, top + 38 * d, 72 * d + (width - 150 * d) * 0.4f, top + 46 * d, 4 * d)
+            }
+        }
+        if (!isShown) return
+        if (moving) postInvalidateOnAnimation() else if (a == 0f) postInvalidateDelayed(190L - t)
     }
 }

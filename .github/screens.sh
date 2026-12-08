@@ -117,6 +117,8 @@ for s in search_lit search_open_note search_pills ring_recent links_place note_l
 shade_shot
 low_shots
 for s in backup_stopped backup_page import_page storage send answer_sum answer_convert answer_date answer_clock answer_web note_answer pile pile_swipe capsule capsule_pick; do shot "$s"; done
+# The living backgrounds: the board's light with no colours, the day's arc behind Reminders, rings from a recording and a voice note.
+for s in board_plain reminders_arc reminders_arc_night voice_rings voice_playing; do shot "$s"; done
 for s in ${EXTRA_SHOTS:-}; do shot "$s"; done
 # Sharing into a note, reminders (Overdue, Today and Later; the month; weekdays), the + ring's Today and templates.
 for s in put_in quick_reminder reminder_edit reminders_due overdue_note month_grid repeat_days plus_today plus_templates templates; do shot "$s"; done

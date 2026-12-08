@@ -40,7 +40,7 @@ class ChecklistView(ctx: Context, val block: Block, private val host: MainActivi
     private val done = Ui.vbox(ctx)
     private val addRow = Ui.hbox(ctx)
     private val tickedHead = Ui.hbox(ctx)
-    private val tickedWords = Ui.text(ctx, "", 14f, Fonts.bodyMedium, Retro.DIM)
+    private val tickedWords = Ui.text(ctx, "", 14f, Fonts.bodyMedium, Retro.DIM).apply { fontFeatureSettings = "tnum" }
     // Prices in the items, added up, under the list (only when there are some).
     private val totalWords = Ui.text(ctx, "", 14f, Fonts.mono, Retro.DIM)
     private val fold = GlyphTap(ctx, Glyphs.G.BACK, Retro.DIM) { foldTicked() }
