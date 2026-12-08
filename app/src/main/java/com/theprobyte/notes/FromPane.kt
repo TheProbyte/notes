@@ -30,6 +30,8 @@ class FromPaneReceiver : BroadcastReceiver() {
                 // onto the page there, with room made for it).
                 if (text.isEmpty()) n.page = c else n.blocks.add(c)
             }
+            // On top of the board, sorted by hand too.
+            n.order = Order.top(Store.all())
             Store.put(app, n)
             done.finish()
         }
