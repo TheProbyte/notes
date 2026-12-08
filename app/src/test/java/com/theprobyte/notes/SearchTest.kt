@@ -11,6 +11,13 @@ import org.junit.Test
 class SearchTest {
     private fun note(title: String, vararg blocks: Block) = Note(title = title).also { it.blocks = blocks.toMutableList() }
 
+    @Test fun somethingNewGoesOnTopSortedByHand() {
+        // Three placed by hand, then one shared in from the browser: it's first, not under them all.
+        val placed = (1..3).map { i -> Note(title = "Placed $i").also { it.order = i * Order.STEP; it.edited = 1000L * i } }
+        val shared = Note(title = "From the web").also { it.order = Order.top(placed); it.edited = 0L }
+        assertEquals(shared, (placed + shared).sortedWith(Sort.by(Sort.HAND)).first())
+    }
+
     @Test fun accentsAndCaseAreForgiven() {
         val n = note("Café list", Block.text("Crème brûlée"))
         assertTrue(Search.matches(n, "cafe"))

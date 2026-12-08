@@ -274,7 +274,7 @@ object PdfImport {
                     when {
                         n == null -> unreadable++
                         n === SKIP -> skipped++
-                        else -> { Store.put(app, n); brought.add(n) }
+                        else -> { n.order = Order.top(Store.all()); Store.put(app, n); brought.add(n) }
                     }
                     done++
                     progress(host)

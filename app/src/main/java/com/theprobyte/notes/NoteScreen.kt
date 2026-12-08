@@ -164,7 +164,7 @@ class NoteScreen(host: MainActivity, val note: Note, private val from: RectF? = 
     companion object {
         /** A new note on its own (from the lock screen, a shortcut, or with no board to grow from). */
         fun fresh(host: MainActivity, kind: String): NoteScreen =
-            NoteScreen(host, Note(isList = kind == "list").also { it.color = NoteColor.forNew(host); it.colourSet = true }, start = kind, isNew = true)
+            NoteScreen(host, Note(isList = kind == "list").also { it.color = NoteColor.forNew(host); it.colourSet = true; it.order = Order.top(Store.all()) }, start = kind, isNew = true)
     }
 
     private val d = resources.displayMetrics.density

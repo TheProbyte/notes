@@ -1659,8 +1659,8 @@ class BoardScreen(host: MainActivity) : Screen(host), NoteCard.Events {
         // Colourful notes: its colour is picked now, so it opens in it.
         if (n.color == 0 && !n.colourSet) n.color = NoteColor.forNew(context)
         n.colourSet = true
-        // Sorted by hand, a new note goes at the top.
-        if (sort == Sort.HAND) n.order = Order.top(Store.all())
+        // A new note goes at the top, sorted by hand too (and stays there if the board is switched to it).
+        n.order = Order.top(Store.all())
         val r = if (plus.isShown) rectOf(plus) else null
         host.push(NoteScreen(host, n, from = r, start = kind, isNew = true))
     }

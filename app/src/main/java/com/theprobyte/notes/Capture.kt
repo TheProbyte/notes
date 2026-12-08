@@ -222,6 +222,8 @@ object PutIn {
         val keepFrom = from.toJson().toString()
         val keepInto = into.toJson().toString()
         into(into, from)
+        // Something new in it: it comes up to the top of the board, sorted by hand too (Undo puts it back).
+        into.order = Order.top(Store.all())
         Store.put(host, into)
         // Gone as a note of its own: its photos and voice notes live on in the other one.
         Store.deleteForever(host, from)
@@ -331,6 +333,8 @@ object Shared {
 
     /** Keeps [n], opens it, writes its sound out, and offers "Put in…" in the pill. */
     private fun keep(host: MainActivity, n: Note, heard: List<Attachment>, lost: Boolean) {
+        // On top of the board, sorted by hand too.
+        n.order = Order.top(Store.all())
         Store.put(host, n)
         host.openNote(n.id)
         host.undo.show(if (lost) "Some of it couldn't be kept" else "Kept as a new note", "PUT IN…", forMs = 8000L) { PutIn.open(host, n.id) }
@@ -357,7 +361,7 @@ class AddTextActivity : android.app.Activity() {
         if (text.isEmpty()) { finish(); return }
         val app = applicationContext
         Store.whenLoaded {
-            Store.put(app, Note(body = text))
+            Store.put(app, Note(body = text).also { it.order = Order.top(Store.all()) })
             android.widget.Toast.makeText(app, "Added to Notes", android.widget.Toast.LENGTH_SHORT).show()
             finish()
         }
